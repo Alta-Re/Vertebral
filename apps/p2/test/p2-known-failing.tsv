@@ -17,7 +17,6 @@ test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refus
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/context-files.test.ts	FAIL n=p=2 f=1	["a local session working below the data directory gets the global AGENTS.md once, by its canonical path"]	os=win32
-test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/devices.test.ts	FAIL n=p=5 f=4	["npm run owner-link mints a private fragment link from the running device path without a browser","owner invitations are private, one use, bounded and expire after ten minutes; cookies survive restart","signed cookies expire, logout persists, all-device rotation invalidates cookies and legacy key cookies cannot forge","the data directory is private: the server makes it 0700 and its owner key 0600"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
@@ -58,6 +57,5 @@ test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temporary git repository)"]	os=win32
 test/p2/codemode.test.ts	FAIL f=1	["resumes the script after a graceful server and worker restart"]	os=linux
-test/p2/dev-modules.test.ts	FAIL f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=1	["docs/tool-ui.md shows the example plugin's files as they are"]	os=linux
 test/p2/tui-p11.test.ts	FAIL f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=linux

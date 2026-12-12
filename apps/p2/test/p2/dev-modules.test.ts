@@ -3,9 +3,9 @@ import { fork } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { contentHash, LoadedModules } from "../../src/hosts/dev-modules.ts";
 import { type DevModule, parseDevModules } from "../../src/runtime/dev-protocol.ts";
 import { poll } from "./helpers.ts";
@@ -28,7 +28,7 @@ test("load hooks hash actual project/workspace sources; only loaded content chan
 	await writeFile(join(project, "tsconfig.json"), JSON.stringify({ compilerOptions: { paths: {} } }));
 	await writeFile(
 		join(directory, "tsconfig.json"),
-		JSON.stringify({ compilerOptions: { paths: { "@earendil-works/dev-probe": ["packages/probe/src/index.ts"] } } }),
+		JSON.stringify({ compilerOptions: { paths: { "@vertebral/dev-probe": ["packages/probe/src/index.ts"] } } }),
 	);
 	const runtime = join(project, "src/runtime/probe.ts");
 	const workspace = join(directory, "packages/probe/src/index.ts");
@@ -39,10 +39,10 @@ test("load hooks hash actual project/workspace sources; only loaded content chan
 	const entry = join(project, "src/hosts/entry.ts");
 	await writeFile(
 		entry,
-		'import "../runtime/probe.ts"; import "@earendil-works/dev-probe"; import "../../plugins/reloadable.ts?chord2-reload=1"; setInterval(() => {}, 1000);',
+		'import "../runtime/probe.ts"; import "@vertebral/dev-probe"; import "../../plugins/reloadable.ts?chord2-reload=1"; setInterval(() => {}, 1000);',
 	);
 	const child = fork(entry, [], {
-		execArgv: ["--import", join(project, "src/source.ts")],
+		execArgv: ["--import", pathToFileURL(join(project, "src/source.ts")).href],
 		stdio: ["ignore", "ignore", "pipe", "ipc"],
 		env: { ...process.env, P2_DEV: "1", P2_DEV_MODULE_REPORT: "1" },
 	});
@@ -78,7 +78,9 @@ test("load hooks hash actual project/workspace sources; only loaded content chan
 	const loadedModules = new LoadedModules();
 	loadedModules.set("server", modules);
 	// What the dev status reports as restart files (devControl): changed loaded modules, relative to the app.
-	const restartFiles = () => loadedModules.changed().map((file) => relative(project, file));
+	// The claim is which files restart the app, not how this platform spells a separator: the expectations below are
+	// written once, with `/`, and asserted on every platform.
+	const restartFiles = () => loadedModules.changed().map((file) => relative(project, file).split(sep).join("/"));
 	await writeFile(join(project, "src/hosts/tui-new.ts"), "// unloaded");
 	await writeFile(plugin, "export const value = 4;\n");
 	assert.deepEqual(restartFiles(), []);
