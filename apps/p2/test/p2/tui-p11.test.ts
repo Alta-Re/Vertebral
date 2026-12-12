@@ -23,7 +23,7 @@ import { SentFiles } from "../../plugins/send-file/contract.ts";
 import sendFileTui from "../../plugins/send-file/tui.ts";
 import { type Session, Sessions } from "../../plugins/sessions/contract.ts";
 import sessionsTui from "../../plugins/sessions/tui.ts";
-import { GuestPresence, Sharing } from "../../plugins/sharing/contract.ts";
+import { GuestPresence, ShareInvite, Sharing } from "../../plugins/sharing/contract.ts";
 import sharingTui from "../../plugins/sharing/tui.ts";
 import { SessionMetrics, SessionStatus, WorkerControl } from "../../plugins/status/contract.ts";
 import statusTui from "../../plugins/status/tui.ts";
@@ -495,7 +495,11 @@ function ownerStubs(calls: Calls) {
 			(_input, _principal, self) => {
 				record("sharingAcquired", true);
 				const env = self.state("box");
-				const links = self.state<{ mode: "view" | "full"; token: string; url: string }[]>([]);
+				// The read-only link exists from the start: copying one makes an invite (`ShareInvite`), resetting one needs a
+				// link, so the fixture seeds the link the reset is about and lets the invite mint its own token.
+				const links = self.state<{ mode: "view" | "full"; token: string; url: string }[]>([
+					{ mode: "view", token: "tok-view-1", url: "https://share.test/join/tok-view-1" },
+				]);
 				const guests = self.state([{ id: "g1", name: "Alice", mode: "view" }]);
 				const people = self.state([]);
 				const peopleUrl = self.state(null);
@@ -519,6 +523,21 @@ function ownerStubs(calls: Calls) {
 					},
 					remove: (args: unknown) => {
 						record("removeGuest", args);
+					},
+				};
+			},
+		],
+		[
+			ShareInvite,
+			(_input, _principal, self) => {
+				let tokens = 0;
+				return {
+					// No tunnel host and no inviter: copying makes nothing that expires, so the notice says "copied".
+					invites: self.state(false),
+					invite: (args: { mode: "view" | "full"; validFor: number; remoteConfirmed?: boolean }) => {
+						record("invite", args);
+						const token = `tok-${args.mode}-${++tokens}`;
+						return { url: `https://share.test/join/${token}`, expiresAt: null };
 					},
 				};
 			},
@@ -875,10 +894,10 @@ test("/share copies links through the launcher, confirms a remote read/write lin
 	await poll(async () => (await screen()).includes("Share · 1 guest connected"));
 	assert.match(await screen(), /Read-only link[\s\S]*Read\/write link[\s\S]*Alice \(unverified name\)/);
 	assert.match(await screen(), /change files on the remote\s+environment "box"/);
-	// Read-only: created on first use, then copied through the launcher's consent screen.
+	// Read-only: copied through the launcher's consent screen, as an invite (`ShareInvite`), so no link is created here.
 	send(ENTER);
 	await poll(() => grants.length === 1);
-	assert.deepEqual(calls.link, [{ mode: "view" }]);
+	assert.deepEqual(calls.invite, [{ mode: "view", validFor: 3600 }]);
 	assert.deepEqual(grants[0], ["copy", { text: "https://share.test/join/tok-view-1", label: "Read-only share link" }]);
 	await poll(() => runtime.notices.some((notice) => notice.text === "Read-only link copied"));
 	// Read/write on a remote environment: confirmed before the link exists; declining creates nothing.
@@ -887,13 +906,13 @@ test("/share copies links through the launcher, confirms a remote read/write lin
 	await poll(async () => (await screen()).includes("Create a read/write link?"));
 	send(ESC);
 	await new Promise((resolve) => setTimeout(resolve, 50));
-	assert.equal(calls.link?.length, 1);
+	assert.equal(calls.invite?.length, 1);
 	await poll(async () => (await screen()).includes("Share · 1 guest"));
 	send(ENTER);
 	await poll(async () => (await screen()).includes("Create a read/write link?"));
 	typed(send, "y");
 	await poll(() => grants.length === 2);
-	assert.deepEqual(calls.link?.[1], { mode: "full", remoteConfirmed: true });
+	assert.deepEqual(calls.invite?.[1], { mode: "full", validFor: 3600, remoteConfirmed: true });
 	assert.deepEqual(grants[1], [
 		"copy",
 		{ text: "https://share.test/join/tok-full-2", label: "Read/write share link" },
@@ -903,8 +922,8 @@ test("/share copies links through the launcher, confirms a remote read/write lin
 	send("\x12"); // Ctrl+R
 	await poll(async () => (await screen()).includes("New read-only link?"));
 	typed(send, "y");
-	await poll(() => calls.link?.length === 3);
-	assert.deepEqual(calls.link?.[2], { mode: "view", reset: true });
+	await poll(() => calls.link?.length === 1);
+	assert.deepEqual(calls.link?.[0], { mode: "view", reset: true });
 	send(DOWN);
 	send(DOWN);
 	send(CTRL_D);

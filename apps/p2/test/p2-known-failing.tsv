@@ -50,10 +50,8 @@ test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd b
 test/p2/subagents.test.ts	FAIL n=p=10 f=2	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
 test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
 test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]	os=win32
-test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=win32
 test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is shown first; the write is atomic and keeps everything else"]	os=win32
 test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]	os=win32
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temporary git repository)"]	os=win32
 test/p2/codemode.test.ts	FAIL f=1	["resumes the script after a graceful server and worker restart"]	os=linux
-test/p2/tui-p11.test.ts	FAIL f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=linux
