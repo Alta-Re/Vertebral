@@ -25,11 +25,25 @@ this lane and need their own job with Chromium installed and longer timeouts. Ev
 `chat-mode-ui.test.ts` fails in ~7s on Linux where Chromium exists (measured by Lain on run 48971535120, 32 files in).
 
 **Terminal daemon (3 files).** `terminal-agent-host`, `terminal-tool`, `terminals-host` skip when the terminal daemon is
-`unavailable` on the host. Whether that daemon can exist on a GitHub `ubuntu-latest` runner is **unverified**.
+`unavailable` on the host. The un-skip path is **read from the code, not yet run**: `plugins/terminals/daemon.ts:30-38`
+resolves candidates in this order — `P2_TERMINAL_DAEMON`, `daemon/target/<target>/release/pi-env`,
+`daemon/target/release/pi-env` (native only), `daemon/target/debug/pi-env` (native only),
+`bin/pi-env-<system>/pi-env`. `packages/env/package.json` has `build:daemon`
+= `cargo build --manifest-path daemon/Cargo.toml --locked`, which produces the **debug** binary, and debug is a valid
+candidate on a native machine — so on `ubuntu-latest` that one step should make all three run. It does not need
+`--release`; only a non-native target does. **Nothing here has been measured yet**: no lane builds the daemon today, so
+these three have never executed on any platform, and they drive a real pty.
+`daemon.ts:29` throws `Terminals are not supported on Windows yet`, so the Windows column for these three will always be
+empty and an empty Windows column is not a pass. Treat any lane that builds the daemon as a **new lane needing its own
+baseline**, exactly like the browser lane.
 
 **Node version (1 file).** `tui-radius.test.ts` skips when
 `Number(process.versions.node.split(".")[0]) < 26`. This host runs 24 and CI pins 22, so the file has been
-green-by-skip everywhere it has ever run. Pin a job to node 26 or record the file as waiting on it.
+green-by-skip everywhere it has ever run. **One job can carry two debts:** `apps/p3` declares `node >=26.3.1` with
+`src/minimum-node.ts` exiting 1 below that, and p3's own suite has never run in CI on any version — its only CI line today
+is `tsc --noEmit`. A single node-26 job therefore measures p3's never-run tests *and* the p2 file that has never run above
+node 24. p3 also has `pretest: build:daemon`, so that job needs the same cargo build as the terminal-daemon lane above —
+which is a reason to build the daemon once in one place rather than twice.
 
 ## Reproducing this count
 
