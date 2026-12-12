@@ -368,6 +368,10 @@ const unstableFiles = new Set(
 const isUnstable = (row) => unstableFiles.has(row.file);
 const regressions = rows.filter((row) => {
 	if (isUnstable(row)) return false;
+	// FLAKY is not a failure, so it cannot be a regression. Without this the filters below treat it as one: they assume
+	// every row that is not OK, SKIP or outside-the-reporter failed, and a file that failed one pass of two then matched
+	// by count and was reported as "recorded f=1, now FLAKY f=2" - a judgement passed on a file whose verdict is unknown.
+	if (row.status === "FLAKY") return false;
 	const recorded = baselineFor(row.file);
 	if (!governs(recorded)) return failed(row);
 	if (row.status === "HANG") return !recorded.hang;

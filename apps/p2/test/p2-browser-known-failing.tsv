@@ -30,9 +30,9 @@ test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
-test/p2/ui-mobile-fixes.test.ts	FAIL f=1		os=linux
+test/p2/ui-mobile-fixes.test.ts	FAIL f=2	["archives the viewed session from its sheet without an error or a notice","keeps the reader's scroll position after sending review comments from the workspace"]	os=linux
 test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
-test/p2/ui-sidebar.test.ts	FAIL f=2	["drags with a mouse: a session onto a project or the sessions without one, a project before or after another","shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
+test/p2/ui-sidebar.test.ts	FAIL f=2	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","drags with a mouse: a session onto a project or the sessions without one, a project before or after another","shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
