@@ -1,4 +1,8 @@
 # Files that fail, measured 2026-12-12 by running every file of apps/p2 one at a time on Windows, isolated.
+# Every row here was measured on Windows and says so with os=win32, because it did not: written without an os column
+# these 46 rows governed the Linux runner too, and a Linux run reported 37 of them as "known-failing but passing now"
+# - rows that were never about Linux. The inverse is the one that hides defects: a Windows-only row would have made the
+# same file failing on Linux look like known debt. Absent os means every platform, so only write it when that is true.
 # scripts/test-suite.mjs treats a failure listed here as known debt and any other failure as a regression, so this
 # list can only shrink: delete a line when its file passes and the runner will tell you it has.
 # The recorded counts are enforced, not decoration: a listed file that fails exactly as recorded is known debt, one
@@ -9,49 +13,49 @@
 # and the rest are their own defects, unowned and not disguised.
 
 test/p2/agent-plugins.test.ts	FAIL n=p=6 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
-test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]
-test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]
-test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]
-test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]
-test/p2/context-files.test.ts	FAIL n=p=2 f=1	["a local session working below the data directory gets the global AGENTS.md once, by its canonical path"]
-test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]
-test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]
-test/p2/devices.test.ts	FAIL n=p=5 f=4	["npm run owner-link mints a private fragment link from the running device path without a browser","owner invitations are private, one use, bounded and expire after ten minutes; cookies survive restart","signed cookies expire, logout persists, all-device rotation invalidates cookies and legacy key cookies cannot forge","the data directory is private: the server makes it 0700 and its owner key 0600"]
-test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]
-test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, revisions are canonical, sessions are lazy"]
-test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]
-test/p2/fetch.test.ts	FAIL n=p=1 f=1	["test\\p2\\fetch.test.ts"]
-test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]
+test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]	os=win32
+test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
+test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
+test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
+test/p2/context-files.test.ts	FAIL n=p=2 f=1	["a local session working below the data directory gets the global AGENTS.md once, by its canonical path"]	os=win32
+test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=win32
+test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
+test/p2/devices.test.ts	FAIL n=p=5 f=4	["npm run owner-link mints a private fragment link from the running device path without a browser","owner invitations are private, one use, bounded and expire after ten minutes; cookies survive restart","signed cookies expire, logout persists, all-device rotation invalidates cookies and legacy key cookies cannot forge","the data directory is private: the server makes it 0700 and its owner key 0600"]	os=win32
+test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
+test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, revisions are canonical, sessions are lazy"]	os=win32
+test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
+test/p2/fetch.test.ts	FAIL n=p=1 f=1	["test\\p2\\fetch.test.ts"]	os=win32
+test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
 test/p2/harness-models.test.ts	FAIL n=p=2 f=2	["a first activation that fails once only delays the Harness: the run answers","a run started while the models plugin restarts waits for its configuration, then answers"]	os=win32
 test/p2/harness-models.test.ts	FAIL f=2	["a configuration that does not come back fails the call after the bound, and an abort ends it aborted","lookups read the last configuration seen while it is withdrawn","the Harness's models while the configuration is withdrawn"]	os=linux
-test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]
-test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]
-test/p2/locations.test.ts	FAIL n=p=1 f=1	["main agents list and move; subagents are placed, and move only with the tool; guests' turns list"]
-test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]
-test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]
-test/p2/mcp.test.ts	FAIL n=p=6 f=11	["a project's mcp.json: its servers run at its location for its session, it turns the owner's on and off there, refusals are reported","a reload of the plugin keeps the leases and the tools: the new supervisor starts what they use","a session's lock changes its leased servers live: only the picked ones, all again when unlocked","a view outlives its last reference by the linger: a worker re-taking it keeps its processes","a worker asking before its start is published waits: then it sets, or a newer generation refuses it","an invalid mcp.json keeps the last valid servers, also across a reload","another incarnation of the same generation takes the lease; the first one's calls are refused","editing mcp.json restarts a changed server and closes a removed one","generations: only the running current one sets and calls; an older view's end leaves the newer lease","owner config: valid servers load, invalid entries are reported and skipped","placement: environments not in envs.json fail; HTTP servers connect with host variables, per session when unshared, or ask to sign in"]
-test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]
-test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]
-test/p2/project-coordinators.test.ts	FAIL n=p=10 f=2	["only orchestrates, with its project in its prompt; other sessions keep their tools","starts sessions in its project without naming it, and lists its project first"]
-test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]
-test/p2/prompt.test.ts	FAIL n=p=1 f=2	["applies edits without restarting the worker","puts the app guide, instructions and skills into the system prompt"]
-test/p2/proxy-marker.test.ts	FAIL n=p=0 f=0	["proxy marking is never authentication (including the loopback Unix-socket bridge)"]
-test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after a real move","PowerShell is offered to each agent working on Windows, independently","a workspace follows a move made while it activates, and retries a failed reopen","conversations on different machines run concurrently, one connection per machine","the session moves to another machine; a subagent with its own location stays on its own"]
-test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]
-test/p2/remote-env-keys.test.ts	FAIL n=p=0 f=3	["remote proxy owner may upload and generate SSH keys; guests cannot","remote relay owner may upload and generate SSH keys; guests cannot","remote token owner may upload and generate SSH keys; guests cannot"]
-test/p2/rollups.test.ts	FAIL n=p=11 f=1	["saves a rollup and runs it once, recording what it read"]
-test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]
-test/p2/server-name.test.ts	FAIL n=p=2 f=2	["A broken identity.json does not keep the server from starting: it goes by the device's name","The owner renames the server and back to the device's name, saved across restarts"]
-test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]
-test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]
-test/p2/socket-limits.test.ts	FAIL n=p=1 f=1	["closes a connection that sends a frame over 1 MiB"]
-test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]
-test/p2/subagents.test.ts	FAIL n=p=10 f=2	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]
-test/p2/tool-ui-example.test.ts	FAIL n=p=2 f=1	["docs/tool-ui.md shows the example plugin's files as they are"]
-test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]
-test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]
-test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]
-test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is shown first; the write is atomic and keeps everything else"]
-test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]
-test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]
-test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temporary git repository)"]
+test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]	os=win32
+test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
+test/p2/locations.test.ts	FAIL n=p=1 f=1	["main agents list and move; subagents are placed, and move only with the tool; guests' turns list"]	os=win32
+test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
+test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
+test/p2/mcp.test.ts	FAIL n=p=6 f=11	["a project's mcp.json: its servers run at its location for its session, it turns the owner's on and off there, refusals are reported","a reload of the plugin keeps the leases and the tools: the new supervisor starts what they use","a session's lock changes its leased servers live: only the picked ones, all again when unlocked","a view outlives its last reference by the linger: a worker re-taking it keeps its processes","a worker asking before its start is published waits: then it sets, or a newer generation refuses it","an invalid mcp.json keeps the last valid servers, also across a reload","another incarnation of the same generation takes the lease; the first one's calls are refused","editing mcp.json restarts a changed server and closes a removed one","generations: only the running current one sets and calls; an older view's end leaves the newer lease","owner config: valid servers load, invalid entries are reported and skipped","placement: environments not in envs.json fail; HTTP servers connect with host variables, per session when unshared, or ask to sign in"]	os=win32
+test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
+test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
+test/p2/project-coordinators.test.ts	FAIL n=p=10 f=2	["only orchestrates, with its project in its prompt; other sessions keep their tools","starts sessions in its project without naming it, and lists its project first"]	os=win32
+test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
+test/p2/prompt.test.ts	FAIL n=p=1 f=2	["applies edits without restarting the worker","puts the app guide, instructions and skills into the system prompt"]	os=win32
+test/p2/proxy-marker.test.ts	FAIL n=p=0 f=0	["proxy marking is never authentication (including the loopback Unix-socket bridge)"]	os=win32
+test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after a real move","PowerShell is offered to each agent working on Windows, independently","a workspace follows a move made while it activates, and retries a failed reopen","conversations on different machines run concurrently, one connection per machine","the session moves to another machine; a subagent with its own location stays on its own"]	os=win32
+test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]	os=win32
+test/p2/remote-env-keys.test.ts	FAIL n=p=0 f=3	["remote proxy owner may upload and generate SSH keys; guests cannot","remote relay owner may upload and generate SSH keys; guests cannot","remote token owner may upload and generate SSH keys; guests cannot"]	os=win32
+test/p2/rollups.test.ts	FAIL n=p=11 f=1	["saves a rollup and runs it once, recording what it read"]	os=win32
+test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
+test/p2/server-name.test.ts	FAIL n=p=2 f=2	["A broken identity.json does not keep the server from starting: it goes by the device's name","The owner renames the server and back to the device's name, saved across restarts"]	os=win32
+test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]	os=win32
+test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
+test/p2/socket-limits.test.ts	FAIL n=p=1 f=1	["closes a connection that sends a frame over 1 MiB"]	os=win32
+test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
+test/p2/subagents.test.ts	FAIL n=p=10 f=2	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
+test/p2/tool-ui-example.test.ts	FAIL n=p=2 f=1	["docs/tool-ui.md shows the example plugin's files as they are"]	os=win32
+test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
+test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]	os=win32
+test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=win32
+test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is shown first; the write is atomic and keeps everything else"]	os=win32
+test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]	os=win32
+test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
+test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temporary git repository)"]	os=win32

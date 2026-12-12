@@ -53,7 +53,14 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm run test --workspace apps/p2
+        run: npm run test --workspace apps/p2 -- --tsv="$RUNNER_TEMP/p2-linux.tsv"
+
+      # A lane that keeps its numbers only in an exit code cannot be measured from its own log, and the log is all CI
+      # keeps. This step runs whether the lane passes or fails, so a red run still hands over the counts and names that
+      # writing a baseline row requires.
+      - name: Measurement (always, red or green)
+        if: always()
+        run: cat "$RUNNER_TEMP/p2-linux.tsv" || echo "no measurement was written"
 
   # The browser half of apps/p2, as its own job with its own baseline. It is not folded into the job above for two
   # reasons that are measurements, not preferences: 59 of the 251 files only run when a browser is present, and a browser
@@ -102,4 +109,8 @@ jobs:
           exit 1
 
       - name: Test (browser)
-        run: npm run test:browser --workspace apps/p2
+        run: npm run test:browser --workspace apps/p2 -- --tsv="$RUNNER_TEMP/p2-browser.tsv"
+
+      - name: Measurement (always, red or green)
+        if: always()
+        run: cat "$RUNNER_TEMP/p2-browser.tsv" || echo "no measurement was written"

@@ -220,14 +220,19 @@ const runFile = (file) =>
 			}
 			const atTestBound = verdict === "AT_BOUND";
 			const outsideReporter = verdict === "OUTSIDE_REPORTER";
+			const passCount = count("pass");
 			done({
 				file,
 				status: verdict === "AT_BOUND" ? "FAIL" : status,
 				verdict,
 				code,
 				wall,
-				pass: count("pass"),
+				pass: passCount,
 				fail: failUnderBound,
+				// The line the suite prints per file carries the counts, because a lane that keeps its numbers only in an exit
+				// code cannot be measured from its log, and CI keeps nothing else.
+				summaryLine:
+					verdict === "OK" || verdict === "SKIP" ? `n=${passCount}` : `n=${passCount} f=${failUnderBound}`,
 				names: realFailures.length > 0 ? realFailures.map((test) => test.name).sort() : names,
 				boundHits: boundHits.length,
 				cancelled,
@@ -241,7 +246,7 @@ const runFile = (file) =>
 const rows = [];
 const finish = (row) => {
 	rows.push(row);
-	process.stderr.write(`${row.status.padEnd(4)} ${row.file} ${Math.round(row.wall / 1000)}s\n`);
+	process.stderr.write(`${row.status.padEnd(4)} ${row.file} ${Math.round(row.wall / 1000)}s ${row.summaryLine}\n`);
 };
 
 for (const file of files) {
