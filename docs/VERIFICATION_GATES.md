@@ -81,6 +81,13 @@ per-test bound went to 300000ms so those files get a real measurement instead of
 Verified by forcing the bound to 500ms on a browser file: the class was reported, zero baseline rows were written,
 "Excluded 1 file(s) that hit the per-test bound" appeared, and the file still counted as a failure for gating.
 
+**What a pass at a higher bound does and does not prove.** If a file that hit 60000ms comes back OK at 300000ms, that
+proves it needs **between 60 and 300 seconds on that runner**. It does **not** prove the bound was manufacturing a failure,
+because nobody has run it unbounded. Say the measured thing — "these files need more than 60 seconds on Linux" — and leave
+the unbounded claim alone until someone runs it. Lain caught this framing on 2026-12-12 while the re-measurement was in
+flight, and the distinction is the whole point of the instance: the number a bound yields is a bound, and a pass at a
+looser bound is still a number produced by a bound.
+
 **The rule.** A test that dies at the bound measures the bound. Raise the bound and re-measure before recording anything, and
 never let a bound-reached row into a baseline — a hard limit is a property of the instrument, and the instrument is not
 allowed to become the product's known behaviour.
