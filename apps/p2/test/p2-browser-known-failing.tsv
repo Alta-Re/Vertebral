@@ -1,4 +1,11 @@
 # Known-failing files for the BROWSER lane, same format as p2-known-failing.tsv:
+#
+# Counts are the maximum observed, and a file whose count oscillates is recorded at its higher value on purpose: a run
+# that drops to the lower count is reported as "recorded f=2, now f=1" under improved, which is visible and harmless,
+# whereas recording the lower value turns the ordinary case into a false regression on the runs where the extra test
+# fails. ui-mobile-fixes, ui-sidebar and ui-subagent-rows are all in that state as of e2772e247: recorded f=2, measured
+# f=1 in the verification run at that commit. Files whose pass/fail verdict itself moves are in p2-browser-unstable.tsv
+# instead, and files that fail one pass and pass the other are reported FLAKY by --repeat=2 and are not counted at all.
 # path, a tab, then `FAIL n=p=X f=Y` or `HANG`, then the failing test names as JSON,
 # then an optional `os=` list so an entry measured on one platform does not govern another.
 #
