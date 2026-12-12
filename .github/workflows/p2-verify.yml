@@ -79,9 +79,10 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     # The non-browser lane is measured at 14m53s on Windows and 14m11s on Linux; the browser files measured 916s wall on
-    # Windows for 73 of them. 60 minutes is headroom for the first Linux measurement of all 251 with a browser, and it
-    # will be tightened once that number exists rather than guessed at now.
-    timeout-minutes: 60
+    # Windows for 73 of them. The browser lane now runs every file twice (--repeat=2), because its failing set moved by 3 to
+    # 6 files between four runs of the same code and a single run is not evidence - measured 27 to 29 minutes per pass, so
+    # 100 minutes leaves room for two passes plus a slow day rather than guessing at 60 and killing the second pass.
+    timeout-minutes: 100
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

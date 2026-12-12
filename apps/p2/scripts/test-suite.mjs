@@ -31,6 +31,7 @@ const FLAGS = {
 	// A lane meeting a platform for the first time has no baseline there yet. It must be able to run and report
 	// without either failing on unknown debt or passing as if it had verified something.
 	bootstrap: "",
+	repeat: 1,
 	// Files whose verdict is not stable between runs of the same code. A suite that answers differently each time cannot
 	// gate: recording them as known-failing hides a real regression behind a name, and leaving them unrecorded fails the
 	// lane for nothing. They are excluded from every judgement and reported, so the exclusion stays visible.
@@ -247,31 +248,100 @@ const runFile = (file) =>
 		});
 	});
 
-const rows = [];
-const finish = (row) => {
-	rows.push(row);
-	process.stderr.write(`${row.status.padEnd(4)} ${row.file} ${Math.round(row.wall / 1000)}s ${row.summaryLine}\n`);
-};
-
-for (const file of files) {
-	const reason = EXCLUDED.get(file);
-	if (reason) finish({ file, status: "SKIP", wall: 0, pass: 0, fail: 0, names: [], reason });
+// A suite whose failures move between runs cannot be gated on one run, so it can be repeated and only a failure that
+// reproduces every time is judged.
+const passes = [];
+const repetitions = Math.max(1, Number(FLAGS.repeat) || 1);
+for (let pass = 1; pass <= repetitions; pass++) {
+	const passRows = [];
+	const finish = (row) => {
+		passRows.push(row);
+		if (row.status === "SKIP") {
+			// Excluded files are reported once: repeating a skip proves nothing.
+			if (pass === 1) {
+				process.stderr.write(`SKIP ${row.file} 0s ${row.summaryLine}\n`);
+			}
+			return;
+		}
+		const prefix = repetitions > 1 ? `[${pass}/${repetitions}] ` : "";
+		process.stderr.write(
+			`${prefix}${row.status.padEnd(4)} ${row.file} ${Math.round(row.wall / 1000)}s ${row.summaryLine}\n`,
+		);
+	};
+	await runPass(finish);
+	passes.push(passRows);
 }
-const runnable = files.filter((file) => !EXCLUDED.has(file));
-const heavy = runnable.filter((file) => (timings.get(file) ?? 0) >= HEAVY_MS);
-const light = runnable.filter((file) => !heavy.includes(file));
 
-process.stderr.write(
-	`${runnable.length} files to run: ${heavy.length} alone (measured ${HEAVY_MS / 1000}s or more), ${light.length} in a pool of ${jobs}\n`,
-);
-for (const file of heavy) finish(await runFile(file));
-let next = 0;
-await Promise.all(
-	Array.from({ length: Math.min(jobs, light.length) }, async () => {
-		while (next < light.length) finish(await runFile(light[next++]));
-	}),
-);
+/** Run every runnable file once, the heavy ones alone first. */
+async function runPass(finish) {
+	for (const file of files) {
+		const reason = EXCLUDED.get(file);
+		if (reason) finish({ file, status: "SKIP", wall: 0, pass: 0, fail: 0, names: [], reason });
+	}
+	const runnable = files.filter((file) => !EXCLUDED.has(file));
+	const heavy = runnable.filter((file) => (timings.get(file) ?? 0) >= HEAVY_MS);
+	const light = runnable.filter((file) => !heavy.includes(file));
+
+	process.stderr.write(
+		`${runnable.length} files to run: ${heavy.length} alone (measured ${HEAVY_MS / 1000}s or more), ${light.length} in a pool of ${jobs}\n`,
+	);
+	for (const file of heavy) finish(await runFile(file));
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(jobs, light.length) }, async () => {
+			while (next < light.length) finish(await runFile(light[next++]));
+		}),
+	);
+}
+
+const rows = mergePasses(passes);
 rows.sort((a, b) => a.file.localeCompare(b.file));
+
+/**
+ * Fold the passes into one row per file. A file that failed in every pass failed. A file that failed in some passes did
+ * not pass and did not fail reproducibly either, so it is FLAKY - a status none of the judgements below match, which is
+ * what keeps it out of known-failing, regressions, improvements and --write-baseline without any special case.
+ */
+function mergePasses(passList) {
+	const byFile = new Map();
+	for (const passRows of passList) {
+		for (const row of passRows) {
+			if (!byFile.has(row.file)) byFile.set(row.file, []);
+			byFile.get(row.file).push(row);
+		}
+	}
+	const merged = [];
+	for (const seen of byFile.values()) {
+		if (seen.length === 1 && seen[0].status === "SKIP") {
+			merged.push(seen[0]);
+			continue;
+		}
+		const failing = seen.filter(
+			(row) => row.status === "FAIL" || row.status === "HANG" || row.status === "AT_BOUND" || row.outsideReporter,
+		);
+		if (failing.length === 0) {
+			merged.push({ ...seen[seen.length - 1], runs: seen.length });
+			continue;
+		}
+		// Prefer a run that named its failures over one that only produced a count.
+		const worst = failing.reduce((a, b) =>
+			b.fail > a.fail || (b.fail === a.fail && b.names.length > a.names.length) ? b : a,
+		);
+		const names = [...new Set(failing.flatMap((row) => row.names))].sort();
+		const wall = Math.max(...failing.map((row) => row.wall));
+		merged.push({
+			...worst,
+			status: failing.length < seen.length ? "FLAKY" : worst.status,
+			verdict: failing.length < seen.length ? "FLAKY" : worst.verdict,
+			wall,
+			names,
+			runs: seen.length,
+			failedIn: failing.length,
+			passedIn: seen.length - failing.length,
+		});
+	}
+	return merged;
+}
 
 const tally = (status) => rows.filter((row) => row.status === status).length;
 const tallyVerdict = (verdict) => rows.filter((row) => row.verdict === verdict).length;
@@ -398,6 +468,15 @@ if (unstableRows.length) {
 		process.stderr.write(`  ${row.file} — ${row.status}${row.fail > 0 ? ` f=${row.fail}` : ""}\n`);
 	}
 }
+const flakyRows = rows.filter((row) => row.status === "FLAKY");
+if (flakyRows.length) {
+	process.stderr.write(
+		`\nFailed in some passes but not all (${flakyRows.length}) — not counted as passing, not counted as failing:\n`,
+	);
+	for (const row of flakyRows) {
+		process.stderr.write(`  ${row.file} — failed in ${row.failedIn} of ${row.runs} passes, f=${row.fail}\n`);
+	}
+}
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
 	process.stderr.write(`\nExcluded, with reasons:\n`);
@@ -463,6 +542,7 @@ process.stderr.write(
 	`\n${rows.length} files: ${tally("OK")} OK, ${tallyVerdict("FAIL")} FAIL, ${tallyVerdict("AT_BOUND")} at the per-test bound,` +
 		` ${tallyVerdict("OUTSIDE_REPORTER")} outside the reporter, ${tally("HANG")} HANG, ${tally("SKIP")} SKIP` +
 		` — ${known.length} known-failing, ${regressions.length} regression(s), ${improved.length} improved, ${fixed.length} fixed` +
+		(tally("FLAKY") ? `, ${tally("FLAKY")} flaky` : "") +
 		`\n${Math.round(rows.reduce((sum, row) => sum + row.wall, 0) / 1000)}s of test time\n`,
 );
 if (bootstrap) {
