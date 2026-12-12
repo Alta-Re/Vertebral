@@ -1,0 +1,71 @@
+# Distribution ownership (ESC-2026-12-12-A)
+
+Decision taken by Lain on 2026-12-12 under Angel Gomez's explicit grant of ownership over Vertebral delivery.
+It supersedes the recommendation list that stood open for the owner all day: **strip** the upstream distribution
+channel, **keep** the source of everything we build, and **own** a channel of our own when one is created.
+
+## What was stripped and why
+
+Three things in this repository published our builds into earendil-works' distribution channel, under their name:
+
+| what | where it went | what it said about us |
+|---|---|---|
+| nightly macOS DMG | `pkg.earendil.com`, app `pi-mac`, `nightly` channel | signed as `Developer ID Application: Armin Ronacher (TEAMID)`, notarized with their Apple credentials, updated through their Sparkle appcast |
+| release announcement | R2 bucket `pi-artifacts` | each verified release written into their version feed behind `pi.dev/api/latest-version` |
+| cloud bundle | R2 bucket `pi-ui` in their Cloudflare account | our web UI served under `pi/ui/` as part of their product |
+
+A signature is an assertion of authorship. Shipping a build we wrote, signed with someone else's Developer ID
+and served from someone else's domain, is not a hosting convenience; it is a false statement about who made the
+artifact. That reasoning, not the $99/year, is why the answer was strip rather than leave.
+
+The reachability argument was settled and discarded as irrelevant: `pkg.earendil.com` answers `200`, so the
+blocks were authorization, not infrastructure. Availability is not permission.
+
+## What changed
+
+- `.github/workflows/p2-mac-nightly.yml` — **deleted**. `apps/p2-mac/` remains, unchanged: the app source, its
+  packaging script and `release-secrets.sh` are ours and stay. What is gone is the nightly job that signed and
+  published it as somebody else's app.
+- `.github/workflows/build-binaries.yml` — the `announce-pi-dev-release` job is **removed**, together with its
+  three wirings (`needs` on `publish-github-release`, `needs` and `if:` on `cleanup-draft-github-release`). A
+  fourth wiring mistake was avoided deliberately: dropping only `needs` would have left
+  `needs.announce-pi-dev-release.result != 'success'` reading `null != 'success'` → `true`, making the cleanup
+  job run on every release.
+- `.github/workflows/build-binaries.yml` — the job's **verification half is kept** as
+  `verify-published-packages`, which runs `scripts/publish-release-announcement.mjs --verify-only --version X`.
+  It asserts that every public workspace package resolves from the registry at the release version and that each
+  tarball is downloadable, and writes nothing anywhere. A release must not be published if that fails, and
+  dropping the gate along with the channel would have been the loss of a check disguised as a cleanup.
+- `.github/workflows/p2-cloud-bundle.yml` — the endpoint, bucket, and credential names are now ours:
+  `vars.VERTEBRAL_R2_ENDPOINT`, `vars.VERTEBRAL_CLOUD_BUNDLE_BUCKET`, `secrets.VERTEBRAL_R2_ACCESS_KEY_ID`,
+  `secrets.VERTEBRAL_R2_SECRET_ACCESS_KEY`. The Cloudflare account id and the `pi-ui` bucket in the file were
+  earendil-works', inherited from upstream `c5d98a78e`. Unset configuration skips the upload with a named
+  reason and still runs the build, so a missing credential never looks like a broken build.
+
+`scripts/publish-release-announcement.mjs` keeps its R2 code paths for the day we have a bucket of our own; the
+default in this repository is `--verify-only`, which touches no network destination except the npm registry.
+
+## What this costs, said plainly
+
+- **No macOS build is published anywhere.** `apps/p2-mac/` builds only for someone with an Apple Developer ID.
+  Until we own one, that app has no distribution path. That is the price of not shipping under a false identity.
+- **No version feed.** `pi.dev/api/latest-version` is theirs and no longer learns about our releases.
+- **The cloud bundle upload is inert** until the four values above exist. Radius serving `pi/ui/` stops seeing new
+  builds from us.
+
+## What only the owner can still do
+
+1. Decide whether we create a channel (Cloudflare R2 bucket + API token; Apple Developer ID + notarization key
+   for the macOS app, currently $99/year) — spending, so not a decision an agent may take.
+2. Set the four configuration values above once that channel exists.
+3. Register the npm trusted publishers on the repository (workflow `publish-npm.yml`, environment `npm-publish`),
+   or supply an `NPM_TOKEN`. The local `~/.npmrc` token returns `401` on `npm whoami`, so no agent can publish.
+
+## Still open, not fixed here
+
+- `.github/workflows/issue-analysis.yml` authorizes labels by checking membership of `earendil-works/staff`.
+  In this repository that check cannot pass, so the authorization job fails closed and the label gate is dead
+  weight. It is the same class of defect — a gate that reads another organization's membership — and it needs
+  its own decision: delete the job, or replace the membership source.
+- `.pi/skills/release.md` described the removed announce job as a required step. It now describes what happens
+  instead; if it disagrees with this file, this file is the decision record.

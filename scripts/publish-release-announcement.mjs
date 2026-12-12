@@ -266,7 +266,38 @@ export async function advanceLatestRelease(version, readLatest, writeLatest) {
 	throw new Error(`Could not advance the Pi release marker to ${version} after ${MAX_POINTER_UPDATE_ATTEMPTS} attempts.`);
 }
 
+function parseVersionOnly(args) {
+	let version;
+	for (let index = 0; index < args.length; index++) {
+		if (args[index] !== "--version") throw new Error(`Unknown argument: ${args[index]}`);
+		version = args[++index];
+		if (!version) throw new Error("--version requires a value");
+	}
+	if (!version || !STABLE_SEMVER_RE.test(version)) {
+		throw new Error("--version must be a stable semver version");
+	}
+	return version;
+}
+
 async function main() {
+	// `--verify-only` keeps the gate this script was written for and drops only the channel: every
+	// public workspace package must resolve from the registry at the release version, and each tarball
+	// must be downloadable. No bucket, no endpoint, nothing written anywhere (docs/DISTRIBUTION_OWNERSHIP.md).
+	if (process.argv.slice(2).includes("--verify-only")) {
+		const version = parseVersionOnly(process.argv.slice(2).filter((arg) => arg !== "--verify-only"));
+		const packages = getPublicWorkspacePackages();
+		for (const pkg of packages) {
+			if (pkg.version !== version) {
+				throw new Error(`${pkg.name} is ${pkg.version}; expected ${version}`);
+			}
+		}
+		const publishedPackages = await verifyPackagesAreAvailable(packages);
+		process.stdout.write(
+			`verified ${publishedPackages.length} package(s) resolve at ${version} and their tarballs are available\n`,
+		);
+		return;
+	}
+
 	const options = parseArgs(process.argv.slice(2));
 	const packages = getPublicWorkspacePackages();
 	for (const pkg of packages) {

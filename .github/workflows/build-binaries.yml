@@ -386,28 +386,22 @@ jobs:
       - name: Publish npm packages
         run: node scripts/publish.mjs
 
-  announce-pi-dev-release:
+  # An `announce-pi-dev-release` job was removed here: it published each verified release into the
+  # upstream `pi-artifacts` bucket through scripts/publish-release-announcement.mjs, which is
+  # earendil-works' distribution channel, not ours (docs/DISTRIBUTION_OWNERSHIP.md). The script and its test remain
+  # in the tree; nothing invokes them from CI until we own a channel of our own.
+
+  verify-published-packages:
     runs-on: ubuntu-latest
     needs: publish-npm
-    environment: pi-model-upload
-    concurrency:
-      group: announce-pi-dev-release
-      cancel-in-progress: false
     permissions:
       contents: read
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.PI_ARTIFACTS_R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.PI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_EC2_METADATA_DISABLED: 'true'
-      R2_ENDPOINT: https://67c0d357268b0fca6e0b465bb9d01b84.r2.cloudflarestorage.com
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -415,24 +409,18 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Verify AWS CLI
-        run: aws --version
-
-      - name: Announce verified release on pi.dev
-        run: |
-          node scripts/publish-release-announcement.mjs \
-            --version "${RELEASE_TAG#v}" \
-            --bucket pi-artifacts \
-            --endpoint "$R2_ENDPOINT" \
-            --installer-package-json packages/coding-agent/install-lock/package.json \
-            --installer-package-lock packages/coding-agent/install-lock/package-lock.json
+      # The verification half of the removed announce job, kept: every public workspace package must resolve
+      # from the registry at the release version with a downloadable tarball. Only the upstream bucket write
+      # is gone. A release must not be published if this fails.
+      - name: Verify every published package resolves at the release version
+        run: node scripts/publish-release-announcement.mjs --verify-only --version "${RELEASE_TAG#v}"
 
   publish-github-release:
     runs-on: ubuntu-latest
     needs:
       - stage-github-release
       - publish-npm
-      - announce-pi-dev-release
+      - verify-published-packages
     permissions:
       contents: write
     env:
@@ -463,9 +451,9 @@ jobs:
       - build
       - stage-github-release
       - publish-npm
-      - announce-pi-dev-release
+      - verify-published-packages
       - publish-github-release
-    if: ${{ always() && needs.stage-github-release.result != 'skipped' && (needs.stage-github-release.result != 'success' || needs.publish-npm.result != 'success' || needs.announce-pi-dev-release.result != 'success' || needs.publish-github-release.result != 'success') }}
+    if: ${{ always() && needs.stage-github-release.result != 'skipped' && (needs.stage-github-release.result != 'success' || needs.publish-npm.result != 'success' || needs.verify-published-packages.result != 'success' || needs.publish-github-release.result != 'success') }}
     permissions:
       contents: write
     env:

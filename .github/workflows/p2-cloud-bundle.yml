@@ -1,6 +1,11 @@
 # Builds p2's web UI for Radius Cloud Brain after CI passes on main (apps/p2/scripts/cloud-bundle.ts) and uploads it
-# to the R2 bucket pi-ui under the commit's full SHA, which Radius serves under /pi/ui/. Builds are immutable: a SHA
+# to an R2 bucket under the commit's full SHA, which Radius serves under /pi/ui/. Builds are immutable: a SHA
 # that has one is skipped. Never runs for PRs: the job holds R2 write credentials.
+#
+# The endpoint, the bucket and the credentials are ours and come from repository variables and environment
+# secrets; the upstream account id and `pi-ui` bucket this workflow shipped with were earendil-works' channel,
+# not ours (docs/DISTRIBUTION_OWNERSHIP.md). Unset variables therefore skip the upload and say so, and the
+# build half still runs: it is the half that proves the web UI compiles.
 
 name: p2 cloud bundle
 
@@ -30,11 +35,12 @@ jobs:
     environment: pi-model-upload
     env:
       SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.PI_ARTIFACTS_R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.PI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.VERTEBRAL_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.VERTEBRAL_R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
       AWS_EC2_METADATA_DISABLED: 'true'
-      R2: --endpoint-url https://67c0d357268b0fca6e0b465bb9d01b84.r2.cloudflarestorage.com
+      R2: --endpoint-url ${{ vars.VERTEBRAL_R2_ENDPOINT }}
+      BUCKET: ${{ vars.VERTEBRAL_CLOUD_BUNDLE_BUCKET }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,15 +67,17 @@ jobs:
 
       # Only the upload needs the credentials, so a missing secret must not look like a broken build.
       # The Build step above stays unconditional: it is the half that proves the web UI compiles.
-      - name: Check the pi-ui credentials are configured
+      - name: Check the cloud-bundle upload is configured
         id: creds
         run: |
           missing=""
-          [ -n "${AWS_ACCESS_KEY_ID:-}" ]     || missing="$missing PI_ARTIFACTS_R2_ACCESS_KEY_ID"
-          [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || missing="$missing PI_ARTIFACTS_R2_SECRET_ACCESS_KEY"
+          [ -n "${AWS_ACCESS_KEY_ID:-}" ]     || missing="$missing VERTEBRAL_R2_ACCESS_KEY_ID (secret)"
+          [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || missing="$missing VERTEBRAL_R2_SECRET_ACCESS_KEY (secret)"
+          [ -n "${BUCKET:-}" ]                || missing="$missing VERTEBRAL_CLOUD_BUNDLE_BUCKET (variable)"
+          case "${R2}" in *--endpoint-url\ https*) ;; *) missing="$missing VERTEBRAL_R2_ENDPOINT (variable)" ;; esac
           if [ -n "$missing" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Cloud bundle built but not uploaded::The build succeeded and the bundle was not uploaded, because these repository secrets are not set in the pi-model-upload environment:$missing. This is a credentials gap, not a regression in the code."
+            echo "::warning title=Cloud bundle built but not uploaded::The build succeeded and the bundle was not uploaded, because these are not configured in the pi-model-upload environment:$missing. This is a credentials gap, not a regression in the code."
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
@@ -78,12 +86,12 @@ jobs:
       - name: Upload
         if: steps.creds.outputs.present == 'true'
         run: |
-          if aws s3api head-object $R2 --bucket pi-ui --key "$SHA/manifest.json" >/dev/null 2>&1; then
-            echo "pi-ui/$SHA exists: kept"
+          if aws s3api head-object $R2 --bucket "$BUCKET" --key "$SHA/manifest.json" >/dev/null 2>&1; then
+            echo "$BUCKET/$SHA exists: kept"
             exit 0
           fi
           cache="public, max-age=31536000, immutable"
           aws s3 cp $R2 --recursive --exclude manifest.json --cache-control "$cache" \
-            "$RUNNER_TEMP/cloud-bundle/$SHA" "s3://pi-ui/$SHA"
+            "$RUNNER_TEMP/cloud-bundle/$SHA" "s3://$BUCKET/$SHA"
           aws s3 cp $R2 --cache-control "$cache" \
-            "$RUNNER_TEMP/cloud-bundle/$SHA/manifest.json" "s3://pi-ui/$SHA/manifest.json"
+            "$RUNNER_TEMP/cloud-bundle/$SHA/manifest.json" "s3://$BUCKET/$SHA/manifest.json"
