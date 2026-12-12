@@ -36,6 +36,9 @@ const FLAGS = {
 	// gate: recording them as known-failing hides a real regression behind a name, and leaving them unrecorded fails the
 	// lane for nothing. They are excluded from every judgement and reported, so the exclusion stays visible.
 	unstable: "",
+	// Say why each known-failing file failed. The lane named the file and stopped there, so two days of logs carried
+	// "7 known-failing" and not one reason — which is how a fixture defect goes on reading as product damage.
+	reasons: "",
 };
 for (const arg of process.argv.slice(2)) {
 	const [key, ...rest] = arg.replace(/^--/, "").split("=");
@@ -59,6 +62,7 @@ const jobs = Math.max(1, Number(FLAGS.jobs));
  * is falsy, so testing FLAGS.bootstrap silently disabled the mode. Verified by running it, not by reading it. */
 const browserOn = process.argv.includes("--browser");
 const bootstrap = process.argv.includes("--bootstrap");
+const reasonsOn = process.argv.includes("--reasons");
 /** A file measured at or above this wall time runs alone rather than in the pool. */
 const HEAVY_MS = 20000;
 
@@ -85,6 +89,12 @@ if (FLAGS.baseline) {
 			// Absent means every platform; present means only the listed ones govern.
 			os: os?.startsWith("os=") ? os.slice(3).split(",") : null,
 		};
+		// Two rows for one file and platform is not "more evidence", it is an edit that appended instead of replacing,
+		// and it decides which row governs. The repository had one: shell.test.ts recorded twice. A duplicate is refused
+		// here, by name, because the alternative is a baseline whose answer depends on line order.
+		const platform = entry.os?.join(",") ?? "every platform";
+		if ((baseline.get(file) ?? []).some((seen) => (seen.os?.join(",") ?? "every platform") === platform))
+			throw new Error(`${FLAGS.baseline}: ${file} is recorded twice for ${platform}`);
 		baseline.set(file, [...(baseline.get(file) ?? []), entry]);
 	}
 }
@@ -491,6 +501,30 @@ if (empty.length) {
 	for (const row of empty) process.stderr.write(`  ${row.file}\n`);
 }
 
+/**
+ * Why `row` failed, as far as its own output says: the reporter's ✖ and error lines, or the tail when it printed
+ * neither (a hang, a kill, a crash before TAP). Bounded: a browser file can print thousands of lines, and the point is to
+ * make the reason visible in a log, not to move the log into the log.
+ */
+function reasonOf(row, limit = 6) {
+	const lines = row.output.split("\n");
+	// A reporter prints a failing test once in its summary and once again under "failing tests": one copy is enough.
+	const named = [
+		...new Set(lines.filter((line) => line.startsWith("✖") || line.includes("error") || line.includes("Error"))),
+	];
+	return (named.length ? named : lines.slice(-limit)).slice(0, limit).join("\n");
+}
+
+if (reasonsOn && known.length) {
+	process.stderr.write(
+		`\nKnown-failing, and why (${known.length}) — recorded debt: the reason is what makes it payable:\n`,
+	);
+	for (const row of known) {
+		process.stderr.write(`  ${row.file} — ${row.status} f=${row.fail}\n`);
+		process.stderr.write(`${reasonOf(row, 5).replace(/^/gm, "      ")}\n`);
+	}
+}
+
 const bad = regressions;
 for (const row of bad) {
 	const recorded = baselineFor(row.file);
@@ -509,9 +543,7 @@ for (const row of bad) {
 					: ": not in the baseline") +
 			" ===\n",
 	);
-	const lines = row.output.split("\n");
-	const named = lines.filter((line) => /^\u2716|\berror\b|\bError\b/.test(line)).slice(0, 6);
-	process.stderr.write(`${named.join("\n") || lines.slice(-6).join("\n")}\n`);
+	process.stderr.write(`${reasonOf(row)}\n`);
 }
 
 if (improved.length) {
