@@ -176,6 +176,12 @@ const runFile = (file) =>
 			// A file that never loaded is reported by node --test as one "test" named after the file itself. That is the same
 			// event as dying at the bound, so it takes the same verdict instead of becoming a failure with no name.
 			const outsideReporter = status !== "OK" && (fail === 0 || (named.length > 0 && names.length === 0));
+			// A test killed at the per-test bound is a measurement of the bound, not of the code. Node prints
+			// "test timed out after Nms" and counts the casualties in "ℹ cancelled N".
+			const atTestBound =
+				status !== "OK" &&
+				(/test timed out after \d+ms/.test(output) ||
+					Number(/^\u2139 cancelled (\d+)/m.exec(output)?.[1] ?? 0) > 0);
 			done({
 				file,
 				status,
@@ -185,6 +191,7 @@ const runFile = (file) =>
 				fail,
 				names,
 				outsideReporter,
+				atTestBound,
 				output: status === "OK" ? "" : output,
 			});
 		});
@@ -242,7 +249,9 @@ const regressions = rows.filter((row) => {
 const fixed = rows.filter((row) => governs(baseline.get(row.file)) && row.status === "OK");
 const improved = rows.filter((row) => {
 	const recorded = baseline.get(row.file);
-	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang || row.outsideReporter) return false;
+	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang || row.outsideReporter || row.atTestBound) {
+		return false;
+	}
 	if (recorded.names && row.names.length > 0) {
 		return row.names.every((name) => recorded.names.includes(name)) && row.fail < recorded.fail;
 	}
@@ -282,6 +291,17 @@ if (outside.length) {
 			`  ${row.file} — ${Math.round(row.wall / 1000)}s, ${row.status === "HANG" ? "killed at the wall bound" : `exit ${row.code}`}\n`,
 		);
 	}
+}
+const atBound = rows.filter((row) => row.atTestBound);
+if (atBound.length) {
+	process.stderr.write(
+		`\nTIMED OUT AT THE PER-TEST BOUND (${atBound.length}) — these are not failures and must not be baselined:\n`,
+	);
+	for (const row of atBound) process.stderr.write(`  ${row.file} — ${Math.round(row.wall / 1000)}s\n`);
+	process.stderr.write(
+		`Raise the bound and re-measure before recording any of them. A timestamp at the bound is the instrument\n` +
+			`talking, not the code.\n`,
+	);
 }
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
@@ -324,12 +344,18 @@ if (fixed.length) {
 	for (const row of fixed) process.stderr.write(`  ${row.file}\n`);
 }
 if (FLAGS["write-baseline"]) {
-	const lines = rows
-		.filter((row) => failed(row))
+	const recordable = rows.filter((row) => failed(row) && !row.atTestBound);
+	const lines = recordable
 		.map((row) => `${row.file}\t${row.status} n=p=${row.pass} f=${row.fail}\t${JSON.stringify(row.names)}`)
 		.join("\n");
 	writeFileSync(FLAGS["write-baseline"], `${lines}\n`, "utf8");
-	process.stderr.write(`\nWrote ${rows.filter(failed).length} known-failing files to ${FLAGS["write-baseline"]}\n`);
+	process.stderr.write(`\nWrote ${recordable.length} known-failing files to ${FLAGS["write-baseline"]}\n`);
+	// A baseline that records a timeout teaches the next reader that the timeout is the behaviour.
+	if (rows.filter((row) => failed(row)).length !== recordable.length) {
+		process.stderr.write(
+			`Excluded ${rows.filter((row) => failed(row)).length - recordable.length} file(s) that hit the per-test bound.\n`,
+		);
+	}
 }
 
 process.stderr.write(

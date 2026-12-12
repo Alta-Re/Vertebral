@@ -5,3 +5,8 @@
 # Seeded from measurement, never from expectation. While this file has no rows for a platform the lane
 # runs with --bootstrap: it reports every file that would fail and exits 0, so the measurement lands
 # instead of a lane that cannot pass. Remove --bootstrap from package.json once rows exist here.
+# 2026-12-12: first Linux browser measurement (run 48980560559 @ 20ee1b940) - 251 files, 212 OK, 37 FAIL,
+# 3810s of file time, 1347s job wall, browser resolved to /usr/bin/google-chrome.
+# 22 files fail with a browser on BOTH platforms, 10 only on Windows, 7 only on Linux, so every row written from
+# here carries an os= list. Rows are NOT written yet: 13 Linux files sat at exactly 60000ms, the per-test bound,
+# and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
