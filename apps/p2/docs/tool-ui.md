@@ -42,15 +42,15 @@ manifest.
 ### The tool (worker)
 
 `tool.ts` defines the tool with Durable's `defineTool`: `name`, `description` and `parameters` (a JSON Schema built
-with `@earendil-works/pi-schema`) are what the model sees; `execute` does the work. Its result has `output` (the text
+with `@vertebral/pi-schema`) are what the model sees; `execute` does the work. Its result has `output` (the text
 the model reads, and the chat's output block) and `details` (JSON for the UI, see below). A thrown error becomes a
 failed call whose output is the error's message.
 
 ```ts plugins/word-count/tool.ts
 // The `word_count` tool: what the model sees (name, description, parameters) and what it does. Nothing here says how
 // a call looks: that is the web and TUI facets' business.
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { defineExtension, defineTool } from "@vertebral/pi-durable";
+import { obj, str } from "@vertebral/pi-schema";
 
 /** What a call's result keeps for the UI, beside the text the model reads: the counts. */
 export type WordCountDetails = { words: number; lines: number };
@@ -250,9 +250,10 @@ the tool's name.
 
 ```ts plugins/word-count/tui.ts
 // The TUI facet: the tool's card in the terminal transcript.
-import { Text } from "@earendil-works/pi-tui";
+
 import { contribute, defineFacet } from "@p2/app/v1";
 import { getTextOutput, lineText, record, str, type ToolRenderers, TuiToolRenderers } from "@p2/app/v1/tui";
+import { Text } from "@vertebral/pi-tui";
 
 export const wordCountRenderers: ToolRenderers = {
 	renderCall: (args, theme) =>
