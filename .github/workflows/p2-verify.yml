@@ -14,10 +14,13 @@ on:
     - cron: "17 4 * * *"
   workflow_dispatch:
 
-# Inside this workflow a newer run may supersede an older one; nothing a push does can trigger it.
+# Inside this workflow a newer dispatch used to supersede an older one, and that killed a measurement at 20 minutes: run
+# 49002748272's browser job was cancelled at 17:36:22, one minute after the next dispatch landed. A lane that only runs on
+# schedule and dispatch, and takes 25 minutes, is not protected by cancelling itself - it is prevented from ever finishing
+# when anyone is working on it. Superseding is now off: runs queue, and timeout-minutes still bounds a stuck one.
 concurrency:
   group: p2-verify
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   # apps/p2 had no CI: its 251 test files were only ever run by hand, and the whole set cannot run in one invocation —
