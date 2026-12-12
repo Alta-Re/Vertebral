@@ -32,7 +32,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    environment: pi-model-upload
+    environment: vertebral-cloud-bundle
     env:
       SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
       AWS_ACCESS_KEY_ID: ${{ secrets.VERTEBRAL_R2_ACCESS_KEY_ID }}
@@ -77,7 +77,7 @@ jobs:
           case "${R2}" in *--endpoint-url\ https*) ;; *) missing="$missing VERTEBRAL_R2_ENDPOINT (variable)" ;; esac
           if [ -n "$missing" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Cloud bundle built but not uploaded::The build succeeded and the bundle was not uploaded, because these are not configured in the pi-model-upload environment:$missing. This is a credentials gap, not a regression in the code."
+            echo "::warning title=Cloud bundle built but not uploaded::The build succeeded and the bundle was not uploaded, because these are not configured in the vertebral-cloud-bundle environment:$missing. This is a credentials gap, not a regression in the code."
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi

@@ -81,9 +81,15 @@ with their own developer account. What we will not do is ship a build we cannot 
 
 ## Still open, not fixed here
 
-- `.github/workflows/issue-analysis.yml` authorizes labels by checking membership of `earendil-works/staff`.
-  In this repository that check cannot pass, so the authorization job fails closed and the label gate is dead
-  weight. It is the same class of defect — a gate that reads another organization's membership — and it needs
-  its own decision: delete the job, or replace the membership source.
+- ~~`.github/workflows/issue-analysis.yml` authorizes labels by checking membership of `earendil-works/staff`.~~
+  **Resolved 2026-12-12 (ESC-2026-12-12-B): deleted.** It needed four pieces of upstream setup to run at all — a
+  `pi-analyze` environment, a `PI_AUTH_JSON` secret, an `EARENDIL_ORG_READ_TOKEN` able to read another organization's
+  membership, and a `PI_GIST_TOKEN` — none of which we have or want. A gate whose second condition cannot be satisfied
+  has no benefit and a real cost: a failed-action mail every time somebody labels an issue. Repairing it against
+  `repos.getCollaboratorPermissionLevel` is the option if triage automation is ever wanted; it is not what we bought
+  by deleting an upstream bot.
+- The `pi-model-upload` environment inherited from upstream is renamed `vertebral-cloud-bundle`, and it is the last
+  inherited constant this repository names. Whoever creates it and sets the four `VERTEBRAL_*` values above should
+  create it under that name; until then the upload skips with a named reason.
 - `.pi/skills/release.md` described the removed announce job as a required step. It now describes what happens
   instead; if it disagrees with this file, this file is the decision record.
