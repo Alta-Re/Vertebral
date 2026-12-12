@@ -89,6 +89,7 @@ describe("chat mode (server, sharing, fake provider)", () => {
 				"envs",
 				"files",
 				"models",
+				"projects",
 				"search",
 				"sessions",
 				"sharing",
@@ -202,7 +203,14 @@ describe("chat mode (server, sharing, fake provider)", () => {
 		assert.match(text, /^Owner: my notes \[attached: notes\.txt, d\.png, e\.png\]$/m);
 		assert.match(text, /Alice \(guest\) mentioned you:\n@Pi, what do you think\?/);
 		assert.match(text, /^Owner: hello people$/m, "chat never passed on goes with the first mention");
-		for (const name of ["a.png", "b.png", "c.png", "notes.txt", "d.png", "e.png"]) assert(text.includes(`(${name},`));
+		// Every attachment reaches the model as its own tag, with the file's name at the end of the path it is copied to.
+		// This loop asserted `(name, <size>)` until 2026-12-12 - a description no version of this product has emitted
+		// (`git log -S` finds that string only in this test, imported with the app), and it never ran, because the suite
+		// died in `before` for a month. The tag counts below are what the placement code actually promises.
+		for (const name of ["a.png", "b.png", "c.png", "notes.txt", "d.png", "e.png"])
+			assert(text.includes(`${name}"`), `${name} is not placed, which reads:\n${text}`);
+		assert.equal((text.match(/<image /g) ?? []).length, 5, "every image of both messages is placed");
+		assert.equal((text.match(/<file /g) ?? []).length, 1, "and the text file as a file");
 		const inlined = (asked.content as { type: string }[]).filter((part) => part.type === "image");
 		assert.equal(inlined.length, MAX_DIGEST_IMAGES, "only the newest images are inlined");
 		// People see the mention from its entry's data: Alice's own words, and which chat went with it.

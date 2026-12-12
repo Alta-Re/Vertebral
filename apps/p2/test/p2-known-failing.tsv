@@ -15,7 +15,6 @@
 test/p2/agent-plugins.test.ts	FAIL n=p=6 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
 test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]	os=win32
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
-test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/context-files.test.ts	FAIL n=p=2 f=1	["a local session working below the data directory gets the global AGENTS.md once, by its canonical path"]	os=win32
 test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=win32
@@ -58,7 +57,6 @@ test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is show
 test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]	os=win32
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temporary git repository)"]	os=win32
-test/p2/chat-mode-fixture.test.ts	FAIL f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=linux
 test/p2/codemode.test.ts	FAIL f=1	["resumes the script after a graceful server and worker restart"]	os=linux
 test/p2/dev-modules.test.ts	FAIL f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=1	["docs/tool-ui.md shows the example plugin's files as they are"]	os=linux
