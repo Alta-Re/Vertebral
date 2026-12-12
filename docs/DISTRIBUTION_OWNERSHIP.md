@@ -61,6 +61,24 @@ default in this repository is `--verify-only`, which touches no network destinat
 3. Register the npm trusted publishers on the repository (workflow `publish-npm.yml`, environment `npm-publish`),
    or supply an `NPM_TOKEN`. The local `~/.npmrc` token returns `401` on `npm whoami`, so no agent can publish.
 
+## Platform support (2026-12-12): Windows for now
+
+Angel's decision, in his words: *"i dont wanna pay for mac up ... then windows only it is for now"*. A signed, notarized
+macOS app needs a paid Apple Developer account, and we will not buy one for now.
+
+What that means as a claim, stated so nobody has to infer it:
+
+| surface | status |
+|---|---|
+| Windows | the supported platform |
+| macOS app (`apps/p2-mac/`) | **suspended, source kept.** It builds only for someone with an Apple Developer ID; no nightly, no DMG, no channel. Revivable the day a developer account exists. |
+| macOS / Linux as a *product* claim | not supported. We do not test them as products, so we do not ship them as if we did. |
+| Linux CI (`ubuntu-latest`) | build and test infrastructure, not a product-support claim |
+| `pi-darwin-*` in `build-binaries.yml`, `darwin-*` in `env.yml` / `env-daemons.yml`, the macOS job in `nix.yml` | **left unchanged, deliberately.** Those are cross-platform CLI and daemon builds on GitHub-hosted runners; they need no Apple account and cost no money on a public repository. Turning them off would be a different decision from "do not buy an Apple Developer ID", and it is not one I will take on his behalf at midnight. Flagged here so it stays a live question rather than an accident. |
+
+Unsupported is not the same as broken: the macOS tree stays in the repository, and anyone who wants a DMG can build one
+with their own developer account. What we will not do is ship a build we cannot sign under our own name.
+
 ## Still open, not fixed here
 
 - `.github/workflows/issue-analysis.yml` authorizes labels by checking membership of `earendil-works/staff`.
