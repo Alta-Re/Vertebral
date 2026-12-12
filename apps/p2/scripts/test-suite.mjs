@@ -39,6 +39,16 @@ for (const arg of process.argv.slice(2)) {
 }
 const wallTimeout = Number(FLAGS.timeout) * 1000;
 const testTimeout = Number(FLAGS["test-timeout"]);
+// A per-test bound above the per-file wall bound can never fire: the file is killed at the wall first and the verdict is
+// HANG. That makes a lane advertised as "measured at N seconds" a measurement of whatever the wall bound is, and it is
+// how the browser lane ran its first 300s measurement with the per-test bound unreachable. Refuse the configuration
+// rather than produce a number nobody can interpret.
+if (testTimeout >= wallTimeout) {
+	throw new Error(
+		`--test-timeout=${testTimeout}ms cannot fire: the per-file wall bound is --timeout=${wallTimeout}ms, ` +
+			`so a slow test is killed at the wall and reported HANG. Set --timeout above the per-test bound.`,
+	);
+}
 const jobs = Math.max(1, Number(FLAGS.jobs));
 /** A flag that takes no value: its presence is what it means. FLAGS.bootstrap is "" for a valueless flag, which
  * is falsy, so testing FLAGS.bootstrap silently disabled the mode. Verified by running it, not by reading it. */
