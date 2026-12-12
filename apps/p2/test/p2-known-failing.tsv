@@ -47,7 +47,6 @@ test/p2/rollups.test.ts	FAIL n=p=11 f=1	["saves a rollup and runs it once, recor
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
 test/p2/server-name.test.ts	FAIL n=p=2 f=2	["A broken identity.json does not keep the server from starting: it goes by the device's name","The owner renames the server and back to the device's name, saved across restarts"]	os=win32
 test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]	os=win32
-test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/socket-limits.test.ts	FAIL n=p=1 f=1	["closes a connection that sends a frame over 1 MiB"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/subagents.test.ts	FAIL n=p=10 f=2	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
@@ -62,6 +61,5 @@ test/p2/workspace.test.ts	FAIL n=p=1 f=0	["workspace plugin (fake provider, temp
 test/p2/chat-mode-fixture.test.ts	FAIL f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=linux
 test/p2/codemode.test.ts	FAIL f=1	["resumes the script after a graceful server and worker restart"]	os=linux
 test/p2/dev-modules.test.ts	FAIL f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=linux
-test/p2/shell.test.ts	FAIL f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=1	["docs/tool-ui.md shows the example plugin's files as they are"]	os=linux
 test/p2/tui-p11.test.ts	FAIL f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=linux

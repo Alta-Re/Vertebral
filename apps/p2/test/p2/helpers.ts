@@ -230,7 +230,7 @@ export async function bound<R extends HeldRef>(ref: R): Promise<R> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expiry = new Promise<never>((_, reject) => {
 		timer = setTimeout(
-			() => reject(new Error(`not bound after 10s; last state: ${JSON.stringify(ref.state.value)}`)),
+			() => reject(new Error(`not bound after 10s; last state: ${describeState(ref.state.value)}`)),
 			10_000,
 		);
 	});
@@ -240,6 +240,37 @@ export async function bound<R extends HeldRef>(ref: R): Promise<R> {
 		clearTimeout(timer);
 	}
 	return ref;
+}
+
+/**
+ * `state` as a test failure should read it: the kind, then the chain of errors behind it, then the frames of the deepest
+ * one. `JSON.stringify` was here first and it printed the wrapper and nothing else — a `ChordError` built by
+ * `waitingFor` carries the real cause on `cause`, which serialisation drops, so a two-hour hunt for the throw site
+ * started with a message naming a symptom. The live state object is not serialised, so the chain is still in it.
+ */
+function describeState(state: unknown): string {
+	if (state === null || typeof state !== "object") return String(state);
+	const value = state as {
+		readonly kind?: unknown;
+		readonly cause?: { readonly error?: unknown };
+		readonly error?: unknown;
+	};
+	const messages: string[] = [];
+	let node: unknown = value.error ?? value.cause?.error ?? value.cause ?? state;
+	let deepest: Error | undefined;
+	for (let depth = 0; depth < 8; depth++) {
+		const step = node as { readonly message?: unknown; readonly cause?: unknown } | undefined;
+		if (typeof step?.message === "string") messages.push(step.message);
+		if (node instanceof Error) deepest = node;
+		node = step?.cause;
+		if (node === undefined) break;
+	}
+	const frames = (deepest?.stack ?? "")
+		.split("\n")
+		.slice(1, 5)
+		.map((line) => `\n      ${line.trim()}`)
+		.join("");
+	return `${String(value.kind)}: ${messages.join(" | caused by: ")}${frames}`;
 }
 
 /** A live `ref` with `members` granted; rejects `forbidden` (releasing it) without one of them. */
@@ -396,11 +427,34 @@ export const NO_IMAGES: ImageProcessor = {
  * A worker host's natives for a bare test host (`kind: "worker"`): the session's Harness (`harnessOf`) and the worker
  * process (`workerOf`). Unset parts are inert: no location moves, liveness counts nothing, roots run on `TEST`.
  */
+/**
+ * A complete `WorkerParts["init"]`. This fixture used to contribute `{} as WorkerParts["init"]` — a cast that told the type
+ * checker a value existed and left the runtime with an object that had no `values` at all, so `plugins/chat/worker.ts:220`
+ * (`worker().init.values.session.id`) threw `Cannot read properties of undefined (reading 'session')` from a factory, which
+ * Chord correctly reported as a failed activation. Every holder then saw `waiting for p2.conversation(1): …` and waited its
+ * whole budget, and `shell.test.ts` read as two failing tests with no reason attached for two days. A fixture that casts a
+ * lie is indistinguishable, from the test's point of view, from the product being broken — the more expensive mistake.
+ */
+export function workerInit(session: string, cwd = process.cwd()): WorkerParts["init"] {
+	return {
+		app: process.cwd(),
+		dataDir: cwd,
+		fake: true,
+		telemetry: false,
+		generation: 0,
+		values: {
+			session: { id: session, cwd, model: { provider: "faux", modelId: "faux-1" }, thinkingLevel: "off" },
+		},
+	};
+}
+
 export function workerFacet(parts: {
 	readonly harness: HarnessParts;
 	readonly worker?: Partial<WorkerParts>;
 	/** The host the worker's roots run on (`WorkerParts.root`); none: roots are refused. */
 	readonly host?: () => Host;
+	/** The session the fixture's worker is, for the plugins that read `init.values.session` (`s1` by default). */
+	readonly session?: string;
 }): Facet {
 	return defineFacet((host, self) => {
 		serveNative(host, HarnessNative);
@@ -408,7 +462,7 @@ export function workerFacet(parts: {
 		host.serve(HarnessHost, () => ({}));
 		self.contribute(HarnessNative, parts.harness);
 		self.contribute(WorkerProcess, {
-			init: {} as WorkerParts["init"],
+			init: workerInit(parts.session ?? "s1"),
 			liveness: new Liveness(),
 			location: new SessionLocation({ cwd: "/", env: null }),
 			root: (fn, context) => {
