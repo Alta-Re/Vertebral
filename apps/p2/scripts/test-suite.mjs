@@ -31,6 +31,10 @@ const FLAGS = {
 	// A lane meeting a platform for the first time has no baseline there yet. It must be able to run and report
 	// without either failing on unknown debt or passing as if it had verified something.
 	bootstrap: "",
+	// Files whose verdict is not stable between runs of the same code. A suite that answers differently each time cannot
+	// gate: recording them as known-failing hides a real regression behind a name, and leaving them unrecorded fails the
+	// lane for nothing. They are excluded from every judgement and reported, so the exclusion stays visible.
+	unstable: "",
 };
 for (const arg of process.argv.slice(2)) {
 	const [key, ...rest] = arg.replace(/^--/, "").split("=");
@@ -282,7 +286,18 @@ const failed = (row) => (row.status === "FAIL" || row.status === "HANG") && !row
 const governs = (recorded) => Boolean(recorded) && (!recorded.os || recorded.os.includes(process.platform));
 /** The entry that speaks for this platform, or undefined when the file is not recorded here. */
 const baselineFor = (file) => baseline.get(file)?.find((entry) => governs(entry));
+/** Files proven to oscillate: not counted as known, not counted as regression, reported every run. */
+const unstableFiles = new Set(
+	FLAGS.unstable
+		? readFileSync(FLAGS.unstable, "utf8")
+				.split("\n")
+				.map((line) => line.split("\t")[0].trim())
+				.filter((line) => line && !line.startsWith("#"))
+		: [],
+);
+const isUnstable = (row) => unstableFiles.has(row.file);
 const regressions = rows.filter((row) => {
+	if (isUnstable(row)) return false;
 	const recorded = baselineFor(row.file);
 	if (!governs(recorded)) return failed(row);
 	if (row.status === "HANG") return !recorded.hang;
@@ -297,8 +312,9 @@ const regressions = rows.filter((row) => {
 	}
 	return row.fail > recorded.fail;
 });
-const fixed = rows.filter((row) => governs(baselineFor(row.file)) && row.status === "OK");
+const fixed = rows.filter((row) => !isUnstable(row) && governs(baselineFor(row.file)) && row.status === "OK");
 const improved = rows.filter((row) => {
+	if (isUnstable(row)) return false;
 	const recorded = baselineFor(row.file);
 	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang || row.outsideReporter || row.atTestBound) {
 		return false;
@@ -308,13 +324,17 @@ const improved = rows.filter((row) => {
 	}
 	return row.fail < recorded.fail;
 });
-const known = rows.filter((row) => failed(row) && !regressions.includes(row) && governs(baselineFor(row.file)));
+const known = rows.filter(
+	(row) => !isUnstable(row) && failed(row) && !regressions.includes(row) && governs(baselineFor(row.file)),
+);
 // An instrument that cannot tell "no tests" from "could not read the output" reports the first when the second is true.
 // If not one file yielded a count, the parse is broken and every count-based judgement below is disabled and said so,
 // rather than naming 241 innocent files as empty.
 const countsParsed = rows.some((row) => row.status !== "SKIP" && (row.pass > 0 || row.fail > 0));
 // A file that ran no tests at all is not evidence of anything, and it must never pass for a green file in silence.
-const empty = countsParsed ? rows.filter((row) => row.status === "OK" && row.pass === 0 && row.fail === 0) : [];
+const empty = countsParsed
+	? rows.filter((row) => !isUnstable(row) && row.status === "OK" && row.pass === 0 && row.fail === 0)
+	: [];
 if (FLAGS.tsv) {
 	const tsv = rows
 		.map(
@@ -368,6 +388,16 @@ if (alsoBound.length) {
 		process.stderr.write(`  ${row.file} — ${row.boundHits} bound hit(s), f=${row.fail} recorded\n`);
 	}
 }
+const unstableRows = rows.filter((row) => isUnstable(row));
+if (unstableRows.length) {
+	process.stderr.write(
+		`\nUnstable, so not counted either way (${unstableRows.length}) — these files answered differently in two runs of\n` +
+			`the same code, which makes their verdict evidence of nothing:\n`,
+	);
+	for (const row of unstableRows) {
+		process.stderr.write(`  ${row.file} — ${row.status}${row.fail > 0 ? ` f=${row.fail}` : ""}\n`);
+	}
+}
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
 	process.stderr.write(`\nExcluded, with reasons:\n`);
@@ -412,7 +442,7 @@ if (fixed.length) {
 	for (const row of fixed) process.stderr.write(`  ${row.file}\n`);
 }
 if (FLAGS["write-baseline"]) {
-	const recordable = rows.filter((row) => failed(row) && !row.atTestBound);
+	const recordable = rows.filter((row) => !isUnstable(row) && failed(row) && !row.atTestBound);
 	for (const row of rows.filter((row) => row.verdict === "AT_BOUND")) {
 		process.stderr.write(`Excluded ${row.file}: every failure it named reached the per-test bound.\n`);
 	}
