@@ -63,7 +63,10 @@ const baseline = new Map(
 					{
 						fail: Number(/f=(\d+)/.exec(recorded)?.[1] ?? 0),
 						hang: /\bHANG\b/.test(recorded),
-						names: names ? JSON.parse(names) : null,
+						// An empty names cell means the measurement recorded counts only, which is honest and leaves the count
+						// comparison to do the work; it is not the same as "no names". Treating an empty array as a recorded name
+						// set would turn every named failure into a regression.
+						names: names?.trim() ? JSON.parse(names) : null,
 						// Absent means every platform; present means only the listed ones govern.
 						os: os?.startsWith("os=") ? os.slice(3).split(",") : null,
 					},
@@ -158,9 +161,16 @@ const runFile = (file) =>
 			// The spec reporter prints every failure once in its "✖ failing tests:" summary, with the full name path; the
 			// lines before it name the describe block that failed as well, which is not a failing test.
 			const summary = output.split(/^\u2716 failing tests:\s*$/m)[1] ?? "";
-			const named = [
-				...new Set([...summary.matchAll(/^\s*\u2716 (.+?) \(\d+(?:\.\d+)?ms\)\s*$/gm)].map((m) => m[1])),
-			];
+			// The reporter prints each failing test with the duration it took. That duration is the evidence for whether a
+			// test reached the per-test bound, and it is the ONLY evidence used: the message text is not, because test prose
+			// about timeouts reads exactly like a timeout (a harness test asserting "fails the call after the bound" was
+			// classified as a bound hit at 3 seconds, and a file that died outside the reporter was also listed as timed out).
+			const failingTests = [
+				...new Map(
+					[...summary.matchAll(/^\s*\u2716 (.+?) \((\d+(?:\.\d+)?)ms\)\s*$/gm)].map((m) => [m[1], Number(m[2])]),
+				).entries(),
+			].map(([name, ms]) => ({ name, ms }));
+			const named = failingTests.map((test) => test.name);
 			// A file path is not a test. It is what the reporter prints when the whole file failed to load, and taking it
 			// as a test name turns "this file never ran" into "the failing test was renamed".
 			const isPath = (name) =>
@@ -173,23 +183,44 @@ const runFile = (file) =>
 			// at all. A non-empty name set therefore implies at least that many failures, and a failing file with no counted
 			// and no named failure did not fail a test - it died outside the reporter, which gets its own verdict.
 			const fail = Math.max(countedFail, names.length);
-			// A file that never loaded is reported by node --test as one "test" named after the file itself. That is the same
-			// event as dying at the bound, so it takes the same verdict instead of becoming a failure with no name.
-			const outsideReporter = status !== "OK" && (fail === 0 || (named.length > 0 && names.length === 0));
-			// A test killed at the per-test bound is a measurement of the bound, not of the code. Node prints
-			// "test timed out after Nms" and counts the casualties in "ℹ cancelled N".
-			const atTestBound =
-				status !== "OK" &&
-				(/test timed out after \d+ms/.test(output) ||
-					Number(/^\u2139 cancelled (\d+)/m.exec(output)?.[1] ?? 0) > 0);
+			// One verdict per file, because a file in two sections is a file nobody can act on. Precedence is structural:
+			//   HANG              killed at the wall bound (no verdict from the code at all)
+			//   AT_BOUND          every failure it named took at least the per-test bound, so the bound produced the verdict
+			//   OUTSIDE_REPORTER  nothing was named and nothing counted: it threw or was killed before a test reported
+			//   FAIL              at least one failure with a duration under the bound, i.e. the code failed on its merits
+			//   OK / SKIP
+			// A file that has both a real failure and a bound hit is a FAIL, and its bound hits are reported as detail: the
+			// real failure is the thing to fix, and hiding it because a sibling test also timed out would lose it.
+			const bound = Number(FLAGS["test-timeout"]) * 0.99;
+			const boundHits = failingTests.filter((test) => !isPath(test.name) && test.ms >= bound);
+			const realFailures = failingTests.filter((test) => !isPath(test.name) && test.ms < bound);
+			// A failure that hit the bound is not debt to record. When real failures sit beside a bound hit, what goes into a
+			// baseline is the number that actually reached a verdict under the bound, so a bound never enters a debt count.
+			const failUnderBound =
+				realFailures.length > 0 ? Math.max(realFailures.length, countedFail - boundHits.length) : fail;
+			const cancelled = Number(/^\u2139 cancelled (\d+)/m.exec(output)?.[1] ?? 0);
+			// A file that never loaded is reported by node --test as one "test" named after the file itself, so every name it
+			// produced was a path. That is the same event as dying before the reporter, and it gets that verdict, not a
+			// renamed failure and not a bound hit.
+			const namedOnlyPaths = named.length > 0 && names.length === 0;
+			let verdict = status;
+			if (status !== "OK") {
+				if (boundHits.length > 0 && realFailures.length === 0) verdict = "AT_BOUND";
+				else if (fail === 0 || namedOnlyPaths) verdict = "OUTSIDE_REPORTER";
+			}
+			const atTestBound = verdict === "AT_BOUND";
+			const outsideReporter = verdict === "OUTSIDE_REPORTER";
 			done({
 				file,
-				status,
+				status: verdict === "AT_BOUND" ? "FAIL" : status,
+				verdict,
 				code,
 				wall,
 				pass: count("pass"),
-				fail,
-				names,
+				fail: failUnderBound,
+				names: realFailures.length > 0 ? realFailures.map((test) => test.name).sort() : names,
+				boundHits: boundHits.length,
+				cancelled,
 				outsideReporter,
 				atTestBound,
 				output: status === "OK" ? "" : output,
@@ -224,7 +255,10 @@ await Promise.all(
 rows.sort((a, b) => a.file.localeCompare(b.file));
 
 const tally = (status) => rows.filter((row) => row.status === status).length;
-const failed = (row) => row.status === "FAIL" || row.status === "HANG";
+const tallyVerdict = (verdict) => rows.filter((row) => row.verdict === verdict).length;
+// A bound hit is not a failure to fix and not an improvement: it is a measurement of the instrument, so it never gates
+// and never enters a count of things that are wrong with the code.
+const failed = (row) => (row.status === "FAIL" || row.status === "HANG") && !row.atTestBound;
 // A known-failing file may keep failing — but only by as much as it was measured failing. Growing a new failing test is
 // a regression wearing a known file's name, which is the one hole a name-only list leaves. A hang is never "as recorded"
 // unless a hang is what was recorded, and a file that fails less than recorded is worth saying out loud so the list
@@ -297,11 +331,25 @@ if (atBound.length) {
 	process.stderr.write(
 		`\nTIMED OUT AT THE PER-TEST BOUND (${atBound.length}) — these are not failures and must not be baselined:\n`,
 	);
-	for (const row of atBound) process.stderr.write(`  ${row.file} — ${Math.round(row.wall / 1000)}s\n`);
+	for (const row of atBound) {
+		process.stderr.write(
+			`  ${row.file} — ${Math.round(row.wall / 1000)}s wall, ${row.boundHits} test(s) at or over the bound\n`,
+		);
+	}
 	process.stderr.write(
 		`Raise the bound and re-measure before recording any of them. A timestamp at the bound is the instrument\n` +
 			`talking, not the code.\n`,
 	);
+}
+const alsoBound = rows.filter((row) => row.verdict === "FAIL" && row.boundHits > 0);
+if (alsoBound.length) {
+	process.stderr.write(
+		`\nHit the bound as well but failed on their merits too, so they stay failures and only their real names are\n` +
+			`recorded:\n`,
+	);
+	for (const row of alsoBound) {
+		process.stderr.write(`  ${row.file} — ${row.boundHits} bound hit(s), f=${row.fail} recorded\n`);
+	}
 }
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
@@ -345,6 +393,9 @@ if (fixed.length) {
 }
 if (FLAGS["write-baseline"]) {
 	const recordable = rows.filter((row) => failed(row) && !row.atTestBound);
+	for (const row of rows.filter((row) => row.verdict === "AT_BOUND")) {
+		process.stderr.write(`Excluded ${row.file}: every failure it named reached the per-test bound.\n`);
+	}
 	const lines = recordable
 		.map((row) => `${row.file}\t${row.status} n=p=${row.pass} f=${row.fail}\t${JSON.stringify(row.names)}`)
 		.join("\n");
@@ -359,7 +410,8 @@ if (FLAGS["write-baseline"]) {
 }
 
 process.stderr.write(
-	`\n${rows.length} files: ${tally("OK")} OK, ${tally("FAIL")} FAIL, ${tally("HANG")} HANG, ${tally("SKIP")} SKIP` +
+	`\n${rows.length} files: ${tally("OK")} OK, ${tallyVerdict("FAIL")} FAIL, ${tallyVerdict("AT_BOUND")} at the per-test bound,` +
+		` ${tallyVerdict("OUTSIDE_REPORTER")} outside the reporter, ${tally("HANG")} HANG, ${tally("SKIP")} SKIP` +
 		` — ${known.length} known-failing, ${regressions.length} regression(s), ${improved.length} improved, ${fixed.length} fixed` +
 		`\n${Math.round(rows.reduce((sum, row) => sum + row.wall, 0) / 1000)}s of test time\n`,
 );

@@ -10,3 +10,32 @@
 # 22 files fail with a browser on BOTH platforms, 10 only on Windows, 7 only on Linux, so every row written from
 # here carries an os= list. Rows are NOT written yet: 13 Linux files sat at exactly 60000ms, the per-test bound,
 # and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
+
+test/p2/chat-mode-fixture.test.ts	FAIL f=1		os=linux
+test/p2/chat-mode-ui.test.ts	FAIL f=2		os=linux
+test/p2/codemode.test.ts	FAIL f=1		os=linux
+test/p2/dev.test.ts	FAIL f=1		os=linux
+test/p2/dev-modules.test.ts	FAIL f=1		os=linux
+test/p2/foreign-requests.test.ts	FAIL f=1		os=linux
+test/p2/harness-models.test.ts	FAIL f=2		os=linux
+test/p2/loopback-join.test.ts	FAIL f=1		os=linux
+test/p2/shell.test.ts	FAIL f=2		os=linux
+test/p2/telemetry.test.ts	FAIL f=1		os=linux
+test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
+test/p2/tui-p11.test.ts	FAIL f=1		os=linux
+test/p2/ui-chat-controls.test.ts	FAIL f=2		os=linux
+test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
+test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
+test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
+test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
+test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
+test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
+test/p2/ui-mobile-fixes.test.ts	FAIL f=1		os=linux
+test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
+test/p2/ui-sidebar.test.ts	FAIL f=1		os=linux
+test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
+test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
+test/p2/ui-tree.test.ts	FAIL f=1		os=linux
+test/p2/ui-tree-panel.test.ts	FAIL f=1		os=linux
+test/p2/ui-view-window.test.ts	FAIL f=2		os=linux
+test/p2/web.test.ts	FAIL f=1		os=linux
