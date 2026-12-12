@@ -1,0 +1,105 @@
+name: p2 verification
+
+# The p2 suite takes about 15-17 minutes file by file. It cannot live in ci.yml: GitHub evicted a running p2 job from its
+# concurrency group when a newer push entered the group, even with cancel-in-progress: false, so every push to main
+# destroyed the run that was measuring it. Measured: 142c57525's p2 job started 13:28:02 and was cancelled at 13:35:48,
+# one second after the next push landed, and three earlier runs died the same way at 2m17s.
+#
+# So the lane is scheduled and dispatchable, and no push can reach it. The cost is stated plainly: main's p2 result is
+# from the last scheduled or dispatched run, not from the last push. That is a smaller lie than a lane that reports
+# nothing because it is always being killed.
+on:
+  schedule:
+    # Daily, well away from the top of the hour so it does not queue behind other scheduled work.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+# Inside this workflow a newer run may supersede an older one; nothing a push does can trigger it.
+concurrency:
+  group: p2-verify
+  cancel-in-progress: true
+
+jobs:
+  # apps/p2 had no CI: its 251 test files were only ever run by hand, and the whole set cannot run in one invocation —
+  # a few files never exit, so a single `node --test` stalls forever. scripts/test-suite.mjs runs them one file at a
+  # time, each bounded, and compares against test/p2-known-failing.tsv: a file already known to fail may keep failing
+  # until it is fixed, and any other failure fails the job. The list is the debt, and it shrinks.
+  p2:
+    name: test (apps/p2)
+    # Deliberately not cancellable. This lane runs the suite file by file and takes about 17 minutes; letting a doc push
+    # cancel it means the suite is never verified on Linux at all, and a Windows-only baseline stays the only truth
+    # there is. Superseded runs may queue and finish; a stale result that exists beats a fresh run that never does.
+    concurrency:
+      group: ci-${{ github.ref }}-p2
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # The tests resolve workspace packages to sources, but a build keeps this job's failures about p2 and not about
+      # an artifact some other step would have produced.
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm run test --workspace apps/p2
+
+  # The browser half of apps/p2, as its own job with its own baseline. It is not folded into the job above for two
+  # reasons that are measurements, not preferences: 59 of the 251 files only run when a browser is present, and a browser
+  # adds a second way to fail on files that also have non-browser tests (9 of 14 mixed files ran MORE tests with one), so
+  # the two runs need separate debt lists. Chromium is already on ubuntu-latest - a cancelled run's cleanup fired
+  # "Terminate orphan process" for chrome and chrome_crashpad_handler - so the install cost is finding the binary, not
+  # fetching it. That path is resolved explicitly and fails loudly, because a browser test that silently finds no browser
+  # is indistinguishable from a pass.
+  p2-browser:
+    name: test (apps/p2, browser)
+    concurrency:
+      group: ci-${{ github.ref }}-p2-browser
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # The non-browser lane is measured at 14m53s on Windows and 14m11s on Linux; the browser files measured 916s wall on
+    # Windows for 73 of them. 60 minutes is headroom for the first Linux measurement of all 251 with a browser, and it
+    # will be tightened once that number exists rather than guessed at now.
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: Locate the browser
+        run: |
+          for candidate in /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              echo "CHROMIUM_BIN=$candidate" >> "$GITHUB_ENV"
+              timeout 60 "$candidate" --version || true
+              exit 0
+            fi
+          done
+          echo "No browser at /usr/bin/google-chrome, /usr/bin/chromium or /usr/bin/chromium-browser. This lane cannot" >&2
+          echo "measure anything without one, and it will not report green in that case." >&2
+          exit 1
+
+      - name: Test (browser)
+        run: npm run test:browser --workspace apps/p2

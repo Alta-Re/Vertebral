@@ -158,17 +158,33 @@ const runFile = (file) =>
 			// The spec reporter prints every failure once in its "✖ failing tests:" summary, with the full name path; the
 			// lines before it name the describe block that failed as well, which is not a failing test.
 			const summary = output.split(/^\u2716 failing tests:\s*$/m)[1] ?? "";
-			const names = [
+			const named = [
 				...new Set([...summary.matchAll(/^\s*\u2716 (.+?) \(\d+(?:\.\d+)?ms\)\s*$/gm)].map((m) => m[1])),
-			].sort();
+			];
+			// A file path is not a test. It is what the reporter prints when the whole file failed to load, and taking it
+			// as a test name turns "this file never ran" into "the failing test was renamed".
+			const isPath = (name) =>
+				name === file || /^(test|src|plugins)[\\/]/.test(name) || /\.[cm]?[jt]sx?$/.test(name);
+			const names = named.filter((name) => !isPath(name)).sort();
 			const status = timedOut ? "HANG" : code === 0 ? "OK" : "FAIL";
+			const countedFail = count("fail");
+			// Counts and names come from the same output but not from the same line, and they can disagree: a file killed at
+			// the bound, or one that threw before any test ran, prints "ℹ fail 0" while naming failures, or names nothing
+			// at all. A non-empty name set therefore implies at least that many failures, and a failing file with no counted
+			// and no named failure did not fail a test - it died outside the reporter, which gets its own verdict.
+			const fail = Math.max(countedFail, names.length);
+			// A file that never loaded is reported by node --test as one "test" named after the file itself. That is the same
+			// event as dying at the bound, so it takes the same verdict instead of becoming a failure with no name.
+			const outsideReporter = status !== "OK" && (fail === 0 || (named.length > 0 && names.length === 0));
 			done({
 				file,
 				status,
+				code,
 				wall,
 				pass: count("pass"),
-				fail: count("fail"),
+				fail,
 				names,
+				outsideReporter,
 				output: status === "OK" ? "" : output,
 			});
 		});
@@ -212,6 +228,8 @@ const regressions = rows.filter((row) => {
 	const recorded = baseline.get(row.file);
 	if (!governs(recorded)) return failed(row);
 	if (row.status === "HANG") return !recorded.hang;
+	// Died before or outside the reporter: its own verdict, never a renamed failure.
+	if (row.outsideReporter) return false;
 	if (row.status === "OK") return false;
 	// A file that grew a failure is worse; a file whose failures changed names swapped one defect for another, which
 	// is exactly what a count alone cannot see. Only when the baseline records names, and only when this run could
@@ -224,7 +242,7 @@ const regressions = rows.filter((row) => {
 const fixed = rows.filter((row) => governs(baseline.get(row.file)) && row.status === "OK");
 const improved = rows.filter((row) => {
 	const recorded = baseline.get(row.file);
-	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang) return false;
+	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang || row.outsideReporter) return false;
 	if (recorded.names && row.names.length > 0) {
 		return row.names.every((name) => recorded.names.includes(name)) && row.fail < recorded.fail;
 	}
@@ -252,6 +270,18 @@ if (!countsParsed) {
 		`\nCOUNTS WERE NOT PARSED: not one file yielded a pass or fail count, so this run certifies statuses only.\n` +
 			`The empty-test report and the failing-test-name identity check are OFF for this run, not passed.\n`,
 	);
+}
+const outside = rows.filter((row) => row.outsideReporter);
+if (outside.length) {
+	process.stderr.write(
+		`\nFAILED OUTSIDE THE REPORTER (${outside.length}) — no test reported a failure, so these were killed at a bound\n` +
+			`or threw before the reporter ran. They are failures, not renamed ones, and not improvements.\n`,
+	);
+	for (const row of outside) {
+		process.stderr.write(
+			`  ${row.file} — ${Math.round(row.wall / 1000)}s, ${row.status === "HANG" ? "killed at the wall bound" : `exit ${row.code}`}\n`,
+		);
+	}
 }
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
