@@ -51,28 +51,28 @@ const HEAVY_MS = 20000;
 the names of the tests that failed, as JSON, then an optional `os=` list. Counts alone cannot tell a file that keeps its
 own failure from a file that swapped one failure for another of the same size, and an entry measured on one OS cannot
 govern another: without that, a file failing only on Windows is reported "fixed" on Linux every run. */
-const baseline = new Map(
-	FLAGS.baseline
-		? readFileSync(FLAGS.baseline, "utf8")
-				.split("\n")
-				.map((line) => line.trimEnd())
-				.filter((line) => line && !line.startsWith("#"))
-				.map((line) => line.split("\t"))
-				.map(([file, recorded = "", names, os]) => [
-					file,
-					{
-						fail: Number(/f=(\d+)/.exec(recorded)?.[1] ?? 0),
-						hang: /\bHANG\b/.test(recorded),
-						// An empty names cell means the measurement recorded counts only, which is honest and leaves the count
-						// comparison to do the work; it is not the same as "no names". Treating an empty array as a recorded name
-						// set would turn every named failure into a regression.
-						names: names?.trim() ? JSON.parse(names) : null,
-						// Absent means every platform; present means only the listed ones govern.
-						os: os?.startsWith("os=") ? os.slice(3).split(",") : null,
-					},
-				])
-		: [],
-);
+// A file may fail on more than one platform, with different failures on each, so the baseline is a list per file and not
+// one entry per file: a single entry would have to either merge two platforms' names (quietly allowing a Linux failure
+// to pass on Windows) or drop one measurement.
+const baseline = new Map();
+if (FLAGS.baseline) {
+	for (const line of readFileSync(FLAGS.baseline, "utf8").split("\n")) {
+		const trimmed = line.trimEnd();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const [file, recorded = "", names, os] = trimmed.split("\t");
+		const entry = {
+			fail: Number(/f=(\d+)/.exec(recorded)?.[1] ?? 0),
+			hang: /\bHANG\b/.test(recorded),
+			// An empty names cell means the measurement recorded counts only, which is honest and leaves the count
+			// comparison to do the work; it is not the same as "no names". Treating an empty array as a recorded name
+			// set would turn every named failure into a regression.
+			names: names?.trim() ? JSON.parse(names) : null,
+			// Absent means every platform; present means only the listed ones govern.
+			os: os?.startsWith("os=") ? os.slice(3).split(",") : null,
+		};
+		baseline.set(file, [...(baseline.get(file) ?? []), entry]);
+	}
+}
 
 /** Measured wall times, used only to decide which files run alone. */
 const timings = new Map(
@@ -265,8 +265,10 @@ const failed = (row) => (row.status === "FAIL" || row.status === "HANG") && !row
 // shrinks instead of growing stale.
 /** Whether a baseline entry governs this platform: one measured on Windows does not speak for Linux. */
 const governs = (recorded) => Boolean(recorded) && (!recorded.os || recorded.os.includes(process.platform));
+/** The entry that speaks for this platform, or undefined when the file is not recorded here. */
+const baselineFor = (file) => baseline.get(file)?.find((entry) => governs(entry));
 const regressions = rows.filter((row) => {
-	const recorded = baseline.get(row.file);
+	const recorded = baselineFor(row.file);
 	if (!governs(recorded)) return failed(row);
 	if (row.status === "HANG") return !recorded.hang;
 	// Died before or outside the reporter: its own verdict, never a renamed failure.
@@ -280,9 +282,9 @@ const regressions = rows.filter((row) => {
 	}
 	return row.fail > recorded.fail;
 });
-const fixed = rows.filter((row) => governs(baseline.get(row.file)) && row.status === "OK");
+const fixed = rows.filter((row) => governs(baselineFor(row.file)) && row.status === "OK");
 const improved = rows.filter((row) => {
-	const recorded = baseline.get(row.file);
+	const recorded = baselineFor(row.file);
 	if (!governs(recorded) || row.status !== "FAIL" || recorded.hang || row.outsideReporter || row.atTestBound) {
 		return false;
 	}
@@ -291,7 +293,7 @@ const improved = rows.filter((row) => {
 	}
 	return row.fail < recorded.fail;
 });
-const known = rows.filter((row) => failed(row) && !regressions.includes(row) && governs(baseline.get(row.file)));
+const known = rows.filter((row) => failed(row) && !regressions.includes(row) && governs(baselineFor(row.file)));
 // An instrument that cannot tell "no tests" from "could not read the output" reports the first when the second is true.
 // If not one file yielded a count, the parse is broken and every count-based judgement below is disabled and said so,
 // rather than naming 241 innocent files as empty.
@@ -363,7 +365,7 @@ if (empty.length) {
 
 const bad = regressions;
 for (const row of bad) {
-	const recorded = baseline.get(row.file);
+	const recorded = baselineFor(row.file);
 	process.stderr.write(
 		`\n=== REGRESSION ${row.file} (${Math.round(row.wall / 1000)}s)` +
 			(governs(recorded)
@@ -371,8 +373,11 @@ for (const row of bad) {
 					(recorded.names && row.names.length
 						? ` — new: ${row.names.filter((n) => !recorded.names.includes(n)).join(", ") || "none"}`
 						: "")
-				: recorded
-					? `: recorded only on ${recorded.os?.join("/") ?? "?"}, not on ${process.platform}`
+				: baseline.has(row.file)
+					? `: recorded only on ${baseline
+							.get(row.file)
+							.map((entry) => entry.os?.join("/") ?? process.platform)
+							.join(" and ")}, not on ${process.platform}`
 					: ": not in the baseline") +
 			" ===\n",
 	);
@@ -384,7 +389,7 @@ for (const row of bad) {
 if (improved.length) {
 	process.stderr.write(`\nFailing, but less than recorded — tighten the baseline:\n`);
 	for (const row of improved) {
-		process.stderr.write(`  ${row.file} — recorded f=${baseline.get(row.file).fail}, now f=${row.fail}\n`);
+		process.stderr.write(`  ${row.file} — recorded f=${baselineFor(row.file).fail}, now f=${row.fail}\n`);
 	}
 }
 if (fixed.length) {

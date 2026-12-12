@@ -22,7 +22,8 @@ test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, re
 test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]
 test/p2/fetch.test.ts	FAIL n=p=1 f=1	["test\\p2\\fetch.test.ts"]
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]
-test/p2/harness-models.test.ts	FAIL n=p=2 f=2	["a first activation that fails once only delays the Harness: the run answers","a run started while the models plugin restarts waits for its configuration, then answers"]
+test/p2/harness-models.test.ts	FAIL n=p=2 f=2	["a first activation that fails once only delays the Harness: the run answers","a run started while the models plugin restarts waits for its configuration, then answers"]	os=win32
+test/p2/harness-models.test.ts	FAIL f=2	["a configuration that does not come back fails the call after the bound, and an abort ends it aborted","lookups read the last configuration seen while it is withdrawn","the Harness's models while the configuration is withdrawn"]	os=linux
 test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]
 test/p2/locations.test.ts	FAIL n=p=1 f=1	["main agents list and move; subagents are placed, and move only with the tool; guests' turns list"]
