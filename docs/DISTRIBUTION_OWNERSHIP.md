@@ -82,7 +82,7 @@ with their own developer account. What we will not do is ship a build we cannot 
 ## Still open, not fixed here
 
 - ~~`.github/workflows/issue-analysis.yml` authorizes labels by checking membership of `earendil-works/staff`.~~
-  **Resolved 2026-12-12 (ESC-2026-12-12-B): deleted.** It needed four pieces of upstream setup to run at all — a
+  **Resolved 2026-12-12 (ESC-2026-12-12-C, cited as B when this line was first written): deleted.** It needed four pieces of upstream setup to run at all — a
   `pi-analyze` environment, a `PI_AUTH_JSON` secret, an `EARENDIL_ORG_READ_TOKEN` able to read another organization's
   membership, and a `PI_GIST_TOKEN` — none of which we have or want. A gate whose second condition cannot be satisfied
   has no benefit and a real cost: a failed-action mail every time somebody labels an issue. Repairing it against
