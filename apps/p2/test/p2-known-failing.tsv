@@ -8,7 +8,7 @@
 # provider-dependent (agent-plugins wants a live Radius connection; NOT the path-separator class it was twice labelled as),
 # and the rest are their own defects, unowned and not disguised.
 
-test/p2/agent-plugins.test.ts	FAIL n=p=6 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]
+test/p2/agent-plugins.test.ts	FAIL n=p=6 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
 test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]
