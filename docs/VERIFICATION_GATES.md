@@ -65,6 +65,26 @@ subset floor is never accepted alone (it is paired with a full-suite name diff a
    iteration cadence of the person watching it became the effective scope limit. Fix: concurrency moved to job level, with
    the slow lane marked `cancel-in-progress: false` — a stale result that exists beats a fresh run that never does.
 
+## Instance 11, recorded 2026-12-12: a bound is not a duration
+
+The first Linux browser measurement put **thirteen** files at exactly 60000ms — the per-test bound — and every one of them
+would have been written into the browser baseline as `f=1`. Windows has no single test at that bound, so this was a
+Linux-specific population, and a baseline that records a timeout teaches the next reader that the timeout is the behaviour:
+the file becomes "known failing" for a reason nobody can reproduce, and the person who later fixes it is told their fix is a
+regression.
+
+The class is machine-distinguishable — node prints `test timed out after Nms` and counts the casualties in
+`cancelled N` — so the runner now gives it its own verdict (`TIMED OUT AT THE PER-TEST BOUND`), never credits it as an
+improvement, and **excludes it from `--write-baseline` with a printed count of what it excluded**. The browser lane's
+per-test bound went to 300000ms so those files get a real measurement instead of a second timestamp.
+
+Verified by forcing the bound to 500ms on a browser file: the class was reported, zero baseline rows were written,
+"Excluded 1 file(s) that hit the per-test bound" appeared, and the file still counted as a failure for gating.
+
+**The rule.** A test that dies at the bound measures the bound. Raise the bound and re-measure before recording anything, and
+never let a bound-reached row into a baseline — a hard limit is a property of the instrument, and the instrument is not
+allowed to become the product's known behaviour.
+
 ## Standing countermeasures
 
 - **Mutation first.** No instrument counts until it has been shown to FAIL on the defect it exists to catch.
