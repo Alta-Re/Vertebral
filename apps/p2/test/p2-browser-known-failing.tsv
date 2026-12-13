@@ -110,7 +110,6 @@ test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is show
 test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]	os=win32
 test/p2/ui-agents.test.ts	FAIL n=p=4 f=1	["shows a subagent's own cwd and opens its workspace panel there"]	os=win32
 test/p2/ui-chat-controls.test.ts	FAIL n=p=1 f=2	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=win32
-test/p2/ui-command-menu-workspace.test.ts	FAIL n=p=4 f=5	["moves a session: the picker starts at its directory, choosing another moves it","opens the location picker from the new-session screen's folder button: a recent folder picks it","sets where a new session starts on the new-session screen","shows a guest who may write the workspace commands only, and one who may view none of them","starts a new session in a folder a session works in"]	os=win32
 test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
 test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot, a bot's sheet, a session's link form"]	os=win32
 test/p2/ui-file-completion.test.ts	FAIL n=p=2 f=1	["Tab completes a path-like token; IME composition never opens the popover"]	os=win32

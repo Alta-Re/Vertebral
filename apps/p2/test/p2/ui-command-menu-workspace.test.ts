@@ -128,14 +128,19 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
 	};
 
+	/**
+	 * A wait on `expression`'s text ending in `suffix`, on either separator: the picker shows the platform's own path, so
+	 * a Windows one reads `C:\Users\…\workspace` where a linux one reads `/home/…/workspace`.
+	 */
+	const pathEndsWith = (expression: string, suffix: string) =>
+		`(${expression} ?? "").replaceAll("\\\\", "/").endsWith(${JSON.stringify(`/${suffix}`)})`;
+
 	/** Opens the location picker's browser row of the folder `name`. */
 	const pickFolder = async (name: string) => {
 		const row = `[...document.querySelectorAll('.location-browse .location-link')].find((e) => e.textContent.trim() === ${JSON.stringify(name)})`;
 		await browser.wait(row);
 		await browser.evaluate(`${row}.click()`);
-		await browser.wait(
-			`document.querySelector('.location-use')?.textContent.endsWith(${JSON.stringify(`/${name}`)})`,
-		);
+		await browser.wait(pathEndsWith(`document.querySelector('.location-use')?.textContent`, name));
 	};
 
 	describe("workspace", () => {
@@ -250,16 +255,22 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 			await run("change working", "Change working directory…");
 			await browser.wait(`${CLOSED} && ${SHEET}==='Location'`);
 			await browser.wait(
-				`document.querySelector('.location-use')?.textContent.endsWith(${JSON.stringify(`/${basename(fixture.workspace)}`)})`,
+				pathEndsWith(`document.querySelector('.location-use')?.textContent`, basename(fixture.workspace)),
 			);
 			await pickFolder("moved-here");
 			await browser.click(".location-use");
-			// The picker lists real paths (on macOS the temporary folder is behind a symlink).
+			// The picker lists real paths (on macOS the temporary folder is behind a symlink), so the cwd is the machine's own
+			// path: a Windows one ends in `\moved-here` where a linux one ends in `/moved-here`.
 			await until(sessions.sessions, (rows) =>
-				Boolean(rows?.find((row) => row.id === id)?.cwd.endsWith("/moved-here")),
+				Boolean(
+					rows
+						?.find((row) => row.id === id)
+						?.cwd.replaceAll("\\", "/")
+						.endsWith("/moved-here"),
+				),
 			);
 			await browser.wait(`!document.querySelector('.sheet-head')`);
-			await browser.wait(`document.querySelector('.topbar .title-cwd')?.textContent.endsWith('/moved-here')`);
+			await browser.wait(pathEndsWith(`document.querySelector('.topbar .title-cwd')?.textContent`, "moved-here"));
 		});
 
 		it("sets where a new session starts on the new-session screen", async () => {
@@ -274,9 +285,8 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 			await browser.wait(`${CLOSED} && ${SHEET}==='Location'`);
 			// The picker starts where the screen says the session starts (the latest session's directory).
 			const shown = await browser.evaluate<string>(`document.querySelector('.cwd-pick span').textContent`);
-			await browser.wait(
-				`document.querySelector('.location-use')?.textContent.endsWith(${JSON.stringify(`/${shown.split("/").at(-1)}`)})`,
-			);
+			const shownName = shown.replaceAll("\\", "/").split("/").at(-1)!;
+			await browser.wait(pathEndsWith(`document.querySelector('.location-use')?.textContent`, shownName));
 			await browser.evaluate(`history.back()`);
 			await browser.wait(`!document.querySelector('.sheet-head')`);
 			// From the workspace folder: its folder "start-here".
@@ -286,7 +296,7 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 			await browser.wait(`${SHEET}==='Location'`);
 			await pickFolder("start-here");
 			await browser.click(".location-use");
-			await browser.wait(`document.querySelector('.cwd-pick span')?.textContent.endsWith('/start-here')`);
+			await browser.wait(pathEndsWith(`document.querySelector('.cwd-pick span')?.textContent`, "start-here"));
 		});
 
 		it("is not offered for an archived session", async () => {
@@ -318,7 +328,7 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 			await browser.wait(`${TITLES}.includes('folder-new-one') && ${TITLES}.includes('folder-new-two')`);
 			await run("new-one", "folder-new-one");
 			await browser.wait(`${CLOSED} && location.pathname==='/new'`);
-			await browser.wait(`document.querySelector('.cwd-pick span')?.textContent.endsWith('/folder-new-one')`);
+			await browser.wait(pathEndsWith(`document.querySelector('.cwd-pick span')?.textContent`, "folder-new-one"));
 		});
 
 		it("opens the location picker from the new-session screen's folder button: a recent folder picks it", async () => {
@@ -329,8 +339,9 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 			await browser.wait(`${SHEET}==='Location' && !document.querySelector('.command-menu')`);
 			// The machine's recent folders, the most recent first, the screen's own checked; the browser starts there.
 			const RECENT = `[...document.querySelectorAll('[aria-label="Recent folders"] .location-link')].map((e) => e.textContent.trim())`;
+			// The two most recent rows, the most recent first, each naming its folder whatever separator its path uses.
 			await browser.wait(
-				`${RECENT}.slice(0, 2).every((text, i) => text.endsWith(['/folder-recent', '/folder-older'][i]))`,
+				`${pathEndsWith(`${RECENT}[0]`, "folder-recent")} && ${pathEndsWith(`${RECENT}[1]`, "folder-older")}`,
 			);
 			assert.equal(
 				await browser.evaluate<number>(
@@ -338,11 +349,11 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 				),
 				1,
 			);
-			await browser.wait(`document.querySelector('.location-use')?.textContent.endsWith('/folder-recent')`);
-			const older = `[...document.querySelectorAll('[aria-label="Recent folders"] .location-link')].find((e) => e.textContent.trim().endsWith('/folder-older'))`;
+			await browser.wait(pathEndsWith(`document.querySelector('.location-use')?.textContent`, "folder-recent"));
+			const older = `[...document.querySelectorAll('[aria-label="Recent folders"] .location-link')].find((e) => e.textContent.trim().replaceAll("\\\\", "/").endsWith('/folder-older'))`;
 			await browser.evaluate(`${older}.click()`);
 			await browser.wait(
-				`!document.querySelector('.sheet-head') && document.querySelector('.cwd-pick span')?.textContent.endsWith('/folder-older')`,
+				`!document.querySelector('.sheet-head') && ${pathEndsWith(`document.querySelector('.cwd-pick span')?.textContent`, "folder-older")}`,
 			);
 			// Each folder step is one Back; the browser's path steps lead to the parents.
 			await browser.click(".cwd-pick");
