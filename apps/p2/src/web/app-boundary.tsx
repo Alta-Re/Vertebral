@@ -3,6 +3,7 @@
 // sees (a render, an uncaught error or rejection, a pane's boundary) is reported to the server, which logs it and, for
 // the owner, shows it among the owner's notices.
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { isBenignClientError } from "./client-errors.ts";
 import { forgetSession } from "./conversation-cache.ts";
 
 /** How many reports one page load sends at most: a failing loop must not flood the server. */
@@ -12,6 +13,7 @@ const reported = new Set<string>();
 /** Reports a failure of the page to the server (deduplicated, bounded, never throwing). */
 export function reportClientError(error: unknown, where: string): void {
 	const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+	if (isBenignClientError(message)) return;
 	const key = `${where}\n${message}`;
 	if (reported.has(key) || reported.size >= MAX_REPORTS) return;
 	reported.add(key);
