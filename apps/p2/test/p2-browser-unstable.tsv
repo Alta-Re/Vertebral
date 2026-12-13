@@ -34,3 +34,6 @@ test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147
 # ^ Two lanes, one file, one reason: it fails on a different member each run. The non-browser row has been quarantined since
 #   31fd1ad1e; this lane's linux row said f=1 and the file passed, so the row is gone and the file is named here instead of
 #   being called fixed. `dev.test.ts` in the non-browser baseline is untouched.
+test/p2/loopback-join.test.ts	FAILED one of two passes in 49148094900 at a52be17f3 (n=p=1 f=1, 42102ms, "in Chromium: the owner stays owner; fresh profiles join read-only and read/write"), passed the other (n=2). Before 39394cc4a it failed both passes on a 32 s wait for '.composer textarea', which is in no product file; the composer fix left this oscillation behind.
+# ^ Quarantined rather than recorded as f=1: the same code answered differently twice, so neither answer is evidence. It
+#   leaves this list on two consecutive green pool runs, by name, and not before.

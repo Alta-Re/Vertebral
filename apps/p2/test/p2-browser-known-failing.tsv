@@ -23,6 +23,23 @@
 # failure is a regression, a different failure is not. ui-mobile-fixes and ui-transcript-stability are in that state as of
 # 99ef6a226: at 59504a429 both passes failed them with exactly the recorded names; at 99ef6a226 the same product code failed
 # a different member inside each. Recorded at the maximum observed count, so ui-transcript-stability is f=2 where it was f=1.
+#
+# 2026-12-13, run 49148094900 at a52be17f3 (browser job 151191106363): 251 files, 233 OK, 12 FAIL, 3 SKIP - 10 known-failing,
+# 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
+#   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#                                       already gone, so nothing of theirs is left to record. 80 -> 77.
+#   loopback-join                       DELETED here and named in p2-browser-unstable.tsv: it FAILED one of two passes of the
+#                                       same code (n=p=1 f=1, 42 s, "in Chromium: the owner stays owner; fresh profiles join
+#                                       read-only and read/write"). Nondeterminism is quarantine, not a count and not "fixed";
+#                                       it leaves quarantine on two consecutive green pool runs. 77 -> 76.
+#   ui-transcript-stability             REVERTED f=1 -> f=2, names still empty. The f=1 was taken at 99ef6a226 on two runs that
+#                                       agreed - churn in a file whose failing member moves, not a fix - and this run failed 2
+#                                       members in pass 1 and 1 in pass 2. Measured on Windows after the wheel-emitting click
+#                                       helper (0ec112d68): 1 pass / 1 fail, the recorded member, twice, so the helper added
+#                                       no member here and the extra one is platform churn. Same treatment, same reason, as
+#                                       ui-sidebar's reversal at a149e0147.
+#   ui-sidebar, ui-mobile-fixes         reported "improved" (f=2 -> f=1) and LEFT at their maximum: a count is lowered by a fix,
+#                                       and these two agree at a lower count only because their members churn.
 # path, a tab, then `FAIL n=p=X f=Y` or `HANG`, then the failing test names as JSON,
 # then an optional `os=` list so an entry measured on one platform does not govern another.
 #
@@ -35,8 +52,6 @@
 # here carries an os= list. Rows are NOT written yet: 13 Linux files sat at exactly 60000ms, the per-test bound,
 # and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
 test/p2/codemode.test.ts	FAIL f=1		os=linux
-test/p2/loopback-join.test.ts	FAIL f=1		os=linux
-test/p2/tool-ui-example.test.ts	FAIL f=1		os=linux
 # ^ Measured 2026-12-13, the one failure is the guest test, and it is order-dependent rather than a missing capability or a
 #   bound: its workspace group is filtered by useCanWrite(session) (plugins/workspace/commands.tsx:41), and the guest's menu
 #   comes out as one of these two, measured on node 22 with CHROMIUM_BIN set:
@@ -51,17 +66,15 @@ test/p2/tool-ui-example.test.ts	FAIL f=1		os=linux
 test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
-test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
 test/p2/ui-mobile-fixes.test.ts	FAIL f=2		os=linux
 test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
 test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
-test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
+test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree-panel.test.ts	FAIL f=1		os=linux
 test/p2/ui-view-window.test.ts	FAIL f=2		os=linux
-test/p2/web.test.ts	FAIL f=1		os=linux
 test/p2/agent-plugins.test.ts	FAIL n=p=7 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
 test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]	os=win32
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
