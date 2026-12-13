@@ -4,7 +4,6 @@
 // included. `close` refuses new starts, forks nothing for a start under way and stops every worker at once, not after
 // what its session queued: a start queued behind a worker that no longer answers would wait for its exit forever.
 
-import { appendFileSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { type Address, type Context, invalid, type Link, reportError, Session } from "@vertebral/p3/v1";
@@ -161,24 +160,8 @@ export class LocalRunner implements WorkerRunner {
 		const lock = `p3-session:${dir}`;
 		// Where the lock is a file (macOS, the BSDs), one a killed worker left fails closed: the runner, the one starter of
 		// a session's workers, one start at a time, clears it.
-		// TEMPORARY (measuring, not shipping): which of the two waits before the fork costs the 9-10 s a session's worker
-		// takes to go live. Gated on `P3_TIME_WORKERS=1`, which only the lane's solo step sets.
-		const timed = process.env.P3_TIME_WORKERS === "1";
-		const marks = process.env.P3_TIME_LOG;
-		const mark = (what: string, from: number): void => {
-			if (!timed) return;
-			const line = `${new Date().toISOString()} p3 timing: ${what} ${Date.now() - from} ms\n`;
-			// A file, because this runs in the server's process, whose stderr the command's tests capture and drop on a pass:
-			// a mark written to stderr is a mark nobody reads.
-			if (marks === undefined) console.error(line.trimEnd());
-			else appendFileSync(marks, line);
-		};
-		const before = Date.now();
 		await clearStaleLock(lock, context);
-		mark("clearing a stale lock", before);
-		const readAt = Date.now();
 		const scripts = await runtime.workerScripts(context);
-		mark("reading the worker's scripts", readAt);
 		// After the last wait, in the step that forks: a close that started meanwhile found no worker to stop.
 		if (this.#closing) throw closed();
 		const start = { kind: "start", session: id, dir, lock, idleMs: runtime.workerIdleMs, scripts } as const;

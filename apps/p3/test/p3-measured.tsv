@@ -34,9 +34,15 @@
 #    conditions and the two runs that passed earlier passed by a hair. The client now waits 30 s (still a bound, half the
 #    product's) and the test prints the elapsed time, so the next argument about this number starts from a measurement.
 #
-# That last number is an open product question, not an explanation: a session worker that takes 10.2 s to go live does so
-# on an idle runner too, which is a fixed wait somewhere in the fork-to-live path and worth its own diagnosis. It is not
-# recorded here as a failure because the suite no longer fails on it.
+# That last number is now explained, and it is not a wait in the product. Run 49107979694 timed the runner's two waits against
+# the fork's own boot: clearing a stale lock 0 ms, reading the worker's scripts 944-1058 ms, and the fork to `ready` 7 377 ms.
+# Run 49108877291 then timed the worker from inside itself: start message 24 ms, private directory 52, lock 63, host and
+# store 146, plugins loaded 800 ms - and `ready` 8 671 ms after the fork. So ~7.8 s is spent between the fork and the worker's
+# own module top, which is the child compiling its module graph, and the same graph loads in 514-557 ms warm on a developer's
+# machine (node 24, `--conditions=source`). It is the source layout's cold compile on a CI runner, not a bound and not a wait:
+# a shipped install runs `dist/worker.js`, and this lane is the only place the TS graph is compiled per fork. Recorded here so
+# the next reader does not re-open it as a product defect; the shipped layout's boot is unmeasured by this lane, which is the
+# one part of this that is still unknown.
 #
 # The names below are the gate's teeth. A failure the record does not name is red however few failures there are, so a
 # fixed file that breaks again cannot hide behind a flaky one that is still counted. There are none left, which is the state

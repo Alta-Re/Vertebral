@@ -6,7 +6,6 @@
 // then its store (which settles the queued commits), and exits 0, non-zero when a close failed or did not finish in 3 s.
 // Control messages travel beside the link's frames on the same IPC channel (`api/v1/control.ts`).
 
-import { appendFileSync } from "node:fs";
 import { flushCompileCache } from "node:module";
 import { join } from "node:path";
 import { createHost, defineFacet, type Facet, type IpcPort, ipcLink } from "@vertebral/chord";
@@ -23,20 +22,6 @@ import { openPrivateStore, privateDirectory } from "./files.ts";
 
 /** How long a shutdown's closes get before the worker exits anyway. */
 const FORCED_EXIT_MS = 3000;
-
-/**
- * TEMPORARY (measuring, not shipping): where a worker's 7 s between its fork and `ready` goes (run 49107979694 split the
- * wait before the fork - 0 ms of lock, 1 058 ms of scripts - from the 7 377 ms of the fork's own boot). Gated on
- * `P3_TIME_WORKERS=1` and written to `P3_TIME_LOG`, which only the lane's solo step sets.
- */
-const bootedAt = Date.now();
-function markBoot(what: string): void {
-	if (process.env.P3_TIME_WORKERS !== "1") return;
-	const line = `${new Date().toISOString()} p3 timing: worker ${what} ${Date.now() - bootedAt} ms after its module loaded\n`;
-	const into = process.env.P3_TIME_LOG;
-	if (into === undefined) console.error(line.trimEnd());
-	else appendFileSync(into, line);
-}
 
 /** The start message. */
 type Start = Extract<ToWorker, { readonly kind: "start" }>;
@@ -91,16 +76,12 @@ function runWorker(): void {
 		await exit();
 	};
 	const start = async (message: Start): Promise<void> => {
-		markBoot("start message");
 		await privateDirectory(message.dir);
-		markBoot("private directory");
 		// Held until this process exits. The wait is bounded by the runner's start timeout, which kills a worker not ready
 		// and names the lock when it never said `locked`.
 		await processLock(message.lock, context);
-		markBoot("took its lock");
 		void sent({ kind: "locked" });
 		started = await open(message, parent, () => void leave());
-		markBoot("opened its host and store");
 		const report = await runtime.load(
 			started.host,
 			{
@@ -111,7 +92,6 @@ function runWorker(): void {
 			},
 			context,
 		);
-		markBoot("loaded its plugins");
 		// Node writes its compile cache only at exit otherwise: the next workers start from this one's, warm.
 		flushCompileCache();
 		void sent({ kind: "ready", failed: report.failed.map(({ plugin }) => plugin) });
