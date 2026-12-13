@@ -38,7 +38,18 @@ describe("chat control parity", { skip: !browserTests }, () => {
 			await browser.evaluate<string[]>(
 				`[...document.querySelectorAll('.topbar>button')].map(e=>e.getAttribute('aria-label'))`,
 			),
-			["Sessions", "Annotate", "Terminal", "Workspace files and changes", "Session options"],
+			// By name and in order: the top bar is one toolbar, so a duplicate or a stray button is a failure here. "Prompt
+			// anywhere" (plugins/scope-prompt) and "Conversation tree" (plugins/tree) are two buttons the bar has grown since
+			// this list was written; both platforms render them.
+			[
+				"Sessions",
+				"Prompt anywhere",
+				"Annotate",
+				"Conversation tree",
+				"Terminal",
+				"Workspace files and changes",
+				"Session options",
+			],
 		);
 		await browser.click('button[aria-label="Model"]');
 		await browser.wait(`document.querySelector('.command-menu input')?.placeholder==='Search models…'`);
@@ -132,7 +143,11 @@ describe("chat control parity", { skip: !browserTests }, () => {
 				`document.querySelector('.location-use:not(:disabled)')?.textContent.trim()===${JSON.stringify(`Use ${directory}`)}`,
 			);
 			await browser.click(".location-use");
-			await browser.wait(`document.querySelector('.title-cwd')?.textContent===${JSON.stringify(directory)}`);
+			// The bar shows the machine's own path, so a Windows one reads C:\Users\…\moved where a linux one reads /tmp/…/moved:
+			// compare the two after turning backslashes into slashes (a no-op on linux).
+			await browser.wait(
+				`(document.querySelector('.title-cwd')?.textContent ?? "").replaceAll("\\\\", "/") === ${JSON.stringify(directory.replaceAll("\\", "/"))}`,
+			);
 			await browser.wait(
 				`document.querySelector('.messages .assistant')?.textContent.includes('Echo: hello controls')`,
 			);
@@ -147,7 +162,9 @@ describe("chat control parity", { skip: !browserTests }, () => {
 		await browser.click('button[aria-label="Type a path"]');
 		await browser.evaluate(input("input[aria-label=Directory]", join(fixture.workspace, "moved")));
 		await browser.evaluate(`document.querySelector('input[aria-label=Directory]').form.requestSubmit()`);
-		await browser.wait(`document.querySelector('.location-use:not(:disabled)')?.textContent.endsWith('/moved')`);
+		await browser.wait(
+			`(document.querySelector('.location-use:not(:disabled)')?.textContent ?? "").replaceAll("\\\\", "/").endsWith("/moved")`,
+		);
 		await browser.click(".location-use");
 		await browser.wait(
 			`document.querySelector('.toast')?.textContent.includes('Stop the current run before changing directory')`,
