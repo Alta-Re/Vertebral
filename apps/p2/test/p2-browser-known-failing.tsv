@@ -81,7 +81,6 @@ test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each sessio
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/locations.test.ts	FAIL n=p=1 f=1	["main agents list and move; subagents are placed, and move only with the tool; guests' turns list"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
-test/p2/loopback-join.test.ts	FAIL n=p=1 f=1	["in Chromium: the owner stays owner; fresh profiles join read-only and read/write"]	os=win32
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
 test/p2/mcp.test.ts	FAIL n=p=6 f=11	["a project's mcp.json: its servers run at its location for its session, it turns the owner's on and off there, refusals are reported","a reload of the plugin keeps the leases and the tools: the new supervisor starts what they use","a session's lock changes its leased servers live: only the picked ones, all again when unlocked","a view outlives its last reference by the linger: a worker re-taking it keeps its processes","a worker asking before its start is published waits: then it sets, or a newer generation refuses it","an invalid mcp.json keeps the last valid servers, also across a reload","another incarnation of the same generation takes the lease; the first one's calls are refused","editing mcp.json restarts a changed server and closes a removed one","generations: only the running current one sets and calls; an older view's end leaves the newer lease","owner config: valid servers load, invalid entries are reported and skipped","placement: environments not in envs.json fail; HTTP servers connect with host variables, per session when unshared, or ask to sign in"]	os=win32
 test/p2/outbox.test.ts	FAIL n=p=3 f=1	["keeps messages until a sender connects, then sends them in order"]	os=win32
@@ -125,7 +124,6 @@ test/p2/ui-tree-panel.test.ts	FAIL n=p=1 f=1	["marks the chosen turn, on a switc
 test/p2/ui-view-window.test.ts	FAIL n=p=0 f=2	["a search hit opens the conversation at an old message, paging back to it","opens with the newest entries, pages in the rest, and switches back without resending"]	os=win32
 test/p2/ui-views.test.ts	FAIL n=p=5 f=1	["comments on selected text and draws over a pane"]	os=win32
 test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload"]	os=win32
-test/p2/web.test.ts	FAIL n=p=5 f=1	["in a browser: the app runs under its CSP, and another origin cannot frame it"]	os=win32
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 test/p2/workspace.test.ts	FAIL n=p=1 f=1	["workspace plugin (fake provider, temporary git repository)"]	os=win32
 #

@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from "@p2/app/v1";
 import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Sharing } from "../../plugins/sharing/contract.ts";
-import { Browser, browserTests } from "./browser.ts";
+import { Browser, browserTests, COMPOSER, setComposer } from "./browser.ts";
 import { type Fixture, holdWith, http, startFixture, until } from "./helpers.ts";
 
 const setInput = (selector: string, value: string) =>
@@ -104,7 +104,7 @@ describe("share links on loopback", () => {
 			const owner = await Browser.start();
 			const viewer = await Browser.start();
 			const writer = await Browser.start();
-			const ownerUi = `document.querySelector('.composer textarea') && !document.querySelector('nav[aria-label="Shared session"]') && !document.querySelector('.offline')`;
+			const ownerUi = `document.querySelector('${COMPOSER}') && !document.querySelector('nav[aria-label="Shared session"]') && !document.querySelector('.offline')`;
 			try {
 				// The owner's browser opens a sign-in link on the host, as the server prints at startup.
 				const { token } = JSON.parse(
@@ -128,10 +128,7 @@ describe("share links on loopback", () => {
 				await viewer.wait(
 					`document.querySelector('nav[aria-label="Shared session"]') && document.querySelector('.subagent-bar')?.textContent.includes('Joined as Incognito · read-only') && !document.querySelector('.offline')`,
 				);
-				assert.equal(
-					await viewer.evaluate<boolean>(`Boolean(document.querySelector('.composer textarea'))`),
-					false,
-				);
+				assert.equal(await viewer.evaluate<boolean>(`Boolean(document.querySelector('${COMPOSER}'))`), false);
 				const denied = await viewer.evaluate<number[]>(
 					`Promise.all(['/owner/check','/owner-token'].map((path)=>fetch(path).then((r)=>r.status)))`,
 				);
@@ -141,10 +138,7 @@ describe("share links on loopback", () => {
 				await viewer.wait(
 					`document.querySelector('nav[aria-label="Shared session"]') && !document.querySelector('.offline')`,
 				);
-				assert.equal(
-					await viewer.evaluate<boolean>(`Boolean(document.querySelector('.composer textarea'))`),
-					false,
-				);
+				assert.equal(await viewer.evaluate<boolean>(`Boolean(document.querySelector('${COMPOSER}'))`), false);
 
 				// A read/write link gives a full guest, who can send.
 				await writer.open(`${origin}${full}`);
@@ -152,9 +146,9 @@ describe("share links on loopback", () => {
 				await writer.evaluate(setInput("#name", "Writer"));
 				await writer.click("#join button");
 				await writer.wait(
-					`document.querySelector('nav[aria-label="Shared session"]') && document.querySelector('.composer textarea') && !document.querySelector('.offline')`,
+					`document.querySelector('nav[aria-label="Shared session"]') && document.querySelector('${COMPOSER}') && !document.querySelector('.offline')`,
 				);
-				await writer.evaluate(setInput(".composer textarea", "hello from the writer"));
+				await writer.evaluate(setComposer("hello from the writer"));
 				await writer.click("button[aria-label=Send]");
 				const chat = await holdWith(fixture.browser(), Chat, { session, conversation: 1 }, ...CHAT_PARTICIPANT);
 				await until(chat.view, (value) => JSON.stringify(value?.entries ?? []).includes("hello from the writer"));

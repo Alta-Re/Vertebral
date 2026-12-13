@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, request } from "node:http";
 import { after, before, describe, it } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
-import { Browser, browserTests } from "./browser.ts";
+import { Browser, browserTests, COMPOSER } from "./browser.ts";
 import { type Fixture, startFixture, webAssets } from "./helpers.ts";
 
 function get(
@@ -159,9 +159,16 @@ describe("web host", () => {
 		"in a browser: the app runs under its CSP, and another origin cannot frame it",
 		{ skip: !browserTests, timeout: 60_000 },
 		async () => {
-			const framer = createServer((_request, response) => {
+			const framer = createServer((request, response) => {
 				response.writeHead(200, { "Content-Type": "text/html" });
-				response.end(`<iframe id="app" src="http://127.0.0.1:${fixture.server.port}/"></iframe>`);
+				// Two frames: the app, which the app's own `frame-ancestors` and `X-Frame-Options: DENY` refuse, and a plain page of
+				// this origin, which nothing refuses. Without the second, `childFrames` being empty could as well mean the browser
+				// had not made a frame yet; with it, the tree shows that it can and does hold this origin's frames.
+				response.end(
+					request.url === "/plain"
+						? "<p>plain</p>"
+						: `<iframe id="app" src="http://127.0.0.1:${fixture.server.port}/"></iframe><iframe id="plain" src="/plain"></iframe>`,
+				);
 			});
 			await new Promise<void>((resolve) => framer.listen(0, "127.0.0.1", resolve));
 			const framerPort = (framer.address() as { port: number }).port;
@@ -173,19 +180,21 @@ describe("web host", () => {
 						"window.cspViolations=[];document.addEventListener('securitypolicyviolation',(e)=>window.cspViolations.push(e.violatedDirective+' '+e.blockedURI))",
 				});
 				await browser.open(`http://127.0.0.1:${fixture.server.port}/`);
-				await browser.wait("document.querySelector('.composer textarea') && !document.querySelector('.offline')");
+				await browser.wait(`document.querySelector('${COMPOSER}') && !document.querySelector('.offline')`);
 				assert.deepEqual(await browser.evaluate("window.cspViolations"), []);
-				// A page of another origin (another port, same site) framing the app: Chromium refuses to render it.
+				// A page of another origin (another port, same site) framing the app: Chromium refuses to render it. A refused
+				// frame is no longer reported as a `chrome-error:` child or an `unreachableUrl` - this Chromium leaves it out of the
+				// frame tree entirely - so the tree is read for what it does hold: the framer's own plain frame, and not the app.
 				await browser.open(`http://127.0.0.1:${framerPort}/`);
 				await new Promise((resolve) => setTimeout(resolve, 1500));
 				const tree = (await browser.call("Page.getFrameTree")) as {
 					frameTree: { childFrames?: { frame: { url: string; unreachableUrl?: string } }[] };
 				};
-				const child = tree.frameTree.childFrames?.[0]?.frame;
-				assert.ok(child, "the framer has its iframe");
-				assert.ok(
-					child.url.startsWith("chrome-error:") || child.unreachableUrl !== undefined,
-					JSON.stringify(child),
+				const children = (tree.frameTree.childFrames ?? []).map((child) => child.frame);
+				assert.deepEqual(
+					children.map((child) => child.url),
+					[`http://127.0.0.1:${framerPort}/plain`],
+					`the framer's frames: ${JSON.stringify(children)}`,
 				);
 			} finally {
 				await browser.close();
