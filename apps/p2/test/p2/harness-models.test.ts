@@ -51,7 +51,6 @@ const modelsFacet = (open: () => Promise<void>) =>
 /** A worker host with the core and `models`, its Harness open and scheduling. */
 async function worker(t: { after: (fn: () => Promise<void> | void) => void }, models: ReturnType<typeof modelsFacet>) {
 	const dataDir = mkdtempSync(join(tmpdir(), "p2-harness-models-"));
-	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
 	const store = await openHostStore(sessionDirectory(dataDir, "s1"), { outbox: false }, BACKGROUND_CONTEXT);
 	const host = createHost({ address: Session({ id: "s1" }), principal: HOST, store, onError: () => {} });
 	const init: WorkerInit = {
@@ -80,10 +79,14 @@ async function worker(t: { after: (fn: () => Promise<void> | void) => void }, mo
 		BACKGROUND_CONTEXT,
 	);
 	const holder = host.hold(HarnessHost, {}, BACKGROUND_CONTEXT);
+	// Registered after the store opens and after the host exists, so the directory is removed once nothing holds it: node
+	// runs `after` hooks in the order they were registered, and removing it first fails with EPERM on Windows where the
+	// store still has its files open.
 	t.after(async () => {
 		holder.release();
 		await host.close(BACKGROUND_CONTEXT);
 		await store.close(BACKGROUND_CONTEXT);
+		rmSync(dataDir, { recursive: true, force: true });
 	});
 	await whenLive(holder);
 	const durable = (await host.registry(HarnessNative, BACKGROUND_CONTEXT)).value!.durable;

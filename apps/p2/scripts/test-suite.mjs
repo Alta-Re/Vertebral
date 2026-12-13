@@ -508,11 +508,20 @@ if (empty.length) {
  */
 function reasonOf(row, limit = 6) {
 	const lines = row.output.split("\n");
-	// A reporter prints a failing test once in its summary and once again under "failing tests": one copy is enough.
-	const named = [
-		...new Set(lines.filter((line) => line.startsWith("✖") || line.includes("error") || line.includes("Error"))),
-	];
-	return (named.length ? named : lines.slice(-limit)).slice(0, limit).join("\n");
+	// A reporter prints a failing test once in its summary and once again under "failing tests": one copy is enough, and
+	// that header says nothing.
+	const named = [...new Set(lines.filter((line) => line.startsWith("✖") && line.trim() !== "✖ failing tests:"))];
+	// The diagnostic itself, which comes after the names: an assertion diff or a thrown error. Cutting at the names hid it
+	// on harness-models, whose five lines were all names and no reason — the one thing this section exists to print.
+	const why = lines.find(
+		(line) =>
+			!line.startsWith("✖") &&
+			!line.trimStart().startsWith("at ") &&
+			!line.startsWith("npm error") &&
+			/\b(assertion)?error\b/i.test(line),
+	);
+	const picked = [...named.slice(0, why === undefined ? limit : limit - 1), ...(why === undefined ? [] : [why])];
+	return (picked.length ? picked : lines.slice(-limit)).slice(0, limit).join("\n");
 }
 
 if (reasonsOn && known.length) {
