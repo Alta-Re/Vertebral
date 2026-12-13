@@ -183,13 +183,19 @@ const runFile = (file) =>
 			clearTimeout(timer);
 			const wall = Date.now() - started;
 			const count = (label) => Number(new RegExp(`^\\u2139 ${label} (\\d+)`, "m").exec(output)?.[1] ?? 0);
-			// A test skipped for a stated reason ran; it asserted nothing, and the two are not the same event. Terminal
-			// files skip for "no Chromium" in the lane without a browser and for "no pi-env daemon" in the lane without
-			// a daemon, so a file can skip everywhere and still be fully present. Measured shape: `ℹ tests 1`, `ℹ pass 0`,
-			// `ℹ skipped 1`, and the reason on the test's own line as `﹣ name (0.46ms) # no Chromium`.
-			const skipCount = count("skipped");
+			// `ℹ skipped` counts skipped TESTS only. A skipped SUITE prints `﹣ haptics (0.34ms) # SKIP` and then reports
+			// `ℹ tests 0`, `ℹ skipped 0` - measured on node 24 - and the suite form is exactly what the browser files use to
+			// switch themselves off (`{ skip: !browserTests }`), so the counter alone made all of them look like files that
+			// assert nothing. The `﹣` lines are the evidence that something declined to run, whatever node counted.
+			const skippedLines = [...output.matchAll(/^\s*\uFE63 /gm)].length;
+			const skipCount = Math.max(count("skipped"), skippedLines);
 			const skipReasons = [
-				...new Set([...output.matchAll(/^\s*\uFE63 (.+?) \(\d+(?:\.\d+)?ms\) # (.+)$/gm)].map((m) => m[2].trim())),
+				...new Set(
+					[...output.matchAll(/^\s*\uFE63 (.+?) \(\d+(?:\.\d+)?ms\) # (.+)$/gm)].map((m) =>
+						// Node prints its bare marker, not a reason, when the file's skip option is a boolean.
+						m[2].trim() === "SKIP" ? "skipped by the file's own condition, no reason given" : m[2].trim(),
+					),
+				),
 			];
 			// The spec reporter prints every failure once in its "✖ failing tests:" summary, with the full name path; the
 			// lines before it name the describe block that failed as well, which is not a failing test.
@@ -301,7 +307,18 @@ for (let pass = 1; pass <= repetitions; pass++) {
 async function runPass(finish) {
 	for (const file of files) {
 		const reason = EXCLUDED.get(file);
-		if (reason) finish({ file, status: "SKIP", wall: 0, pass: 0, fail: 0, skipped: 0, names: [], reason });
+		if (reason)
+			finish({
+				file,
+				status: "SKIP",
+				wall: 0,
+				pass: 0,
+				fail: 0,
+				skipped: 0,
+				names: [],
+				reason,
+				summaryLine: "n=0 f=0 s=0",
+			});
 	}
 	const runnable = files.filter((file) => !EXCLUDED.has(file));
 	const heavy = runnable.filter((file) => (timings.get(file) ?? 0) >= HEAVY_MS);
