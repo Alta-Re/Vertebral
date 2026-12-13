@@ -13,7 +13,7 @@ import { editorArgv, launcherActions, originPath, safeFileName } from "../../src
 import { startTuiClient } from "../../src/hosts/tui-client.ts";
 import { Grants, type LauncherAction, type LauncherActionContext } from "../../src/hosts/tui-grants.ts";
 import { TrustedUi } from "../../src/hosts/tui-trusted-ui.ts";
-import { holdWith, poll, startFixture } from "./helpers.ts";
+import { holdWith, poll, posixModes, startFixture } from "./helpers.ts";
 
 const supported = Number(process.versions.node.split(".")[0]) >= 26;
 const SESSION = "11111111-2222-4333-8444-555555555555";
@@ -237,8 +237,10 @@ test("external editor and suspend lend the terminal; devCommand and signOut are 
 		["editorResult", { text: "draft edited" }],
 	]);
 	assert.deepEqual(lent, ["released", "restored"]);
+	// Suspending is SIGTSTP, a POSIX signal: Windows refuses it and says so instead of lending the terminal.
 	await K(actions.suspend).run(ctx);
-	assert.deepEqual(lent.slice(2), ["released", "suspended", "restored"]);
+	if (posixModes) assert.deepEqual(lent.slice(2), ["released", "suspended", "restored"]);
+	else assert.match(ctx.notices.at(-1) ?? "", /not supported on Windows/);
 	const windows = context();
 	await K(launcherActions({ url: origin, credentials: {}, role: "owner", platform: "win32" }).suspend).run(windows);
 	assert.match(windows.notices[0]!, /not supported on Windows/);

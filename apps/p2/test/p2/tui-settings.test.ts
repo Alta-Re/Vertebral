@@ -18,7 +18,7 @@ import { tuiCoreFacet } from "../../src/tui/core-commands.ts";
 import { restoreRuntime, snapshotRuntime } from "../../src/tui/snapshot.ts";
 import { LIGHT_THEME } from "../../src/tui/theme/builtin-themes.ts";
 import { createTheme } from "../../src/tui/theme/theme.ts";
-import { holdWith, poll, startFixture, testHost } from "./helpers.ts";
+import { holdWith, poll, posixModes, startFixture, testHost } from "./helpers.ts";
 
 const supported = Number(process.versions.node.split(".")[0]) >= 26;
 
@@ -87,7 +87,8 @@ test("savePrefs action: the diff is shown first; the write is atomic and keeps e
 	assert.equal(JSON.parse(readFileSync(join(directory, "prefs.json"), "utf8")).theme, "dark", "not before running");
 	await save.run({ patch: { theme: "light" } }, undefined as never);
 	assert.deepEqual(JSON.parse(readFileSync(join(directory, "prefs.json"), "utf8")), { mouse: "off", theme: "light" });
-	assert.equal(statSync(join(directory, "prefs.json")).mode & 0o777, 0o600);
+	// Windows carries no POSIX mode bits (helpers.ts posixModes).
+	if (posixModes) assert.equal(statSync(join(directory, "prefs.json")).mode & 0o777, 0o600);
 	await assert.rejects(save.run({ patch: { settings: { externalEditor: "x" } } }, undefined as never));
 });
 
