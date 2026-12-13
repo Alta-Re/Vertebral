@@ -299,6 +299,7 @@ jobs:
           # TEMPORARY, while the guest-grant row is being measured: the ui-command-menu-workspace step prints what the
           # guest's page holds when its menu is open. No other file reads it, and this comes out with the probe.
           P2_MENU_DEBUG: "1"
+          P2_MENU_DEBUG_LOG: ${{ runner.temp }}/p2-menu-debug.log
         run: |
           set +e
           {
@@ -343,6 +344,13 @@ jobs:
             run_one "$name (browser)" --browser --only="$name" --baseline=test/p2-browser-known-failing.tsv \
               --unstable=test/p2-browser-unstable.tsv --test-timeout=300000 --timeout=420 --reasons
           done
+          if [ -f "$RUNNER_TEMP/p2-menu-debug.log" ]; then
+            echo "--- what the guest's page held when its menu was open ---"
+            cat "$RUNNER_TEMP/p2-menu-debug.log"
+            echo "--- end of the guest grant probe ---"
+          else
+            echo "no guest grant probe was written: the guest test did not reach the menu"
+          fi
           if [ -n "$failed" ]; then
             {
               echo ""

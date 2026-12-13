@@ -5,7 +5,7 @@
 // disposable data, every test makes its own sessions.
 
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@p2/app/v1";
@@ -412,7 +412,10 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 					const aria = await guest.evaluate<string[]>(
 						`[...document.querySelectorAll('button[aria-label]')].map((b) => b.getAttribute('aria-label')).slice(0, 30)`,
 					);
-					console.log(`# menu debug mode=${mode} titles=${JSON.stringify(seen)} aria=${JSON.stringify(aria)}`);
+					appendFileSync(
+						process.env.P2_MENU_DEBUG_LOG ?? `${process.cwd()}/p2-menu-debug.log`,
+						`mode=${mode} titles=${JSON.stringify(seen)} aria=${JSON.stringify(aria)}\n`,
+					);
 				}
 				if (mode === "full") await guest.wait(`${TITLES}.includes('Browse files')`);
 				else await new Promise((resolve) => setTimeout(resolve, 500));
