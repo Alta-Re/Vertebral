@@ -89,6 +89,36 @@ jobs:
           ( cd apps/p3 && eval "$DERIVED" ) 2>&1 | tee "$RUNNER_TEMP/p3.log"
           echo "node exited ${PIPESTATUS[0]}"
 
+      # The two failures this lane reports are both waits, not logic: a chord worker that "did not become live within
+      # 10000 ms" and a start that "cannot start" answering after 32426 ms where the test bounds it at 15000 ms. Both live
+      # in one file, and that file also carries a dozen 30-70 s tests, so the first question is whether they fail because
+      # the suite runs four files at a time. Running that one file alone answers it, and the ANSWER, not the guess, decides
+      # whether the lane serialises or the product is wrong. Measuring, like the rest of this job.
+      - name: Repeat the failing file alone (measuring, not gating)
+        if: always()
+        run: |
+          set +e
+          SCRIPT=$(node -p 'require("./apps/p3/package.json").scripts.test')
+          for flag in --conditions=source --test --test-timeout=120000 --test-force-exit; do
+            case "$SCRIPT" in
+              *"$flag"*) ;;
+              *) echo "The p3 test script no longer passes $flag; this solo run would measure a different command." >&2; exit 1 ;;
+            esac
+          done
+          ( cd apps/p3 && node --conditions=source --disable-warning=ExperimentalWarning --test \
+              --test-timeout=120000 --test-force-exit --test-reporter=spec test/command.test.ts ) \
+            2>&1 | tee "$RUNNER_TEMP/p3-solo.log"
+          echo "node exited ${PIPESTATUS[0]}"
+          {
+            echo "### The same file, alone - measured, not gated"
+            echo ""
+            echo '```'
+            grep -E '^(✔|✖|ℹ (tests|pass|fail))' "$RUNNER_TEMP/p3-solo.log" | tail -6
+            echo '```'
+            echo "Same file, no other file running beside it. If it passes here and fails in the suite, the difference is"
+            echo "contention and the lane is what is wrong; if it fails here too, the product is."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
       # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
       - name: Measurement (always, red or green)
