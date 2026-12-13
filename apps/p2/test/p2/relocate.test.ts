@@ -42,6 +42,16 @@ const bashResults = (view: ConversationView | null | undefined) =>
 		.filter((message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "bash")
 		.map((message) => message.content.map((part) => (part.type === "text" ? part.text.trim() : "")).join());
 
+/**
+ * The directory a bash result names, compared on the fixture's own tail. `pwd` answers in the shell's own separators
+ * and its own mount: bash on this host prints /tmp/p2-test-XXXX/workspace/next where the machine names the same
+ * directory C:\Users\...\Temp\p2-test-XXXX\workspace\next. The tail is unique per test.
+ */
+const sameDirectory = (printed: string, directory: string) => {
+	const tail = directory.replaceAll("\\", "/").split("/").slice(-3).join("/");
+	assert.ok(printed.replaceAll("\\", "/").endsWith(tail), `${printed} should end with ${tail}`);
+};
+
 describe("session relocation (fake provider)", () => {
 	let fixture: Fixture;
 	let target: string;
@@ -119,7 +129,7 @@ describe("session relocation (fake provider)", () => {
 		assert((await names()).includes("only-at-destination.txt"));
 		await chat.send({ text: "bash", requestId: "after" }, BACKGROUND_CONTEXT);
 		const settled = await until(chat.view, (view) => bashResults(view).length === 1);
-		assert.equal(bashResults(settled)[0], target);
+		sameDirectory(bashResults(settled)[0] ?? "", target);
 		for (const ref of [chat, prompts, workspace]) ref.release();
 	});
 	// Pi Mobile 24e3fccdd: subagents that followed the session move with it; one spawned with its own location stays,
@@ -204,11 +214,11 @@ describe("session relocation (fake provider)", () => {
 				)
 				?.content.map((part) => (part.type === "text" ? part.text.trim() : ""))
 				.join();
-		assert.equal(result(follow.settled), next);
+		sameDirectory(result(follow.settled) ?? "", next);
 		const owned = await pwd("own", "own-bash");
 		assert.equal(owned.agent.cwd, own);
 		assert.deepEqual(owned.child.location, { cwd: own, env: null });
-		assert.equal(result(owned.settled), own);
+		sameDirectory(result(owned.settled) ?? "", own);
 		// Prompt resources load where each conversation works: the subagent's own directory, the session's new one.
 		const templates = async (conversation: number) => {
 			const resources = owner.hold(PromptResources, { session: session.id, conversation }, BACKGROUND_CONTEXT);
@@ -335,7 +345,7 @@ describe("session relocation (fake provider)", () => {
 		await until(current.view, (view) => s.cwdOf(view) === s.next);
 		await current.send({ text: "bash", requestId: "fallback-bash" }, BACKGROUND_CONTEXT);
 		const settled = await until(current.view, (view) => bashResults(view).length === 1);
-		assert.equal(bashResults(settled)[0], s.next);
+		sameDirectory(bashResults(settled)[0] ?? "", s.next);
 		current.release();
 	});
 	it("keeps the move when the restart after a failed follow fails too: the start failure is the worker's status", async () => {
