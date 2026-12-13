@@ -16,6 +16,13 @@ import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Browser, browserTests, COMPOSER, composerText, setComposer } from "./browser.ts";
 import { clientHost, holdWith, localOwner, poll, until } from "./helpers.ts";
 
+/**
+ * Whether the dock is showing its bar instead of the composer - read-only, connecting or unavailable - rather than a
+ * subagent's own bar above. The old expression here named `.read-only-bar`, a class no file in the product has, so these
+ * assertions could never fail: they were checking for the absence of something that cannot exist.
+ */
+const BAR_PENDING = `[...document.querySelectorAll(".subagent-bar")].some((bar) => /read-only|Connecting|unavailable/.test(bar.textContent ?? ""))`;
+
 describe("an open Chromium tab reconnects after backend downtime", { skip: !browserTests, timeout: 150_000 }, () => {
 	let browser: Browser,
 		root: string,
@@ -58,7 +65,7 @@ describe("an open Chromium tab reconnects after backend downtime", { skip: !brow
 	const recovered = async (text: string) => {
 		try {
 			await browser.wait(
-				`!document.querySelector('.read-only-bar') && !document.querySelector('.offline') && document.querySelector('${COMPOSER}')`,
+				`!(${BAR_PENDING}) && !document.querySelector('.offline') && document.querySelector('${COMPOSER}')`,
 			);
 			assert.equal(await browser.evaluate<string>("window.reconnectDocument"), "original document");
 			assert.equal(await browser.evaluate<string>(composerText), text);
@@ -159,7 +166,7 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 		});
 		await browser.open(`http://127.0.0.1:${port}/s/${id}`);
 		await browser.wait(
-			`document.querySelector('.messages')?.textContent.includes('Echo: restart fixture')&&!document.querySelector('.read-only-bar')`,
+			`document.querySelector('.messages')?.textContent.includes('Echo: restart fixture')&&!(${BAR_PENDING})`,
 		);
 		await browser.evaluate("window.reconnectDocument='original document'");
 		await browser.evaluate(setComposer("unsent supervisor draft"));
@@ -187,9 +194,7 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 		);
 		assert(event.noticeId && event.noticeTime > 0);
 		await browser.open(`http://127.0.0.1:${port}/s/${id}`);
-		await browser.wait(
-			`window.devNoticeReads>=2 && document.querySelector('${COMPOSER}') && !document.querySelector('.read-only-bar')`,
-		);
+		await browser.wait(`window.devNoticeReads>=2 && document.querySelector('${COMPOSER}') && !(${BAR_PENDING})`);
 		assert.equal(
 			await browser.evaluate<number>(`document.querySelectorAll('.owner-notice.success').length`),
 			0,

@@ -53,7 +53,7 @@ describe("voice mode in the browser", { skip: !browserTests }, () => {
 			'document.querySelector(".voice-chip")?.getAttribute("aria-label")?.includes("Turn voice mode off")',
 		);
 		assert.equal(
-			await browser.evaluate<boolean>('Boolean(document.querySelector(".voice-status, .voice-name"))'),
+			await browser.evaluate<boolean>('Boolean(document.querySelector(".voice-state, .voice-shared"))'),
 			false,
 		);
 		const view = await until(chat.view, (value) =>
