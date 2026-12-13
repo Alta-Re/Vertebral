@@ -298,10 +298,7 @@ export async function radiusFixture(
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "p2-radius-"));
 	const radius = await fakeRadius(relay);
-	t.after(async () => {
-		await radius.close();
-		await rm(directory, { recursive: true, force: true });
-	});
+	t.after(() => radius.close());
 	await writeRadiusConfig(directory, {
 		gateway: radius.gateway,
 		serverId: randomUUID(),
@@ -343,7 +340,12 @@ export async function radiusFixture(
 		web: options.web ?? false,
 		facets: [{ name: "radius-probe", facet: probe }],
 	});
-	t.after(() => server.close());
+	// The server first, then the directory: a SQLite file cannot be removed while the server still holds it open, and
+	// Windows refuses the unlink (EBUSY) where POSIX quietly unlinks from under the handle. Registered in that order.
+	t.after(async () => {
+		await server.close();
+		await rm(directory, { recursive: true, force: true });
+	});
 	await radius.hostReady;
 	// The natives the radius and ports plugins contribute once open (their objects live from the load).
 	const natives = await Promise.all([

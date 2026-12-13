@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   backup-radius                      win32 row DELETED: not the product - radiusFixture removed its directory in a teardown
+#                                       hook registered before the server's close, so on Windows rm met the still-open
+#                                       search.sqlite (EBUSY) where POSIX unlinks under the handle. 3 pass / 0 fail, three times.
 #   devices                            win32 row DELETED: three of its four members were POSIX-mode assertions (owner-key and
 #                                       owner-token 0600, the data directory 0700 - all 0o666 here), and the fourth ran npm,
 #                                       which Windows resolves to npm.cmd, which only cmd.exe starts (spawn npm ENOENT), from a
@@ -109,7 +112,6 @@ test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/agent-plugins.test.ts	FAIL n=p=7 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
-test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]	os=win32
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
