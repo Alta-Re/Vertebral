@@ -42,6 +42,17 @@ test/p2/telemetry.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
 test/p2/ui-chat-controls.test.ts	FAIL f=3	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","places pasted images as pills like picked files and leaves text pastes to the editor","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
 test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
+# ^ Measured 2026-12-13, the one failure is the guest test, and it is order-dependent rather than a missing capability or a
+#   bound: its workspace group is filtered by useCanWrite(session) (plugins/workspace/commands.tsx:41), and the guest's menu
+#   comes out as one of these two, measured on node 22 with CHROMIUM_BIN set:
+#     alone, --test-name-pattern="guest who may write":  Switch session…, Browse files, Show changes, Search files, Add
+#                                                        changes view, Add Markdown view…, Annotate, Hide sidebar, Change
+#                                                        theme…  -> passes in 3.5s
+#     after the two workspace tests in the same process:  Switch session…, Hide sidebar, Change theme…  -> dies on the 30s
+#                                                        wait for Browse files
+#   So the guest arrives without the write grant only when the owner's browser has already used the workspace, which is
+#   either a grant-delivery defect or fixture state; it is not the 30s bound and raising it would only wait longer. The
+#   win32 row keeps f=5: four of those are path-shaped (.endsWith("/workspace") and a Windows temp cwd), not this.
 test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
