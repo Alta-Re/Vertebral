@@ -43,9 +43,11 @@ test("a local session working below the data directory gets the global AGENTS.md
 		assert.equal(loaded.agents.match(/LOCAL GLOBAL/g)?.length, 1, loaded.agents);
 		assert.match(loaded.agents, /PLUGINS PROJECT/);
 	}
-	// The data directory reached through a symbolic link: the same file, still once.
+	// The data directory reached through a link: the same file, still once. Windows grants a junction to any user where
+	// a symbolic link needs a privilege this host and the CI runner do not have (measured: EPERM on symlinkSync), and
+	// both resolve to the same canonical path.
 	const link = `${directory}-link`;
-	symlinkSync(directory, link);
+	symlinkSync(directory, link, process.platform === "win32" ? "junction" : undefined);
 	t.after(() => rmSync(link, { force: true }));
 	const linked = await loadPromptResources(
 		directory,
