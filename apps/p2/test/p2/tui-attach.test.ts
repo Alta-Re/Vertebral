@@ -12,8 +12,9 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@p2/app/v1";
 import { VirtualTerminal } from "../../../../packages/tui/test/virtual-terminal.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
@@ -22,7 +23,7 @@ import { startTuiClient } from "../../src/hosts/tui-client.ts";
 import { Grants, type LauncherAction, type LauncherActionContext } from "../../src/hosts/tui-grants.ts";
 import { TrustedUi } from "../../src/hosts/tui-trusted-ui.ts";
 import { hostFiles, sessionDirectory } from "../../src/runtime/host-dirs.ts";
-import { holdWith, poll, startFixture } from "./helpers.ts";
+import { holdWith, poll, posixModes, startFixture } from "./helpers.ts";
 
 const supported = Number(process.versions.node.split(".")[0]) >= 26;
 const C = (action: LauncherAction | undefined) => {
@@ -64,9 +65,14 @@ function context(session: string | undefined, confirm: boolean, overrides: Parti
 test("local files: paths as dropped, regular files only, no final symlinks, 25 MiB", (t) => {
 	const directory = mkdtempSync(join(tmpdir(), "p2-attach-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
-	assert.equal(localPath("'/a b/c.png'"), "/a b/c.png");
-	assert.equal(localPath("/a\\ b/c.png"), "/a b/c.png");
-	assert.equal(localPath("file:///a%20b/c.png"), "/a b/c.png");
+	// A path is answered resolved, so the expectation is too: a bare "/a b/c.png" resolves onto the drive on Windows.
+	const target = resolve("/a b/c.png");
+	assert.equal(localPath("'/a b/c.png'"), target);
+	// A file URL without a drive names no path on this machine, and is refused; with one it round-trips.
+	if (posixModes) assert.equal(localPath("file:///a%20b/c.png"), target);
+	else assert.equal(localPath(pathToFileURL(target).href), target);
+	// Shell escaping is a POSIX habit: on Windows a backslash is the separator, so nothing is unescaped there.
+	if (posixModes) assert.equal(localPath("/a\\ b/c.png"), target);
 	assert.equal(localPath("~/x.txt"), join(homedir(), "x.txt"));
 	assert.equal(localPath(""), undefined);
 	const file = join(directory, "photo.PNG");
@@ -75,10 +81,14 @@ test("local files: paths as dropped, regular files only, no final symlinks, 25 M
 	assert.equal(opened.size, 9);
 	assert.equal(opened.mimeType, "image/png");
 	assert.throws(() => openLocalFile(directory), /regular file/);
-	symlinkSync(file, join(directory, "link.png"));
-	assert.throws(() => openLocalFile(join(directory, "link.png")), /ELOOP|symbolic/);
-	execFileSync("mkfifo", [join(directory, "fifo")]);
-	assert.throws(() => openLocalFile(join(directory, "fifo")), /regular file/);
+	// A link and a FIFO are capabilities of the machine, not of the product: Windows without SeCreateSymbolicLink
+	// Privilege refuses a symlink outright (EPERM), and has no mkfifo. Where they exist, the refusal is asserted.
+	if (posixModes) {
+		symlinkSync(file, join(directory, "link.png"));
+		assert.throws(() => openLocalFile(join(directory, "link.png")), /ELOOP|symbolic/);
+		execFileSync("mkfifo", [join(directory, "fifo")]);
+		assert.throws(() => openLocalFile(join(directory, "fifo")), /regular file/);
+	}
 	const big = join(directory, "big.bin");
 	writeFileSync(big, "");
 	truncateSync(big, 25 * 1024 * 1024 + 1);

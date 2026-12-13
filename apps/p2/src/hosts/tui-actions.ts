@@ -108,7 +108,12 @@ export function localPath(value: string): string | undefined {
 		} catch {
 			return undefined;
 		}
-	} else path = path.replace(/\\(.)/g, "$1");
+	} else if (process.platform !== "win32") {
+		// A shell prints a POSIX path with its spaces escaped (`/a\ b/c.png`). Windows paths are not handed over escaped,
+		// and every one of their separators is a backslash, so unescaping there eats the path itself (`C:\Users\...`
+		// became `C:Users...`). Measured: tui-attach's upload opened apps/p2/UsersmikelAppData...notes.txt.
+		path = path.replace(/\\(.)/g, "$1");
+	}
 	if (path === "~" || path.startsWith("~/")) path = join(homedir(), path.slice(1));
 	return resolve(path);
 }

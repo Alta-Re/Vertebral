@@ -73,6 +73,9 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   tui-attach                         win32 row DELETED: PRODUCT FIX in src/hosts/tui-actions.ts (localPath unescaped `\x` on every
+#                                       platform, eating every separator of a Windows path) + a file URL without a drive names no path
+#                                       here + symlink/FIFO are machine capabilities. 4 pass / 0 fail, three times.
 #   sandboxes                          win32 row DELETED: `sh /C:/...` came from URL.pathname (now fileURLToPath) and one POSIX
 #                                       mode assertion was unguarded. 8 pass / 0 fail, three times.
 #   mcp                                win32 row DELETED: 11 failures, 0 assertion failures - every teardown failed EBUSY on the
@@ -160,7 +163,6 @@ test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: 
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
-test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]	os=win32
 test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=win32
 test/p2/tui-settings.test.ts	FAIL n=p=6 f=1	["savePrefs action: the diff is shown first; the write is atomic and keeps everything else"]	os=win32
 test/p2/tui.test.ts	FAIL n=p=4 f=2	["TUI auth options, private config and owner-claim cookie round trip","remote TUI prompts for an owner link, saves only its cookie, and reuses valid saved credentials"]	os=win32
