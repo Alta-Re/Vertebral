@@ -117,11 +117,32 @@ describe("the tree panel", { skip: !browserTests }, () => {
 		await choose("third");
 		await settled();
 		await marked("third");
-		// The reader scrolls to the top: the mark follows the transcript again ("second" starts above its middle).
-		const box = await browser.evaluate<{ x: number; y: number }>(
-			`(() => { const box = document.querySelector('.scroller.transcript').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`,
+		// The reader scrolls back: the mark follows the transcript again. The panel marks the last row starting above the
+		// transcript's middle (plugins/tree/entry-in-view.ts, "Tree panel"), so the wheel is measured from the page rather
+		// than fixed: 3000 px up lands at the very top, where that middle falls inside "first" - measured, "second"'s first
+		// row starts 26 px BELOW it there (middle 362, row top 388) and the panel is right to mark "first". This scrolls to
+		// where "second" really is above the line, which is what "the mark follows the transcript" means.
+		const wheel = await browser.evaluate<{ x: number; y: number; deltaY: number }>(
+			`(() => {
+				const rows = document.querySelector('.messages .rows');
+				let scroller = rows.parentElement;
+				while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+				const box = scroller.getBoundingClientRect();
+				const line = box.top + box.height / 2;
+				const link = [...document.querySelectorAll('[data-testid=tree-panel] .tree-toc a')].find(
+					(a) => a.querySelector('.tree-text')?.textContent === 'second',
+				);
+				const row = rows.querySelector('[data-entry="' + link.getAttribute('data-turn') + '"]');
+				return { x: box.left + box.width / 2, y: line, deltaY: Math.round(row.getBoundingClientRect().top - line + 20) };
+			})()`,
 		);
-		await browser.call("Input.dispatchMouseEvent", { type: "mouseWheel", ...box, deltaX: 0, deltaY: -3000 });
+		await browser.call("Input.dispatchMouseEvent", {
+			type: "mouseWheel",
+			x: wheel.x,
+			y: wheel.y,
+			deltaX: 0,
+			deltaY: wheel.deltaY,
+		});
 		await browser.wait(
 			`document.querySelector('[data-testid=tree-panel] a[data-active] .tree-text')?.textContent === 'second'`,
 		);
