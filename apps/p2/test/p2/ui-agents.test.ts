@@ -71,7 +71,11 @@ describe("one-shot agents and subagent archiving in the browser", { skip: !brows
 			`[...document.querySelectorAll('[data-testid=activity]')].at(-1) && !document.querySelector('.offline')`,
 		);
 		// The session's other conversations are listed below it: the helper and the script's one-shot agent.
-		const conversations = `document.getElementById(document.querySelector('.sidebar-section[data-key=other] .session-header.has-subagents .subagent-toggle').getAttribute('aria-controls'))`;
+		const toggle = ".sidebar-section[data-key=other] .session-header.has-subagents .subagent-toggle";
+		// The sidebar renders this after the conversation list loads, so reading aria-controls off it unguarded was a null
+		// dereference whenever the browser got there first ("Cannot read properties of null (reading 'getAttribute')").
+		await browser.wait(`document.querySelector('${toggle}')`);
+		const conversations = `document.getElementById(document.querySelector('${toggle}').getAttribute('aria-controls'))`;
 		assert.deepEqual(
 			await browser.evaluate<string[]>(
 				`[...${conversations}.querySelectorAll('.session-title')].map(e=>e.textContent)`,

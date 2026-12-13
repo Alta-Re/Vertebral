@@ -26,7 +26,6 @@ test/p2/harness-models.test.ts	FAIL f=2		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
 test/p2/telemetry.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
-test/p2/tui-p11.test.ts	FAIL f=1		os=linux
 test/p2/ui-chat-controls.test.ts	FAIL f=3	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","places pasted images as pills like picked files and leaves text pastes to the editor","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
 test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
 test/p2/ui-drawer.test.ts	FAIL f=1		os=linux

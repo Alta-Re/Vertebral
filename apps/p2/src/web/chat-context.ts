@@ -35,9 +35,17 @@ export const RevealEntry = createContext<((entryId: number) => Promise<boolean>)
 
 /** A path as the session sees it: relative to its working directory when inside it. */
 export function relativePath(cwd: string | undefined, path: string): string {
-	if (!cwd?.startsWith("/") || !path.startsWith("/")) return path;
-	const from = cwd.split("/").filter(Boolean);
-	const to = path.split("/").filter(Boolean);
+	// Windows reports `C:\dir\child`. Splitting that on "/" alone leaves one giant segment, nothing lines up with the
+	// cwd, and every path stayed absolute - which is what a Windows browser showed for a subagent's cwd. The fold is
+	// display only: what comes back is a label, not a path anything opens.
+	const fold = (value: string): string => value.replace(/\\/g, "/");
+	const root = cwd === undefined ? undefined : fold(cwd);
+	const target = fold(path);
+	// An absolute posix path and a drive-rooted Windows one both anchor the comparison.
+	const anchored = (value: string): boolean => /^([A-Za-z]:)?\//.test(value);
+	if (root === undefined || !anchored(root) || !anchored(target)) return path;
+	const from = root.split("/").filter(Boolean);
+	const to = target.split("/").filter(Boolean);
 	let shared = 0;
 	while (shared < from.length && from[shared] === to[shared]) shared++;
 	return [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/") || ".";
