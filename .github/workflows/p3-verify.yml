@@ -50,6 +50,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Both p2 jobs build first, and p3 needs it more: without it the plugins' imports of workspace packages do not
+      # resolve and 91 files fail for a reason that is not theirs (measured on this lane's first run: 59 esbuild errors,
+      # "Could not resolve @vertebral/pi-ai/providers/anthropic" and 40 more). A lane that reports 91 failures because it
+      # skipped a build step is measuring the missing step.
+      - name: Build
+        run: npm run build
+
       # The daemon the terminal tests need. Built here, before the suite, and then listed: "pretest builds it" is a claim
       # about a script, and a path that exists is the only thing that proves the build happened.
       - name: Build the pi-env daemon
@@ -73,11 +80,16 @@ jobs:
           cat > "$RUNNER_TEMP/parse.cjs" <<'PARSE'
           const fs = require("node:fs");
           const text = fs.readFileSync(process.argv[2], "utf8");
+          // Two summary formats, because "the reporter prints counts" is not one thing: TAP-style "# tests 7" and the
+          // spec reporter's "\u2139 tests 7". This lane's first run found neither, because it only knew the first, and
+          // reported nulls - which is why the parser refuses to call that a pass.
           const last = (label) => {
-            const matches = [...text.matchAll(new RegExp("^# " + label + " (\\d+)$", "gm"))];
+            const matches = [...text.matchAll(new RegExp("^[#\\u2139]\\s*" + label + "\\s+(\\d+)\\s*$", "gm"))];
             return matches.length === 0 ? null : Number(matches.at(-1)[1]);
           };
-          const failing = [...text.matchAll(/^\u2716 (.+?) \(\d/gm)].map((m) => m[1]);
+          // Indented, because a failure inside a suite is printed under it; and the "failing tests:" recap is a header,
+          // not a test name.
+          const failing = [...text.matchAll(/^\s*\u2716\s+(?!failing tests:)(.+?)\s\(\d/gm)].map((m) => m[1]);
           const counts = {
             tests: last("tests"),
             pass: last("pass"),
