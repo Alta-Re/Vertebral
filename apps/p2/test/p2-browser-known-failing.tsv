@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   harness-models                     win32 row DELETED: stale, not fixed by this change - e973f137d (the wait for a
+#                                       configuration used an unref'd timer) and 0cb1f57c0 already fixed it. 4 pass / 0 fail,
+#                                       three times, node 22 on Windows; the file now holds 4 tests where the row named 2.
 #   context-files                      win32 row DELETED: the test built its link with symlinkSync, which needs a privilege
 #                                       Windows does not grant here (EPERM); a junction needs none and resolves the same. 3/0 twice.
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
@@ -100,7 +103,6 @@ test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, re
 test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
 test/p2/fetch.test.ts	FAIL n=p=1 f=1	[]	os=win32
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
-test/p2/harness-models.test.ts	FAIL n=p=2 f=2	["a first activation that fails once only delays the Harness: the run answers","a run started while the models plugin restarts waits for its configuration, then answers"]	os=win32
 test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]	os=win32
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/locations.test.ts	FAIL n=p=1 f=1	["main agents list and move; subagents are placed, and move only with the tool; guests' turns list"]	os=win32
