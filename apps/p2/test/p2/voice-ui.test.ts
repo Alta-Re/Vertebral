@@ -85,6 +85,12 @@ describe("voice mode in the browser", { skip: !browserTests }, () => {
 		await browser.evaluate("(history.back(), true)");
 		await browser.wait('document.querySelector(".voice-orb")');
 		assert.equal(mode.enabled.value, true);
+		// Coming back starts voice mode again, and voice mode reads the conversation's answer again - so the guard above,
+		// which held before the detour, has to hold again here. Without it the chip is sometimes tapped *while* that second
+		// reading is under way, and a tap while it is read stops only the speech: the orb stays, and this file failed one
+		// pass of three on "timed out waiting for !.voice-orb && !.voice-mute" at 35 s (measured on the host: `spoken`
+		// went 1 -> 2 about a second after the orb came back, and delaying the tap by 4 s made it pass both times).
+		await browser.wait('!document.querySelector(".voice-orb.speaking, .voice-orb.preparing")');
 		// Off again (once the answer is read: a tap while it is read stops only the speech): the switch follows.
 		await browser.click(".voice-chip");
 		await browser.wait('!document.querySelector(".voice-orb") && !document.querySelector(".voice-mute")');

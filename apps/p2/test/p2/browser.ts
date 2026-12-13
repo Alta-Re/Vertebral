@@ -76,8 +76,25 @@ export class Browser {
 			],
 			{ stdio: "ignore" },
 		);
-		await poll(() => existsSync(join(profile, "DevToolsActivePort")), 20_000, "Chromium debugging port");
-		const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+		// Chromium creates this file and then writes into it, and Windows locks a file that is being written: reading it on
+		// `existsSync` alone threw `EBUSY ... open 'DevToolsActivePort'` in this `before` hook and took the whole file down
+		// (measured: 3 of 5 runs of voice-ui alone on this host, two different machines' temp dirs). A write that has not
+		// finished also reads as an empty or half line, which would have been a port of "". So the read is part of what is
+		// bounded: it is retried until the first line is a port, not performed once after the bound.
+		const portPath = join(profile, "DevToolsActivePort");
+		let port = "";
+		await poll(
+			() => {
+				try {
+					port = readFileSync(portPath, "utf8").split("\n")[0]?.trim() ?? "";
+				} catch {
+					port = "";
+				}
+				return /^\d{2,5}$/.test(port);
+			},
+			20_000,
+			"Chromium debugging port",
+		);
 		const targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as {
 			type: string;
 			webSocketDebuggerUrl: string;

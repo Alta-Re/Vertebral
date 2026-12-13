@@ -11,7 +11,12 @@
 test/p2/history.test.ts	FAILED in 49004739882 at 44s, PASSED in 48998363822
 test/p2/server-name.test.ts	FAILED in 49004739882 at 12s, PASSED in 48998363822
 test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
-test/p2/voice-ui.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
+# voice-ui was here and is out, by a fix rather than by agreement: it failed one pass of two in the 251-file pool at
+# 49097567323 on "sends what it hears and reads the answer aloud", and then failed the same test as the only file running on
+# this host, 2 of 3 attempts, at 35.7 s waiting for the orb to go - because coming back to a conversation re-reads its
+# answer, and a chip tap during that reading stops only the speech. It also died in its `before` hook, 3 of 5 attempts, on
+# `EBUSY ... DevToolsActivePort`, which is Chromium writing that file while the harness read it. Both are fixed in the file
+# and in browser.ts, and it then ran 8 of 8 green on this host; the lane judges it from here.
 test/p2/ui-haptics.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 11s
 test/p2/ui-inline-artifacts.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 70s
 test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a
