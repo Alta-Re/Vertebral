@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   lifecycle                          win32 row DELETED: Windows has no SIGKILL - process.kill ends the process and it reports
+#                                       "Worker exited (1)", not the signal. 5 pass / 0 fail, three times.
 #   tui-attach                         win32 row DELETED: PRODUCT FIX in src/hosts/tui-actions.ts (localPath unescaped `\x` on every
 #                                       platform, eating every separator of a Windows path) + a file URL without a drive names no path
 #                                       here + symlink/FIFO are machine capabilities. 4 pass / 0 fail, three times.
@@ -150,7 +152,6 @@ test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no m
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
-test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32

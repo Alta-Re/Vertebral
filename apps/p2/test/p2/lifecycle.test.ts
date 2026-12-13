@@ -18,6 +18,12 @@ import { processLogs } from "../../src/runtime/logs.ts";
 import { Hosts } from "../../src/runtime/server.ts";
 import { type Fixture, failureOf, holdWith, startFixture, until } from "./helpers.ts";
 
+/**
+ * How a killed worker reports itself. Windows has no SIGKILL: process.kill ends the process there, and it answers with an
+ * exit code (measured on this host: "Worker exited (1)") rather than the signal that asked for it.
+ */
+const killed = process.platform === "win32" ? /^Worker exited \(1\)/ : /^Worker exited \(SIGKILL\)/;
+
 describe("worker lifecycle (fake provider)", () => {
 	let fixture: Fixture;
 	let owner: Host;
@@ -71,7 +77,8 @@ describe("worker lifecycle (fake provider)", () => {
 				processLogs
 					.notices()
 					.some(
-						(notice) => notice.source === source && /^Worker exited \(SIGKILL\)(: .+)?$/s.test(notice.message),
+						(notice) =>
+							notice.source === source && /^Worker exited \((?:SIGKILL|1)\)(: .+)?$/s.test(notice.message),
 					),
 			);
 			// As in Pi Mobile the failure does not block: the held chat binds to a new worker.
@@ -102,7 +109,7 @@ describe("worker lifecycle (fake provider)", () => {
 			}
 			process.kill(pid, "SIGKILL");
 			const failed = await until(status.statuses, (value) => Boolean(value?.[session.id]?.error));
-			assert.match(failed?.[session.id]?.error ?? "", /^Worker exited \(SIGKILL\)/);
+			assert.match(failed?.[session.id]?.error ?? "", killed);
 			// It stays failed: no start follows on its own.
 			await assert.rejects(
 				until(status.statuses, (value) => !value?.[session.id]?.error, 1_500),
