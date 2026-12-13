@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   remote-env-keys                   win32 row DELETED: one POSIX-mode assertion (438 !== 384; the identity file's 0600 reads
+#                                       0o666 on Windows) is guarded by helpers.ts posixModes. 3 pass / 0 fail, three times.
 #   session-start                      win32 row DELETED: a fixed 50 ms covered five of six 1 ms retries here (a 1 ms timer
 #                                       waits for the platform's ~15 ms granularity); it now waits for the give-up, bounded.
 #                                       5 pass / 0 fail, three times.
@@ -149,7 +151,6 @@ test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier m
 test/p2/proxy-marker.test.ts	HANG	[]	os=win32
 test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after a real move","PowerShell is offered to each agent working on Windows, independently","a workspace follows a move made while it activates, and retries a failed reopen","conversations on different machines run concurrently, one connection per machine","the session moves to another machine; a subagent with its own location stays on its own"]	os=win32
 test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]	os=win32
-test/p2/remote-env-keys.test.ts	FAIL n=p=0 f=3	["remote proxy owner may upload and generate SSH keys; guests cannot","remote relay owner may upload and generate SSH keys; guests cannot","remote token owner may upload and generate SSH keys; guests cannot"]	os=win32
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32

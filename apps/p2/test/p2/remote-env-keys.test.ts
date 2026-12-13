@@ -9,7 +9,7 @@ import { Envs } from "../../plugins/envs/contract.ts";
 import { PROXY_MARKER_HEADER } from "../../plugins/proxy-marker/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Sharing } from "../../plugins/sharing/contract.ts";
-import { expectChord, holdWith, http, startFixture, until, webAssets } from "./helpers.ts";
+import { expectChord, holdWith, http, posixModes, startFixture, until, webAssets } from "./helpers.ts";
 
 const hasKeygen = !spawnSync("ssh-keygen", ["-?"], { stdio: "ignore" }).error;
 const TUNNEL = { Host: "keys.test", Origin: "https://keys.test" };
@@ -49,7 +49,8 @@ for (const via of ["token", "relay", "proxy"] as const)
 			assert.match(stored.publicKey, /^ssh-ed25519 /);
 			assert.equal(stored.identityFile, join(fixture.dataDir, "ssh", "keys", "box"));
 			assert.equal(await readFile(stored.identityFile, "utf8"), key);
-			assert.equal((await stat(stored.identityFile)).mode & 0o777, 0o600);
+			// Windows carries no POSIX mode bits: every file reads 0o666 (host-dirs, envs, devices, files).
+			if (posixModes) assert.equal((await stat(stored.identityFile)).mode & 0o777, 0o600);
 			const published = await until(envs.envs, (entries) => {
 				const config = entries?.[0]?.config;
 				return config?.type === "ssh" && config.identityFile === stored.identityFile;
