@@ -66,11 +66,28 @@ jobs:
 
       # set +e: this lane measures. The exit code is recorded and printed, but the step does not fail on it, because a
       # gating verdict here would be a verdict on debt nobody has counted yet.
+      #
+      # The command is DERIVED from apps/p3/package.json's own test script rather than retyped, and the only substitution
+      # is the reporter: node's dot reporter prints dots and nothing else - no summary line - so a lane that keeps dot can
+      # count nothing (measured on node 24: `--test-reporter=dot` emits exactly one line of eight dots for an 8-test file).
+      # A second --test-reporter flag does not help; only the first took effect. If the script ever stops naming dot, this
+      # step fails loudly instead of silently measuring a reporter that has no counts.
       - name: Test (measuring, not gating)
         run: |
+          SCRIPT=$(node -p 'require("./apps/p3/package.json").scripts.test')
+          DERIVED=${SCRIPT/--test-reporter=dot/--test-reporter=spec}
+          echo "script:  $SCRIPT"
+          echo "derived: $DERIVED"
+          if [ "$DERIVED" = "$SCRIPT" ]; then
+            echo "The test script no longer names --test-reporter=dot, so this lane's substitution did nothing and it" >&2
+            echo "would report unmeasured. Fix the substitution here rather than accepting a silent null." >&2
+            exit 1
+          fi
           set +e
-          npm --prefix apps/p3 test -- --test-reporter=spec 2>&1 | tee "$RUNNER_TEMP/p3.log"
-          echo "npm exited ${PIPESTATUS[0]}"
+          # DERIVED already begins with `node`, so eval it as-is: "node $DERIVED" ran `node node ...` and failed with
+          # "Cannot find module .../apps/p3/node" the first time this was probed.
+          ( cd apps/p3 && eval "$DERIVED" ) 2>&1 | tee "$RUNNER_TEMP/p3.log"
+          echo "node exited ${PIPESTATUS[0]}"
 
       # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
       # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
