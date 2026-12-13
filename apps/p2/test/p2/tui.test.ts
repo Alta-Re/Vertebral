@@ -23,7 +23,7 @@ import {
 } from "../../src/hosts/tui-config.ts";
 import { TuiRuntime } from "../../src/runtime/tui.ts";
 import { tuiCoreFacet } from "../../src/tui/core-commands.ts";
-import { poll, startFixture, testHost, until } from "./helpers.ts";
+import { poll, posixModes, startFixture, testHost, until } from "./helpers.ts";
 
 const plain = (lines: string[]): string => lines.map(stripTerminalSequences).join("\n");
 
@@ -56,8 +56,11 @@ test("TUI auth options, private config and owner-claim cookie round trip", async
 	assert.throws(() => parseTuiArgs(["--radius", "https://example.test"], {}), /no URL/);
 	assert.throws(() => parseTuiArgs(["https://example.test", "--radius", "--owner-link", link], {}), /no URL/);
 	saveConfig({ connections: { "https://example.test": { cookie: "owner=fixture" } } }, directory);
-	assert.equal(statSync(join(directory, "config.json")).mode & 0o777, 0o600);
-	assert.equal(statSync(directory).mode & 0o777, 0o700);
+	// Windows carries no POSIX mode bits (helpers.ts posixModes): every file and directory reads 0o666.
+	if (posixModes) {
+		assert.equal(statSync(join(directory, "config.json")).mode & 0o777, 0o600);
+		assert.equal(statSync(directory).mode & 0o777, 0o700);
+	}
 	assert.equal(readConfig(directory).connections["https://example.test"]?.cookie, "owner=fixture");
 	const headers = connectionHeaders(new URL("https://example.test"), {
 		cookie: "owner=fixture",
@@ -184,7 +187,7 @@ test("remote TUI prompts for an owner link, saves only its cookie, and reuses va
 	const directory = mkdtempSync(join(tmpdir(), "p2-tui-link-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
 	saveConfig(config, directory);
-	assert.equal(statSync(join(directory, "config.json")).mode & 0o777, 0o600);
+	if (posixModes) assert.equal(statSync(join(directory, "config.json")).mode & 0o777, 0o600);
 	await authenticateTui({ url }, readConfig(directory), async () => {
 		throw new Error("Unexpected repeat prompt");
 	});
