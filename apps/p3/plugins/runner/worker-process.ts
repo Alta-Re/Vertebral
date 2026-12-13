@@ -49,6 +49,8 @@ export class WorkerProcess {
 	#locked = false;
 	/** Why it was killed before it was ready (its start timed out). */
 	#cause: string | undefined;
+	/** TEMPORARY: when this worker was forked, for the `P3_TIME_WORKERS` mark at `ready`. */
+	#forkedAt = 0;
 	readonly #startTimer: ReturnType<typeof setTimeout>;
 	/** Armed by the first `stop`: once, whatever the worker announced before. */
 	#grace: ReturnType<typeof setTimeout> | undefined;
@@ -77,6 +79,10 @@ export class WorkerProcess {
 			stdio: ["ignore", "inherit", "inherit", "ipc"],
 		};
 		this.#process = fork(runtime.worker.entry, [], options);
+		// TEMPORARY (measuring, not shipping): a session's worker takes 9-10 s to go live, in the suite and alone alike
+		// (49103753722: 10 211 / 10 165 ms; 49104661104: 9 665 / 8 843 ms). This mark and the one at `ready` say how much of
+		// that is the fork's own boot. Gated on `P3_TIME_WORKERS=1`, which only the lane's solo step sets.
+		this.#forkedAt = Date.now();
 		// A forked child is an IPC port.
 		this.link = ipcLink(this.#process as unknown as IpcPort);
 		const exited = Promise.withResolvers<Exit>();
@@ -218,6 +224,11 @@ export class WorkerProcess {
 				return;
 			case "ready":
 				clearTimeout(this.#startTimer);
+				if (process.env.P3_TIME_WORKERS === "1") {
+					console.error(
+						`${new Date().toISOString()} p3 timing: worker ${this.#session} ready ${Date.now() - this.#forkedAt} ms after its fork`,
+					);
+				}
 				if (this.status === "starting") this.status = "running";
 				// A plugin that failed at the start runs nothing.
 				for (const plugin of message.failed) this.#runs?.delete(plugin);

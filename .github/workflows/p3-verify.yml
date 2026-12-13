@@ -97,6 +97,10 @@ jobs:
       # whether the lane serialises or the product is wrong. Measuring, like the rest of this job.
       - name: Repeat the failing file alone (measuring, not gating)
         if: always()
+        env:
+          # Times the two waits before a worker's fork and the fork's own boot to `ready` (worker-process.ts, local-runner.ts):
+          # the mark that says where a session worker's 9-10 s to go live is spent. Solo only, so the numbers are readable.
+          P3_TIME_WORKERS: "1"
         run: |
           set +e
           SCRIPT=$(node -p 'require("./apps/p3/package.json").scripts.test')
