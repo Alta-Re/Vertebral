@@ -22,7 +22,7 @@ import { List, Status } from "./List.tsx";
 import { closeMenu, dropMenuTarget, type OpenMenu, openMenu, popMenu, pushMenu, pushMenuPage } from "./layers.ts";
 import { Group, Row } from "./parts.tsx";
 import { recordRecent } from "./recents.ts";
-import { CommandTargetsContext, currentTarget, type TargetSources } from "./targets.ts";
+import { CommandTargetsContext, currentTarget, type TargetSources, useMenuTarget } from "./targets.ts";
 
 /**
  * Mounted once around the app's layout: holds where the target comes from (targets.ts) and listens for Cmd+K (Ctrl+K
@@ -30,7 +30,7 @@ import { CommandTargetsContext, currentTarget, type TargetSources } from "./targ
  * first (the terminal's Ctrl+K) and keys of an input method composing are left alone.
  */
 function Provider({ children }: { children: ReactNode }) {
-	const [sources] = useState<TargetSources>(() => ({}));
+	const [sources] = useState<TargetSources>(() => ({ listeners: new Set() }));
 	useEffect(() => {
 		const key = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.isComposing || event.repeat || !matchesBinding(event, "p2.commands.open"))
@@ -74,7 +74,9 @@ function Dialog({ menu }: { menu: OpenMenu }) {
 	const listId = useId();
 	const list = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
-	const { target } = menu;
+	// A menu that captured no target takes the page's: a guest a second after joining has a session and its commands,
+	// but the view has not written its target yet, and every command that names one is hidden without it.
+	const target = useMenuTarget(menu.target);
 
 	const actions = useMemo<CommandMenuActions>(() => {
 		const openPage = (name: string) => {

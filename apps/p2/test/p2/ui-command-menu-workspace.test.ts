@@ -416,27 +416,9 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 						process.env.P2_MENU_DEBUG_LOG ?? `${process.cwd()}/p2-menu-debug.log`,
 						`mode=${mode} titles=${JSON.stringify(seen)} aria=${JSON.stringify(aria)}\n`,
 					);
-					// The second half of the question: the first menu was opened about a second after the guest joined, so if these
-					// commands arrive with the grant, a menu built later should have them. Close, let two seconds pass, reopen, print.
-					const tap = async (key: string, code: string, keyCode: number) => {
-						for (const kind of ["rawKeyDown", "keyUp"])
-							await guest.call("Input.dispatchKeyEvent", {
-								type: kind,
-								key,
-								code,
-								windowsVirtualKeyCode: keyCode,
-								modifiers: key === "Escape" ? 0 : 4,
-							});
-					};
-					await tap("Escape", "Escape", 27);
-					await new Promise((resolve) => setTimeout(resolve, 2000));
-					await tap("k", "KeyK", 75);
-					await guest.wait(OPEN);
-					const again = await guest.evaluate<string[]>(TITLES);
-					appendFileSync(
-						process.env.P2_MENU_DEBUG_LOG ?? `${process.cwd()}/p2-menu-debug.log`,
-						`mode=${mode} reopened-after-two-seconds titles=${JSON.stringify(again)}\n`,
-					);
+					// The first open prints before the test's own wait, so the record shows what the page held at that instant. The
+					// second open this probe used to print has answered its question (a menu opened two seconds later had the
+					// commands) and is gone, so the wait below judges the fix instead of being worked around by it.
 				}
 				if (mode === "full") await guest.wait(`${TITLES}.includes('Browse files')`);
 				else await new Promise((resolve) => setTimeout(resolve, 500));
