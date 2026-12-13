@@ -29,6 +29,8 @@
 #   ui-view-window                     win32 row DELETED: both failures were stale test pointers (below). 75 -> 74.
 #   ui-subagent-rows                  win32 row DELETED: 5 pass / 0 fail three times on this host, the recorded member
 #                                       among them. 74 -> 73.
+#   ui-sandboxes                       win32 row DELETED: its one failure was an assertion on a sidebar folder group the
+#                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
 #                                       already gone, so nothing of theirs is left to record. 80 -> 77.
@@ -131,7 +133,6 @@ test/p2/ui-hidden-transcript.test.ts	FAIL n=p=0 f=1	["a transcript in a hidden p
 test/p2/ui-mobile-fixes.test.ts	FAIL n=p=12 f=2	["archives the viewed session from its sheet without an error or a notice","keeps the reader's scroll position after sending review comments from the workspace"]	os=win32
 test/p2/ui-parity.test.ts	FAIL n=p=5 f=1	["loads workspace files when opened immediately after the chat attaches, including after reload"]	os=win32
 test/p2/ui-reconnect.test.ts	FAIL n=p=0 f=1	["an open Chromium tab reconnects after backend downtime"]	os=win32
-test/p2/ui-sandboxes.test.ts	FAIL n=p=1 f=1	["locks a sandboxed session's location and confirms moving it out"]	os=win32
 test/p2/ui-shell-frame.test.ts	FAIL n=p=6 f=1	["follows the shell, ignores the frame's stale stored value, and sends picks the shell echoes"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32

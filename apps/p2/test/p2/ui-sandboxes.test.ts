@@ -122,9 +122,21 @@ describe("sandbox UI", { skip: !browserTests }, () => {
 		);
 		await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
 		await browser.wait(`document.querySelector('.title-cwd .title-lock')`);
-		// Its folder in the sidebar shows a lock instead of a folder.
-		await browser.wait(
-			`[...document.querySelectorAll('.sidebar-group')].some(g=>g.querySelector('.group-link').title==='box1:/workspace' && g.querySelector('.nav-marker svg[aria-label=Sandbox]'))`,
+		// The location itself carries the lock and names the sandbox. Folder groups are no longer sidebar sections - the
+		// sidebar is organised by project, and FOLDER_ROLLUP says so in its own comment (plugins/sessions/sidebar/model.ts)
+		// - so the assertion is the location row's: measured on this host, the page holds NO .sidebar-group at all, and
+		// '.title-cwd' reads "box1:/workspace" with the title "Sandbox box1: tools run in its VM".
+		assert.equal(
+			await browser.evaluate<string>(`document.querySelector('.title-cwd')?.textContent`),
+			"box1:/workspace",
+		);
+		assert.equal(
+			await browser.evaluate<string>(`document.querySelector('.title-cwd')?.title`),
+			"Sandbox box1: tools run in its VM",
+		);
+		assert.ok(
+			await browser.evaluate<boolean>(`Boolean(document.querySelector('.title-cwd .title-lock'))`),
+			"the location shows a lock, not a folder",
 		);
 		await browser.evaluate(`document.querySelector('.title-cwd').click()`);
 		await browser.wait(`document.querySelector('[role=dialog][aria-label="Location"] .location-machines')`);
