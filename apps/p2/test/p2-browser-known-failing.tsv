@@ -17,6 +17,12 @@
 #             measurement predates the relativePath and harness-models fixes, so a Windows run may report some of them as
 #             fixed: that is the row telling the truth, not a defect in the lane.
 # An entry with no os= governs every platform, and that is only ever written by measuring on the platform in question.
+# A file that ALWAYS fails but whose failing members change cannot be judged by name: the lane compares names when a
+# row records them and reports "new: <name>" as a regression, so a churning file reds the lane on identical code. For those
+# rows the names cell is left EMPTY, which the loader reads as counts-only (null) and judges by count alone - one more
+# failure is a regression, a different failure is not. ui-mobile-fixes and ui-transcript-stability are in that state as of
+# 99ef6a226: at 59504a429 both passes failed them with exactly the recorded names; at 99ef6a226 the same product code failed
+# a different member inside each. Recorded at the maximum observed count, so ui-transcript-stability is f=2 where it was f=1.
 # path, a tab, then `FAIL n=p=X f=Y` or `HANG`, then the failing test names as JSON,
 # then an optional `os=` list so an entry measured on one platform does not govern another.
 #
@@ -43,11 +49,11 @@ test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
-test/p2/ui-mobile-fixes.test.ts	FAIL f=2	["archives the viewed session from its sheet without an error or a notice","keeps the reader's scroll position after sending review comments from the workspace"]	os=linux
+test/p2/ui-mobile-fixes.test.ts	FAIL f=2		os=linux
 test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
 test/p2/ui-sidebar.test.ts	FAIL f=2	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","drags with a mouse: a session onto a project or the sessions without one, a project before or after another","shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
-test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
+test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree-panel.test.ts	FAIL f=1		os=linux
 test/p2/ui-view-window.test.ts	FAIL f=2		os=linux
