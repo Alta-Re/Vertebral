@@ -256,7 +256,7 @@ jobs:
   # the others' counts. Terminal support is refused on Windows in the product (daemon.ts throws), so this job also answers
   # whether these files have ever been runnable anywhere other than a Linux box with cargo.
   p2-terminals:
-    name: "p2 terminals (node 22, daemon built) - MEASURED, NOT GATED"
+    name: "p2 terminals (node 22, daemon built)"
     concurrency:
       group: ci-${{ github.ref }}-p2-terminals
       cancel-in-progress: false
@@ -294,20 +294,22 @@ jobs:
           done
           echo "No browser found; the command-menu file will be skipped rather than reported green." >&2
 
-      - name: Test (each file alone, measuring)
+      - name: Test (each file alone, gated)
         run: |
           set +e
           {
-            echo "### p2 terminals - measured, not gated"
+            echo "### p2 terminals - gated"
             echo ""
-            echo "Five terminal files and ui-command-menu-workspace, each run alone on node 22 with the pi-env daemon built."
-            echo "**This job exits 0 whatever the files do**: it answers whether these files are runnable at all, which no"
-            echo "lane has ever shown. Read the per-file \`files:\` lines in the log for the counts."
+            echo "Five terminal files and ui-command-menu-workspace, each run alone on node 22 with the pi-env daemon built,"
+            echo "judged against the recorded baseline for its own lane. A red here is a real judgement: a file this job"
+            echo "has never run before fails, or a recorded row got worse."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           cd apps/p2
-          # A run that exits non-zero here is not a gate, so it must not be silent either: the annotation is the same
-          # courtesy the p3 job pays, and the job name says what a green check means.
+          # This job gated nothing until 2026-12-13: it answered whether these files are runnable at all, which no lane had
+          # shown, and a green check beside a log full of failures is the thing it was there to avoid. It gates now, so a
+          # non-zero exit is a verdict - and the run summary says which step produced it, where a reader sees it.
+          failed=""
           run_one() {
             desc="$1"; shift
             echo "=== $desc"
@@ -315,21 +317,37 @@ jobs:
             st=$?
             echo "=== $desc exited $st"
             if [ "$st" -ne 0 ]; then
-              echo "::warning title=$desc measured, not gated::exited $st - this job does not gate, and the counts are in the log"
+              failed="$failed; $desc exited $st"
+              echo "::error title=p2 terminals::$desc exited $st - judged against its baseline, so this job is red"
             fi
           }
           # Each file alone, but judged against the real baseline: without --baseline this lane called
           # ui-command-menu-workspace a REGRESSION when its row is in the file, because "not in the baseline" was the only
           # thing it could say. Running alone and being unjudged are different facts and now look different.
+          # The unstable lists are passed in both lanes, because a file whose verdict oscillates is not evidence in this
+          # job either: terminal-reconnect is quarantined in the browser list for failing one pass of two in a bigger pool.
           for name in terminal-agent-host terminal-clipboard terminal-reconnect terminal-tool terminals-host; do
-            run_one "$name" --only="$name" --baseline=test/p2-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
+            run_one "$name" --only="$name" --baseline=test/p2-known-failing.tsv --unstable=test/p2-unstable.tsv \
+              --test-timeout=300000 --timeout=420 --reasons
           done
           run_one "ui-command-menu-workspace (browser)" --browser --only=ui-command-menu-workspace \
-            --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
+            --baseline=test/p2-browser-known-failing.tsv --unstable=test/p2-browser-unstable.tsv \
+            --test-timeout=300000 --timeout=420 --reasons
           # These two need BOTH a daemon and a browser: they skip for "no pi-env daemon" in the browser lane and for
           # "no Chromium" in the non-browser lane, so neither p2 lane has ever run them. This job has both.
           for name in terminal-clipboard terminal-reconnect; do
             run_one "$name (browser)" --browser --only="$name" --baseline=test/p2-browser-known-failing.tsv \
-              --test-timeout=300000 --timeout=420 --reasons
+              --unstable=test/p2-browser-unstable.tsv --test-timeout=300000 --timeout=420 --reasons
           done
-          exit 0
+          if [ -n "$failed" ]; then
+            {
+              echo ""
+              echo "**Red.** These steps failed: ${failed#; }"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          {
+            echo ""
+            echo "**Green.** Every file passed or is recorded in its lane's baseline; nothing here is unjudged except what"
+            echo "the unstable lists name, and those are printed in the log."
+          } >> "$GITHUB_STEP_SUMMARY"
