@@ -5,6 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT, whenLive } from "@p2/app/v1";
 import { WebSocket } from "ws";
@@ -21,7 +22,17 @@ import {
 	localOwnerProof,
 	localOwnerSignIn,
 } from "../../src/runtime/local-owner.ts";
-import { clientHost, expectChord, holdWith, http, poll, startFixture, until, webAssets } from "./helpers.ts";
+import {
+	clientHost,
+	expectChord,
+	holdWith,
+	http,
+	poll,
+	posixModes,
+	startFixture,
+	until,
+	webAssets,
+} from "./helpers.ts";
 
 const TUNNEL = { Host: "owner.test", Origin: "https://owner.test" };
 const requestWith = (cookie: string) => ({ headers: { cookie } }) as IncomingMessage;
@@ -34,8 +45,11 @@ test("owner invitations are private, one use, bounded and expire after ten minut
 	let now = 10_000;
 	const access = await OwnerAccess.open(directory, () => now);
 	const startup = (await readFile(join(directory, "owner-token.txt"), "utf8")).trim();
-	assert.equal((await stat(join(directory, "owner-key"))).mode & 0o777, 0o600);
-	assert.equal((await stat(join(directory, "owner-token.txt"))).mode & 0o777, 0o600);
+	// POSIX modes only where they exist: Windows reports 0o666 for a file the product writes 0600 (helpers.ts).
+	if (posixModes) {
+		assert.equal((await stat(join(directory, "owner-key"))).mode & 0o777, 0o600);
+		assert.equal((await stat(join(directory, "owner-token.txt"))).mode & 0o777, 0o600);
+	}
 	assert(access.claim(startup));
 	assert(!access.claim(startup));
 	const invitation = access.issueToken();
@@ -230,7 +244,7 @@ test("signed cookies expire, logout persists, all-device rotation invalidates co
 	await access.logout(device);
 	assert(!signedIn(access, one, 8788));
 	assert(signedIn(access, two, 8788));
-	assert.equal((await stat(join(directory, "owner-revoked.json"))).mode & 0o777, 0o600);
+	if (posixModes) assert.equal((await stat(join(directory, "owner-revoked.json"))).mode & 0o777, 0o600);
 	await access.close();
 	access = await OwnerAccess.open(directory, () => now);
 	assert(!signedIn(access, one, 8788), "individual revocation survives restart");
@@ -294,8 +308,10 @@ test("the data directory is private: the server makes it 0700 and its owner key 
 	await chmod(dataDir, 0o755);
 	const server = await startServer({ dataDir, port: 0, fake: true, web: false });
 	try {
-		assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
-		assert.equal((await stat(join(dataDir, "owner-key"))).mode & 0o777, 0o600);
+		if (posixModes) {
+			assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
+			assert.equal((await stat(join(dataDir, "owner-key"))).mode & 0o777, 0o600);
+		}
 	} finally {
 		await server.close();
 	}
@@ -450,8 +466,11 @@ test("npm run owner-link mints a private fragment link from the running device p
 	const fixture = await startFixture({ allowedHosts: ["owner.test"] });
 	t.after(() => fixture.close());
 	const run = promisify(execFile);
-	const cwd = new URL("../../", import.meta.url).pathname;
-	const { stdout } = await run("npm", ["run", "owner-link"], {
+	// npm on Windows is npm.cmd, and only cmd.exe starts a .cmd (also why the cwd above must be a file URL, not a pathname).
+	const npm = (args: string[]): [string, string[]] =>
+		process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", "npm", ...args]] : ["npm", args];
+	const cwd = fileURLToPath(new URL("../../", import.meta.url));
+	const { stdout } = await run(...npm(["run", "owner-link"]), {
 		cwd,
 		env: {
 			...process.env,
@@ -474,7 +493,7 @@ test("npm run owner-link mints a private fragment link from the running device p
 		});
 	assert.equal((await claim()).status, 200);
 	assert.equal((await claim()).status, 403);
-	const overridden = await run("npm", ["run", "owner-link", "--", `http://127.0.0.1:${fixture.server.port}`], {
+	const overridden = await run(...npm(["run", "owner-link", "--", `http://127.0.0.1:${fixture.server.port}`]), {
 		cwd,
 		env: {
 			...process.env,
@@ -490,7 +509,7 @@ test("npm run owner-link mints a private fragment link from the running device p
 	const other = await mkdtemp(join(tmpdir(), "p2-other-data-"));
 	t.after(() => rm(other, { recursive: true, force: true }));
 	const elsewhere = (dataDir: string) =>
-		run("npm", ["run", "owner-link"], {
+		run(...npm(["run", "owner-link"]), {
 			cwd,
 			env: { ...process.env, PORT: String(fixture.server.port), P2_DATA_DIR: dataDir },
 		}).then(
