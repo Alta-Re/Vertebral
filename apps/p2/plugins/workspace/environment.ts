@@ -97,8 +97,16 @@ export class Workspace {
 		const root = await this.canonicalRoot(context);
 		const canonical = await this.env.canonicalPath(absolute, context);
 		if (!canonical.ok) throw new Error(canonical.error.code === "not_found" ? "File not found" : "Cannot open path");
-		const inside = (base: string, value: string) =>
-			value === base || value.startsWith(base === "/" ? "/" : `${base}/`);
+		const inside = (base: string, value: string) => {
+			// A path the environment resolves comes back in the machine's own separators (Windows: `\`), so both sides
+			// are compared in one form. Measured: on Windows a file under `C:\...\review-repo` resolved to
+			// `C:\...\review-repo\hello.ts` against a root of `C:\...\review-repo`, and a check for a literal `/`
+			// after the base refused every file the workspace panel opened.
+			const one = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+			const at = one(base);
+			const path = one(value);
+			return path === at || path.startsWith(at === "/" ? "/" : `${at}/`);
+		};
 		if (!inside(root, canonical.value)) throw new Error("Path leaves the working directory");
 	}
 

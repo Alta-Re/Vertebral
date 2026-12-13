@@ -33,7 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
-#   ui-mobile-fixes                    win32 row trimmed 2 -> 1: the ResizeObserver notice defect is fixed in the product
+#   ui-mobile-fixes                    win32 row DELETED: the confinement check compared a resolved path against the root
+#                                       with a literal slash, so on Windows every file the workspace panel opened was refused
+#                                       (Path leaves the working directory). Both sides are normalised now; 14 pass / 0 fail twice.
 #                                       (src/web/client-errors.ts). 13 pass / 1 fail, twice.
 #                                       already gone, so nothing of theirs is left to record. 80 -> 77.
 #   loopback-join                       DELETED here and named in p2-browser-unstable.tsv: it FAILED one of two passes of the
@@ -132,7 +134,6 @@ test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot,
 test/p2/ui-file-completion.test.ts	FAIL n=p=2 f=1	["Tab completes a path-like token; IME composition never opens the popover"]	os=win32
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
 test/p2/ui-hidden-transcript.test.ts	FAIL n=p=0 f=1	["a transcript in a hidden pane"]	os=win32
-test/p2/ui-mobile-fixes.test.ts	FAIL n=p=13 f=1	["keeps the reader's scroll position after sending review comments from the workspace"]	os=win32
 test/p2/ui-parity.test.ts	FAIL n=p=5 f=1	["loads workspace files when opened immediately after the chat attaches, including after reload"]	os=win32
 test/p2/ui-reconnect.test.ts	FAIL n=p=0 f=1	["an open Chromium tab reconnects after backend downtime"]	os=win32
 test/p2/ui-shell-frame.test.ts	FAIL n=p=6 f=1	["follows the shell, ignores the frame's stale stored value, and sends picks the shell echoes"]	os=win32
