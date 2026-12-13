@@ -180,4 +180,11 @@ jobs:
           echo "=== ui-command-menu-workspace (browser)"
           node scripts/test-suite.mjs --browser --only=ui-command-menu-workspace --test-timeout=300000 --timeout=420 --reasons
           echo "=== ui-command-menu-workspace exited $?"
+          # These two need BOTH a daemon and a browser: they skip for "no pi-env daemon" in the browser lane and for
+          # "no Chromium" in the non-browser lane, so neither p2 lane has ever run them. This job has both.
+          for name in terminal-clipboard terminal-reconnect; do
+            echo "=== $name (browser)"
+            node scripts/test-suite.mjs --browser --only="$name" --test-timeout=300000 --timeout=420 --reasons
+            echo "=== $name exited $?"
+          done
           exit 0

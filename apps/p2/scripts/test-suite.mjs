@@ -183,6 +183,14 @@ const runFile = (file) =>
 			clearTimeout(timer);
 			const wall = Date.now() - started;
 			const count = (label) => Number(new RegExp(`^\\u2139 ${label} (\\d+)`, "m").exec(output)?.[1] ?? 0);
+			// A test skipped for a stated reason ran; it asserted nothing, and the two are not the same event. Terminal
+			// files skip for "no Chromium" in the lane without a browser and for "no pi-env daemon" in the lane without
+			// a daemon, so a file can skip everywhere and still be fully present. Measured shape: `ℹ tests 1`, `ℹ pass 0`,
+			// `ℹ skipped 1`, and the reason on the test's own line as `﹣ name (0.46ms) # no Chromium`.
+			const skipCount = count("skipped");
+			const skipReasons = [
+				...new Set([...output.matchAll(/^\s*\uFE63 (.+?) \(\d+(?:\.\d+)?ms\) # (.+)$/gm)].map((m) => m[2].trim())),
+			];
 			// The spec reporter prints every failure once in its "✖ failing tests:" summary, with the full name path; the
 			// lines before it name the describe block that failed as well, which is not a failing test.
 			const summary = output.split(/^\u2716 failing tests:\s*$/m)[1] ?? "";
@@ -236,18 +244,25 @@ const runFile = (file) =>
 			const atTestBound = verdict === "AT_BOUND";
 			const outsideReporter = verdict === "OUTSIDE_REPORTER";
 			const passCount = count("pass");
+			// Every test skipped, with a reason, is a file that ran and asserted nothing - its own status, because calling it
+			// empty loses the reason and calling it OK lets it pass for green. Neither may be reported as a fix either.
+			const allSkipped = status === "OK" && passCount === 0 && fail === 0 && skipCount > 0;
 			done({
 				file,
-				status: verdict === "AT_BOUND" ? "FAIL" : status,
-				verdict,
+				status: allSkipped ? "SKIP" : verdict === "AT_BOUND" ? "FAIL" : status,
+				verdict: allSkipped ? "SKIP" : verdict,
+				reason: allSkipped ? skipReasons.join("; ") || `${skipCount} skipped, no reason given` : undefined,
 				code,
 				wall,
 				pass: passCount,
 				fail: failUnderBound,
+				skipped: skipCount,
 				// The line the suite prints per file carries the counts, because a lane that keeps its numbers only in an exit
 				// code cannot be measured from its log, and CI keeps nothing else.
 				summaryLine:
-					verdict === "OK" || verdict === "SKIP" ? `n=${passCount}` : `n=${passCount} f=${failUnderBound}`,
+					verdict === "OK" || verdict === "SKIP"
+						? `n=${passCount} s=${skipCount}`
+						: `n=${passCount} f=${failUnderBound} s=${skipCount}`,
 				names: realFailures.length > 0 ? realFailures.map((test) => test.name).sort() : names,
 				boundHits: boundHits.length,
 				cancelled,
@@ -286,7 +301,7 @@ for (let pass = 1; pass <= repetitions; pass++) {
 async function runPass(finish) {
 	for (const file of files) {
 		const reason = EXCLUDED.get(file);
-		if (reason) finish({ file, status: "SKIP", wall: 0, pass: 0, fail: 0, names: [], reason });
+		if (reason) finish({ file, status: "SKIP", wall: 0, pass: 0, fail: 0, skipped: 0, names: [], reason });
 	}
 	const runnable = files.filter((file) => !EXCLUDED.has(file));
 	const heavy = runnable.filter((file) => (timings.get(file) ?? 0) >= HEAVY_MS);
@@ -415,15 +430,18 @@ const known = rows.filter(
 // If not one file yielded a count, the parse is broken and every count-based judgement below is disabled and said so,
 // rather than naming 241 innocent files as empty.
 const countsParsed = rows.some((row) => row.status !== "SKIP" && (row.pass > 0 || row.fail > 0));
-// A file that ran no tests at all is not evidence of anything, and it must never pass for a green file in silence.
+// Two different nothings, and only one of them is a gap in the suite. A file whose every test skipped printed a reason and is
+// capability the lane does not have; a file that reports no tests at all has neither run nor skipped anything, which is a
+// defect in the file. Both prove nothing, so neither is green, but they are named apart because the fixes differ.
 const empty = countsParsed
 	? rows.filter((row) => !isUnstable(row) && row.status === "OK" && row.pass === 0 && row.fail === 0)
 	: [];
+const allSkipped = rows.filter((row) => !isUnstable(row) && row.status === "SKIP" && row.reason);
 if (FLAGS.tsv) {
 	const tsv = rows
 		.map(
 			(row) =>
-				`${row.file}\t${row.status}\t${row.wall}\tn=p=${row.pass} f=${row.fail}\t${JSON.stringify(row.names)}`,
+				`${row.file}\t${row.status}\t${row.wall}\tn=p=${row.pass} f=${row.fail} s=${row.skipped ?? 0}\t${JSON.stringify(row.names)}`,
 		)
 		.join("\n");
 	writeFileSync(FLAGS.tsv, `${tsv}\n`, "utf8");
@@ -493,7 +511,10 @@ if (flakyRows.length) {
 }
 const skipped = rows.filter((row) => row.status === "SKIP");
 if (skipped.length) {
-	process.stderr.write(`\nExcluded, with reasons:\n`);
+	process.stderr.write(
+		`\nExcluded, or skipped every test of their own accord (${skipped.length}; ${allSkipped.length} of them ran and skipped\n` +
+			`every test, so their reason is capability this lane does not have rather than a file that does nothing):\n`,
+	);
 	for (const row of skipped) process.stderr.write(`  ${row.file} — ${row.reason}\n`);
 }
 if (empty.length) {
