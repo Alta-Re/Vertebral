@@ -7,7 +7,7 @@ name: p3 verification (node 26, daemon)
 # without Rust fails that step by name instead of failing 118 test files for a reason that has nothing to do with them.
 #
 # THIS LANE MEASURES. It does not gate a release yet: it has no baseline, its failures have never been triaged, and a new
-# gating lane that fails on debt it has never counted is a lane someone turns off. The step therefore reports its own
+# gating lane that fails on debt it has never counted is a lane someone turns off. The test step therefore reports its own
 # counts and names and exits 0, and the numbers go into the log where a baseline can be written from them. When the counts
 # are known and stable, it earns a baseline and a gate - in that order, not the reverse.
 on:
@@ -50,31 +50,44 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # The daemon the terminal tests need. Built here, before the suite, and then checked for existence: "pretest builds
-      # it" is a claim about a script, and a path that does not exist is the only thing that proves the build happened.
+      # The daemon the terminal tests need. Built here, before the suite, and then listed: "pretest builds it" is a claim
+      # about a script, and a path that exists is the only thing that proves the build happened.
       - name: Build the pi-env daemon
         run: |
           npm --prefix apps/p3 run build:daemon
           ls -l packages/env/daemon/target/release/ | head -20
 
-      - name: Test (measuring: reports counts, does not gate)
+      # set +e: this lane measures. The exit code is recorded and printed, but the step does not fail on it, because a
+      # gating verdict here would be a verdict on debt nobody has counted yet.
+      - name: Test (measuring, not gating)
         run: |
           set +e
           npm --prefix apps/p3 test -- --test-reporter=spec 2>&1 | tee "$RUNNER_TEMP/p3.log"
-          STATUS=${PIPESTATUS[0]}
-          echo "npm exited $STATUS"
-          node - "$RUNNER_TEMP/p3.log" <<'PARSE'
+          echo "npm exited ${PIPESTATUS[0]}"
+
+      # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
+      # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
+      - name: Measurement (always, red or green)
+        if: always()
+        run: |
+          cat > "$RUNNER_TEMP/parse.cjs" <<'PARSE'
           const fs = require("node:fs");
           const text = fs.readFileSync(process.argv[2], "utf8");
           const last = (label) => {
-            const matches = [...text.matchAll(new RegExp(`^# ${label} (\\d+)$`, "gm"))];
+            const matches = [...text.matchAll(new RegExp("^# " + label + " (\\d+)$", "gm"))];
             return matches.length === 0 ? null : Number(matches.at(-1)[1]);
           };
-          const failing = [...text.matchAll(/^✖ (.+?) \(\d/gm)].map((m) => m[1]);
-          const counts = { tests: last("tests"), pass: last("pass"), fail: last("fail"), skipped: last("skipped"), todo: last("todo") };
+          const failing = [...text.matchAll(/^\u2716 (.+?) \(\d/gm)].map((m) => m[1]);
+          const counts = {
+            tests: last("tests"),
+            pass: last("pass"),
+            fail: last("fail"),
+            skipped: last("skipped"),
+            todo: last("todo"),
+          };
           console.log("p3 measurement:", JSON.stringify(counts));
           console.log("distinct failing tests named:", new Set(failing).size);
           for (const name of [...new Set(failing)].slice(0, 40)) console.log("  failing:", name);
           if (counts.tests === null) console.log("No reporter summary found - treat this run as unmeasured, not as a pass.");
           PARSE
-          exit 0
+          node "$RUNNER_TEMP/parse.cjs" "$RUNNER_TEMP/p3.log"
