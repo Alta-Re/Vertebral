@@ -36,9 +36,7 @@
 # and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
 test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/dev.test.ts	FAIL f=1		os=linux
-test/p2/foreign-requests.test.ts	FAIL f=1		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
-test/p2/telemetry.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
 test/p2/ui-chat-controls.test.ts	FAIL f=3	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","places pasted images as pills like picked files and leaves text pastes to the editor","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
 test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
@@ -81,7 +79,6 @@ test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, re
 test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
 test/p2/fetch.test.ts	FAIL n=p=1 f=1	[]	os=win32
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
-test/p2/foreign-requests.test.ts	FAIL n=p=3 f=1	["in Chromium, a page on another local port can neither read nor drive p2; its links open the app"]	os=win32
 test/p2/harness-models.test.ts	FAIL n=p=2 f=2	["a first activation that fails once only delays the Harness: the run answers","a run started while the models plugin restarts waits for its configuration, then answers"]	os=win32
 test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]	os=win32
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
@@ -107,7 +104,6 @@ test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context with
 test/p2/socket-limits.test.ts	FAIL n=p=1 f=1	["closes a connection that sends a frame over 1 MiB"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/subagents.test.ts	FAIL n=p=10 f=3	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
-test/p2/telemetry.test.ts	FAIL n=p=2 f=1	["marks an owner's page to record, and stores its spans as the browser's"]	os=win32
 test/p2/tool-ui-example.test.ts	FAIL n=p=2 f=2	["browser: the wheel's summary, the step list and the detail come from the tool's contribution","docs/tool-ui.md shows the example plugin's files as they are"]	os=win32
 test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
 test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]	os=win32
