@@ -85,7 +85,6 @@ const locations = defineFacet((_host, self) =>
 /** A worker host at `start` with the Harness, workspace, file index and PowerShell; machines by env name. */
 async function worker(t: test.TestContext, start: Location, machines: Record<string, Machine>) {
 	const root = mkdtempSync(join(tmpdir(), "p2-relocate-worker-"));
-	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const dataDir = join(root, "data");
 	mkdirSync(join(dataDir, "sessions"), { recursive: true });
 	/** Machines opened and closed, by environment name. */
@@ -153,6 +152,9 @@ async function worker(t: test.TestContext, start: Location, machines: Record<str
 		holder.release();
 		await host.close(BACKGROUND_CONTEXT);
 		await store.close(BACKGROUND_CONTEXT);
+		// After the store, not before: Windows refuses to unlink a file a handle still holds (POSIX allows it), so removing
+		// the directory first read back EBUSY on store.sqlite.
+		rmSync(root, { recursive: true, force: true });
 	});
 	const relocate = (next: Location) => host.root((ctx: Ctx) => harness.relocate(next, ctx), BACKGROUND_CONTEXT);
 	/** A subagent conversation working at `own` (its own location), else following the session. */
@@ -174,6 +176,7 @@ async function worker(t: test.TestContext, start: Location, machines: Record<str
 		}, context);
 		return conversation.id;
 	};
+
 	/** Where conversation `id` works and its environment, as Durable gets it. */
 	const environment = (id: number) =>
 		conversationEnvironment(harness.environments, id as ConversationId, durableContext(new AbortController().signal));
@@ -203,6 +206,12 @@ async function run(env: ExecutionEnv, command: string): Promise<string> {
 	assert(result.ok, result.ok ? "" : result.error.message);
 	return output.trim();
 }
+
+/**
+ * What the environment's processes see in their directory, proving where they start. Not `pwd`: on Windows the bash
+ * that runs it maps the temp directory to /tmp, so it answers a POSIX path where the machine holds C:Users...Temp.
+ */
+const namesIn = (env: ExecutionEnv) => run(env, "ls");
 
 const directory = (parent: string, name: string, files: string[] = []) => {
 	const path = join(parent, name);
@@ -291,8 +300,8 @@ test("the session moves to another machine; a subagent with its own location sta
 	assert.equal(followed.env, main.env, "a follower shares the session's environment");
 	assert.deepEqual(kept.location, { cwd: own, env: null });
 	assert(!(kept.env instanceof TestEnv), "the subagent stays on this machine");
-	assert.equal(await run(kept.env, "pwd"), own);
-	assert.equal(await run(followed.env, "pwd"), remote);
+	assert.equal(await namesIn(kept.env), "own.txt");
+	assert.equal(await namesIn(followed.env), "remote.txt");
 	assert.equal(await w.agentCwd(follower), remote);
 	assert.equal(await w.agentCwd(mine), own);
 	assert.deepEqual(w.opened, ["laptop"]);
@@ -320,26 +329,26 @@ test("the session moves to another machine; a subagent with its own location sta
 	// Back on this machine: nothing works on the laptop any more, so its connection closes.
 	await w.relocate({ cwd: start, env: null });
 	assert.deepEqual(w.closed, ["laptop"]);
-	assert.equal(await run((await w.environment(follower)).env, "pwd"), start);
-	assert.equal(await run((await w.environment(mine)).env, "pwd"), own);
+	assert.equal(await namesIn((await w.environment(follower)).env), "start.txt");
+	assert.equal(await namesIn((await w.environment(mine)).env), "own.txt");
 });
 
 test("conversations on different machines run concurrently, one connection per machine", async (t) => {
 	const laptop: Machine = { os: "linux", gate: Promise.resolve(), failures: 0 };
 	const parent = mkdtempSync(join(tmpdir(), "p2-relocate-machines-"));
 	t.after(() => rmSync(parent, { recursive: true, force: true }));
-	const session = directory(parent, "session");
-	const phone = directory(parent, "phone");
-	const worktree = directory(parent, "worktree");
-	const next = directory(parent, "next");
+	const session = directory(parent, "session", ["session.txt"]);
+	const phone = directory(parent, "phone", ["phone.txt"]);
+	const worktree = directory(parent, "worktree", ["worktree.txt"]);
+	const next = directory(parent, "next", ["next.txt"]);
 	const w = await worker(t, { cwd: session, env: "laptop" }, { laptop });
 	const local = await w.subagent("local", { cwd: phone, env: null });
 	const remote = await w.subagent("remote", { cwd: worktree, env: "laptop" });
 	const started = Date.now();
 	const outputs = await Promise.all(
-		[1, local, remote].map(async (id) => run((await w.environment(id)).env, "sleep 0.6; pwd")),
+		[1, local, remote].map(async (id) => run((await w.environment(id)).env, "sleep 0.6; ls")),
 	);
-	assert.deepEqual(outputs, [session, phone, worktree]);
+	assert.deepEqual(outputs, ["session.txt", "phone.txt", "worktree.txt"]);
 	assert(Date.now() - started < 1500, "the commands ran at the same time");
 	assert.deepEqual(w.opened, ["laptop"], "both laptop conversations share one connection");
 	const [main, other] = await Promise.all([w.environment(1), w.environment(remote)]);
@@ -348,8 +357,8 @@ test("conversations on different machines run concurrently, one connection per m
 	// The session leaves the laptop; the subagent working there keeps its connection.
 	await w.relocate({ cwd: next, env: null });
 	assert.deepEqual(w.closed, []);
-	assert.equal(await run((await w.environment(remote)).env, "pwd"), worktree);
-	assert.equal(await run((await w.environment(1)).env, "pwd"), next);
+	assert.equal(await namesIn((await w.environment(remote)).env), "worktree.txt");
+	assert.equal(await namesIn((await w.environment(1)).env), "next.txt");
 });
 
 // PowerShell follows each agent's machine (Pi Mobile's offerPowerShell, per agent): the main agent and each subagent are
