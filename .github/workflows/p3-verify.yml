@@ -115,6 +115,16 @@ jobs:
               --test-timeout=120000 --test-force-exit --test-reporter=spec test/command.test.ts ) \
             2>&1 | tee "$RUNNER_TEMP/p3-solo.log"
           echo "node exited ${PIPESTATUS[0]}"
+          # The timing file first, because a step summary is not something a reader of the log can see, and a measurement
+          # nobody can read is not a measurement. The env line proves the two variables reached this step.
+          echo "P3_TIME_WORKERS=$P3_TIME_WORKERS P3_TIME_LOG=$P3_TIME_LOG"
+          if [ -f "$RUNNER_TEMP/p3-timing.log" ]; then
+            echo "--- where a worker's time before it is live went ---"
+            cat "$RUNNER_TEMP/p3-timing.log"
+            echo "--- end of the timing marks ---"
+          else
+            echo "no timing file: the marks did not run, or the server never saw P3_TIME_WORKERS"
+          fi
           {
             echo "### The same file, alone - measured, not gated"
             echo ""
