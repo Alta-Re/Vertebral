@@ -6,10 +6,11 @@ name: p3 verification (node 26, daemon)
 # which is `cargo build --release --locked` over packages/env/daemon (cargo is preinstalled on ubuntu-latest). A machine
 # without Rust fails that step by name instead of failing 118 test files for a reason that has nothing to do with them.
 #
-# THIS LANE MEASURES. It does not gate a release yet: it has no baseline, its failures have never been triaged, and a new
-# gating lane that fails on debt it has never counted is a lane someone turns off. The test step therefore reports its own
-# counts and names and exits 0, and the numbers go into the log where a baseline can be written from them. When the counts
-# are known and stable, it earns a baseline and a gate - in that order, not the reverse.
+# THIS LANE GATES, on counts. It has no list of excused files: it runs the whole suite and judges the totals against
+# apps/p3/test/p3-measured.tsv, which records what four runs measured - 1129 tests and at most 2 failures - and names the
+# cause of each known failure beside the number. A run is red when the suite loses tests, gains a failure, or cannot be
+# counted at all: an unmeasured run is not a pass. The record was written before the gate, not after it, and its fail count
+# is the maximum observed rather than the best run, so the one flaky chord wait does not redden the lane.
 on:
   workflow_dispatch:
 
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   p3:
-    name: "p3 (node 26, daemon built) - MEASURED, NOT GATED"
+    name: "p3 (node 26, daemon built)"
     concurrency:
       group: ci-${{ github.ref }}-p3
       cancel-in-progress: false
@@ -72,7 +73,7 @@ jobs:
       # count nothing (measured on node 24: `--test-reporter=dot` emits exactly one line of eight dots for an 8-test file).
       # A second --test-reporter flag does not help; only the first took effect. If the script ever stops naming dot, this
       # step fails loudly instead of silently measuring a reporter that has no counts.
-      - name: Test (measuring, not gating)
+      - name: Test (whole suite, counts kept for the gate)
         run: |
           SCRIPT=$(node -p 'require("./apps/p3/package.json").scripts.test')
           DERIVED=${SCRIPT/--test-reporter=dot/--test-reporter=spec}
@@ -121,7 +122,7 @@ jobs:
 
       # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
       # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
-      - name: Measurement (always, red or green)
+      - name: Measurement and gate (always)
         if: always()
         run: |
           cat > "$RUNNER_TEMP/parse.cjs" <<'PARSE'
@@ -151,27 +152,44 @@ jobs:
           // A green check on a job that reports failures is read as a passing gate by everyone who did not write it. This
           // lane measures a suite it has no baseline for yet, so it exits 0 on purpose - which means the warning has to be
           // stated where a reader sees it without opening the log, in the run summary and on the run itself.
+          // The gate. These counts are judged against apps/p3/test/p3-measured.tsv, which records what four runs measured:
+          // 1129 tests and at most 2 failures. A run is red when the suite lost tests, gained a failure, or could not be
+          // counted at all - an unmeasured run is not a pass, which is why the null case fails rather than warns.
+          const record = new Map();
+          for (const line of fs.readFileSync("apps/p3/test/p3-measured.tsv", "utf8").split("\n")) {
+            if (!line || line.startsWith("#")) continue;
+            const [key, value] = line.split("\t");
+            record.set(key, Number(value));
+          }
+          const breaches = [];
+          if (counts.tests === null) breaches.push("no reporter summary was parsed, so this run measured nothing");
+          if (counts.tests !== null && counts.tests < record.get("tests"))
+            breaches.push(
+              `${counts.tests} tests counted where the record holds ${record.get("tests")}: the suite lost tests`,
+            );
+          if (counts.fail !== null && counts.fail > record.get("fail"))
+            breaches.push(`${counts.fail} failures where the record holds at most ${record.get("fail")}`);
           fs.appendFileSync(
             process.env.GITHUB_STEP_SUMMARY ?? "/dev/null",
             [
-              "### p3 measurement - measured, not gated",
+              "### p3 measurement",
               "",
               "| tests | pass | fail | skipped | todo |",
               "| --- | --- | --- | --- | --- |",
               `| ${counts.tests ?? "?"} | ${counts.pass ?? "?"} | ${counts.fail ?? "?"} | ${counts.skipped ?? "?"} | ${counts.todo ?? "?"} |`,
               "",
-              `Distinct failing tests named: ${new Set(failing).size}.`,
+              `Recorded in apps/p3/test/p3-measured.tsv: ${record.get("tests")} tests, at most ${record.get("fail")} failures.` +
+                ` Distinct failing tests named this run: ${new Set(failing).size}.`,
               "",
-              "**This job exits 0 whatever those numbers say.** It measures an app that has no baseline yet, so a green" +
-                " check means the measurement ran, not that the suite passed. When the baseline exists this job gates, and" +
-                " this notice is removed with the change that makes it gate.",
+              breaches.length === 0
+                ? "**Gate: green.** The suite is at or better than what was recorded, and the numbers above are the whole story."
+                : `**Gate: RED.**\n\n- ${breaches.join("\n- ")}`,
               "",
             ].join("\n"),
           );
-          if (counts.fail !== 0 || counts.tests === null)
-            console.log(
-              `::warning title=p3 measured, not gated::${counts.fail ?? "?"} failing and ${counts.tests ?? "?"} counted tests in apps/p3 - this job does not gate on them`,
-            );
+          for (const breach of breaches) console.log(`::error title=p3 gate::${breach}`);
+          console.log("p3 gate:", breaches.length === 0 ? "green" : "RED");
+          if (breaches.length > 0) process.exitCode = 1;
           PARSE
           node "$RUNNER_TEMP/parse.cjs" "$RUNNER_TEMP/p3.log"
 

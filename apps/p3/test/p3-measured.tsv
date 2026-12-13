@@ -1,0 +1,28 @@
+# apps/p3 measured counts, the record the p3 lane gates against.
+#
+# Why counts and not file names: the p3 lane runs node's own test runner over 118 files and parses its summary, so the
+# unit it can judge is the suite's totals. This is a gate on "did the suite get worse", not a list of excused files - a
+# file that fails is still a failure, and the number below says how many the suite is known to have.
+#
+# Measured on ubuntu-latest, node 26.13.1, pi-env daemon built by `npm run build:daemon`, four runs:
+#   49083139224 @42530d07d  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
+#   49087214011 @934955d57  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
+#   49087554616 @12610d018  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
+#   49088315045 @32a15968e  {tests:1129, pass:1127, fail:1, skipped:0, todo:1}
+#
+# fail is recorded at the MAXIMUM observed (2), not at the best run, because the difference between those runs is not a
+# fix: `kills a session worker that does not stop along with its server, by the pids the server answers` failed with
+# `ChordError: sessions.worker(...): did not become live within 10000 ms` in the first three and passed in the fourth.
+# A gate set to 1 would have reddened the lane on a wait inside packages/chord that expires under load.
+#
+# The one failure that is NOT a flake, measured with the file run alone in job 150998851667 (step "Repeat the failing file
+# alone"): `fails at once when the server cannot start, without waiting out its start time`, test/command.test.ts:588.
+# It failed at 25544 ms in the suite and 23485 ms alone, against a 15000 ms bound in the test itself, so contention is
+# excluded and the product is what takes 23-25 s to report a busy port. It is inside the 120 s per-test bound: this is a
+# defect, not a timeout, and it is recorded here as one known failure until it is fixed.
+#
+# Raising these numbers is a decision, not a formality: a new failure needs the same treatment (measured, cause named).
+# Lowering them is what a fix earns, and it must be lowered in the same change as the fix.
+metric	value
+tests	1129
+fail	2
