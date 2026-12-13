@@ -34,8 +34,6 @@
 # 22 files fail with a browser on BOTH platforms, 10 only on Windows, 7 only on Linux, so every row written from
 # here carries an os= list. Rows are NOT written yet: 13 Linux files sat at exactly 60000ms, the per-test bound,
 # and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
-
-test/p2/chat-mode-ui.test.ts	FAIL f=2		os=linux
 test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/dev.test.ts	FAIL f=1		os=linux
 test/p2/foreign-requests.test.ts	FAIL f=1		os=linux
@@ -62,7 +60,6 @@ test/p2/agent-plugins.test.ts	FAIL n=p=7 f=1	["a subagent at local:<root> writes
 test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refuses sync (403: the feature off), instead of retrying"]	os=win32
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
-test/p2/chat-mode-ui.test.ts	FAIL n=p=0 f=2	["replies with the hover button and a long press, and jumps from a reply's quote to the original","switches chat mode, shows chat messages, and answers a mention"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/context-files.test.ts	FAIL n=p=2 f=1	["a local session working below the data directory gets the global AGENTS.md once, by its canonical path"]	os=win32
 test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=win32
