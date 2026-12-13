@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   outbox                             win32 row DELETED: the fixture kept an accepted message shown for 50 ms and then asserted
+#                                       what was shown after five immediate ticks - MEASURED 60 ms here, so the messages had
+#                                       just been removed. The window is 2000 ms: 4 pass / 0 fail, three times.
 #   familiar                           win32 row DELETED: its expected tool list was POSIX-shaped - on Windows the product also
 #                                       offers powershell (deferred, following the agent's machine), and the familiar keeps bash
 #                                       enabled, so the offer is correct. 5 pass / 0 fail, three times.
@@ -125,7 +128,6 @@ test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a noti
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
 test/p2/mcp.test.ts	FAIL n=p=6 f=11	["a project's mcp.json: its servers run at its location for its session, it turns the owner's on and off there, refusals are reported","a reload of the plugin keeps the leases and the tools: the new supervisor starts what they use","a session's lock changes its leased servers live: only the picked ones, all again when unlocked","a view outlives its last reference by the linger: a worker re-taking it keeps its processes","a worker asking before its start is published waits: then it sets, or a newer generation refuses it","an invalid mcp.json keeps the last valid servers, also across a reload","another incarnation of the same generation takes the lease; the first one's calls are refused","editing mcp.json restarts a changed server and closes a removed one","generations: only the running current one sets and calls; an older view's end leaves the newer lease","owner config: valid servers load, invalid entries are reported and skipped","placement: environments not in envs.json fail; HTTP servers connect with host variables, per session when unshared, or ask to sign in"]	os=win32
-test/p2/outbox.test.ts	FAIL n=p=3 f=1	["keeps messages until a sender connects, then sends them in order"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
 test/p2/project-coordinators.test.ts	FAIL n=p=10 f=2	["only orchestrates, with its project in its prompt; other sessions keep their tools","starts sessions in its project without naming it, and lists its project first"]	os=win32

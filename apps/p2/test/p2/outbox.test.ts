@@ -12,8 +12,12 @@ const message = (id: string): Outgoing => ({
 	item: { type: "user", key: `outgoing-${id}`, text: `text ${id}`, images: [], files: [] },
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-/** Retries without waiting; accepted messages shown briefly, so no timer outlives a test. */
-const fast = { retryDelay: () => 1, shownAtMost: 50 };
+/**
+ * Retries without waiting; accepted messages shown for a while, so no timer outlives a test by much. The window is 2000
+ * ms rather than 50: a test below asserts what is shown right after five immediate ticks, and on a loaded machine those
+ * five ticks measured 60 ms (P2_OUTBOX_ELAPSED), past a 50 ms window, so the messages it had just sent were gone.
+ */
+const fast = { retryDelay: () => 1, shownAtMost: 2000 };
 
 /** A sender recording what it sent; `fail` decides per call what goes wrong. */
 function sender(fail: (id: string, call: number) => "refuse" | "drop" | undefined = () => undefined) {
