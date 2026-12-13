@@ -64,6 +64,10 @@ describe("the Familiar session", () => {
 		const { id } = await familiar.open(BACKGROUND_CONTEXT);
 		const chat = await holdWith(owner, Chat, { session: id, conversation: 1 }, ...CHAT_PARTICIPANT);
 		const agent = agentOf(await until(chat.view, (view) => Array.isArray(agentOf(view)?.modelTools)));
+		// PowerShell is added where the agent works on Windows, on top of what it chose for itself: the familiar keeps
+		// `bash` enabled (its one-shot agents use it), and the offer follows the machine, not this list
+		// (plugins/powershell/worker.ts). A POSIX host gets nothing extra.
+		const shell = process.platform === "win32" ? ["powershell"] : [];
 		assert.deepEqual(agent?.modelTools, [
 			"conversations",
 			"codemode",
@@ -71,6 +75,7 @@ describe("the Familiar session", () => {
 			"history_read",
 			"history_handoff",
 			"sidebar_rollups",
+			...shell,
 		]);
 		assert.deepEqual(agent?.tools, [
 			"conversations",
@@ -82,6 +87,7 @@ describe("the Familiar session", () => {
 			"agent",
 			"bash",
 			"read",
+			...shell,
 		]);
 		assert.equal(agent?.compaction, undefined, "only the regular compaction cutoff while its cache is warm");
 		await chat.send({ text: "hello familiar", requestId: "hello" }, BACKGROUND_CONTEXT);

@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   familiar                           win32 row DELETED: its expected tool list was POSIX-shaped - on Windows the product also
+#                                       offers powershell (deferred, following the agent's machine), and the familiar keeps bash
+#                                       enabled, so the offer is correct. 5 pass / 0 fail, three times.
 #   backup-radius                      win32 row DELETED: not the product - radiusFixture removed its directory in a teardown
 #                                       hook registered before the server's close, so on Windows rm met the still-open
 #                                       search.sqlite (EBUSY) where POSIX unlinks under the handle. 3 pass / 0 fail, three times.
@@ -117,7 +120,6 @@ test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no m
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
-test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
