@@ -73,6 +73,9 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   session-start                      win32 row DELETED: a fixed 50 ms covered five of six 1 ms retries here (a 1 ms timer
+#                                       waits for the platform's ~15 ms granularity); it now waits for the give-up, bounded.
+#                                       5 pass / 0 fail, three times.
 #   rollups                            win32 row DELETED: the test's own rollup script split cwd on "/" only, so on Windows the
 #                                       folder name came out as the whole path. 12 pass / 0 fail, three times.
 #   socket-limits                      win32 row DELETED: the server terminated a socket it was already closing, discarding
@@ -148,7 +151,6 @@ test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after 
 test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]	os=win32
 test/p2/remote-env-keys.test.ts	FAIL n=p=0 f=3	["remote proxy owner may upload and generate SSH keys; guests cannot","remote relay owner may upload and generate SSH keys; guests cannot","remote token owner may upload and generate SSH keys; guests cannot"]	os=win32
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
-test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/subagents.test.ts	FAIL n=p=10 f=3	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32

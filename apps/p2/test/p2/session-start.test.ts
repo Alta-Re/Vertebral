@@ -134,7 +134,10 @@ describe("session start", () => {
 		const broken = creator(() => "drop");
 		start.connect(broken.value);
 		start.add(message("b"), place());
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		// Six retries 1 ms apart, but a 1 ms timer waits for the platform's own granularity: measured on this host, 50 ms
+		// covered five of the six. So wait for the give-up itself, with a bound, instead of assuming a duration.
+		for (const deadline = Date.now() + 5_000; broken.restored.length === 0 && Date.now() < deadline; )
+			await new Promise((resolve) => setTimeout(resolve, 5));
 		assert.equal(broken.calls(), 6);
 		assert.deepEqual(broken.restored, [{ ids: ["b"], error: "connection lost" }]);
 	});
