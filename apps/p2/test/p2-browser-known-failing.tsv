@@ -22,7 +22,6 @@ test/p2/chat-mode-ui.test.ts	FAIL f=2		os=linux
 test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/dev.test.ts	FAIL f=1		os=linux
 test/p2/foreign-requests.test.ts	FAIL f=1		os=linux
-test/p2/harness-models.test.ts	FAIL f=2		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
 test/p2/telemetry.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
