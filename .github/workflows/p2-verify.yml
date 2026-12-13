@@ -55,6 +55,15 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Five files in this suite (terminal-agent-host, terminal-clipboard, terminal-reconnect, terminal-tool,
+      # terminals-host) ran no tests at all without a pi-env daemon and were reported as empty, not as passing. Measured on
+      # node 22 with this build present, each of the five runs and passes (job 150963961446: 5 of 5 OK, 0 failures). So the
+      # daemon is built here, which is the difference between five empty files and five verified ones.
+      - name: Build the pi-env daemon
+        run: |
+          npm --prefix apps/p3 run build:daemon
+          ls -l packages/env/daemon/target/release/pi-env
+
       - name: Test
         run: npm run test --workspace apps/p2 -- --tsv="$RUNNER_TEMP/p2-linux.tsv"
 
