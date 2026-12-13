@@ -88,6 +88,9 @@
 #                                       helper (0ec112d68): 1 pass / 1 fail, the recorded member, twice, so the helper added
 #                                       no member here and the extra one is platform churn. Same treatment, same reason, as
 #                                       ui-sidebar's reversal at a149e0147.
+#   ui-mobile-fixes                    linux row DELETED: run 49167893753 (@3eca95c04) reported it OK in BOTH passes on linux
+#                                       (252 files: 238 OK, 9 FAIL, 7 known, 0 regressions, 1 fixed) - the resize-loop filter
+#                                       and the confinement fix paid it. Its win32 row stays, with the one member still failing.
 #   ui-sidebar, ui-mobile-fixes         reported "improved" (f=2 -> f=1) and LEFT at their maximum: a count is lowered by a fix,
 #                                       and these two agree at a lower count only because their members churn.
 # path, a tab, then `FAIL n=p=X f=Y` or `HANG`, then the failing test names as JSON,
@@ -117,7 +120,6 @@ test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
-test/p2/ui-mobile-fixes.test.ts	FAIL f=2		os=linux
 test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
