@@ -595,6 +595,8 @@ describe("the p3 command", { concurrency: true }, () => {
 			const failed = await p3("--port", String(port));
 			assert.equal(failed.code, 1);
 			assert.match(failed.out, /did not start/);
+			// And it names the cause: "did not start" alone leaves the user to read the log for what a probe answers at once.
+			assert.match(failed.out, /cannot listen on 127.0.0.1:d+: the port is in use/);
 			assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
 		} finally {
 			busy.close();

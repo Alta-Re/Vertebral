@@ -198,10 +198,12 @@ jobs:
           // 1129 tests and at most 2 failures. A run is red when the suite lost tests, gained a failure, or could not be
           // counted at all - an unmeasured run is not a pass, which is why the null case fails rather than warns.
           const record = new Map();
+          const known = new Set();
           for (const line of fs.readFileSync("apps/p3/test/p3-measured.tsv", "utf8").split("\n")) {
             if (!line || line.startsWith("#")) continue;
             const [key, value] = line.split("\t");
-            record.set(key, Number(value));
+            if (key === "known") known.add(value);
+            else record.set(key, Number(value));
           }
           const breaches = [];
           if (counts.tests === null) breaches.push("no reporter summary was parsed, so this run measured nothing");
@@ -211,6 +213,10 @@ jobs:
             );
           if (counts.fail !== null && counts.fail > record.get("fail"))
             breaches.push(`${counts.fail} failures where the record holds at most ${record.get("fail")}`);
+          // A count alone lets a fixed file break again behind a flaky one that is still counted: the names are the teeth.
+          for (const name of new Set(failing)) {
+            if (!known.has(name)) breaches.push(`a failure the record does not name: ${name}`);
+          }
           fs.appendFileSync(
             process.env.GITHUB_STEP_SUMMARY ?? "/dev/null",
             [
@@ -220,8 +226,8 @@ jobs:
               "| --- | --- | --- | --- | --- |",
               `| ${counts.tests ?? "?"} | ${counts.pass ?? "?"} | ${counts.fail ?? "?"} | ${counts.skipped ?? "?"} | ${counts.todo ?? "?"} |`,
               "",
-              `Recorded in apps/p3/test/p3-measured.tsv: ${record.get("tests")} tests, at most ${record.get("fail")} failures.` +
-                ` Distinct failing tests named this run: ${new Set(failing).size}.`,
+              `Recorded in apps/p3/test/p3-measured.tsv: ${record.get("tests")} tests, at most ${record.get("fail")} failures` +
+                ` (${known.size} named). Distinct failing tests named this run: ${new Set(failing).size}.`,
               "",
               breaches.length === 0
                 ? "**Gate: green.** The suite is at or better than what was recorded, and the numbers above are the whole story."

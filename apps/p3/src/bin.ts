@@ -5,6 +5,7 @@
 // First: a Node too old for p3 ends here, before any other module runs.
 import "./minimum-node.ts";
 import { type ChildProcess, spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -198,6 +199,7 @@ async function start(path: string, port: number | undefined): Promise<void> {
 	const server = await serverOn(dataDir);
 	if (server.kind === "silent") throw new Error(`p3: the server on ${dataDir} does not answer`);
 	if (server.kind === "none" && (await supervisorOn(dataDir)).kind === "none") {
+		if (port !== undefined) await assertPortFree(port);
 		const command = [...COMMAND, "server", "--dir", dataDir, ...(port === undefined ? [] : ["--port", String(port)])];
 		supervisor = spawn(process.execPath, [...SUPERVISOR, dataDir, ...command], {
 			detached: true,
@@ -208,6 +210,31 @@ async function start(path: string, port: number | undefined): Promise<void> {
 	}
 	const running = await untilRunning(dataDir, supervisor);
 	console.log(`p3 on ${dataDir}, port ${running.port}. Open ${await ownerLink(dataDir)}`);
+}
+
+/**
+ * Fails at once when `port` is taken on 127.0.0.1, before a supervisor is spawned to find out. A start that takes the long
+ * way round - spawn the supervisor, boot the server, let it fail its listen, let it close what it opened - reports the same
+ * thing 1.3 s later on an idle machine and tens of seconds later on a busy one: measured 2431 ms for a busy port and
+ * 2379 ms for a free one in job 151016618870, while the same test in `test/command.test.ts`, whose cases run beside each
+ * other, took 23485 ms alone and up to 51324 ms in the suite. Nothing is learned by the wait, so it does not happen.
+ *
+ * The server's own listen still decides: a port taken between this probe and the child's listen fails as it did before.
+ */
+async function assertPortFree(port: number): Promise<void> {
+	if (port === 0) return;
+	const address = `127.0.0.1:${port}`;
+	const probe = createServer();
+	const refused = await new Promise<string | undefined>((resolve) => {
+		probe.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+		probe.listen(port, "127.0.0.1", () => resolve(undefined));
+	});
+	if (refused === undefined) {
+		await new Promise<void>((resolve) => probe.close(() => resolve()));
+		return;
+	}
+	const why = refused === "EADDRINUSE" ? "the port is in use" : refused;
+	throw new Error(`p3: the server did not start: cannot listen on ${address}: ${why}`);
 }
 
 /**
