@@ -12,7 +12,7 @@
 		"radius:login": "node --import ./src/source.ts plugins/radius/login.ts",
 		"check": "node ../../scripts/biome-check.mjs && tsc --noEmit",
 		"format": "node ../../scripts/biome-check.mjs --write",
-		"test": "node scripts/test-suite.mjs --repeat=2 --test-timeout=300000 --timeout=420 --baseline=test/p2-known-failing.tsv --reasons",
+		"test": "node scripts/test-suite.mjs --repeat=2 --test-timeout=300000 --timeout=420 --baseline=test/p2-known-failing.tsv --unstable=test/p2-unstable.tsv --reasons",
 		"tui": "node --import ./src/source.ts src/hosts/tui.ts",
 		"test:browser": "node scripts/test-suite.mjs --browser --repeat=2 --test-timeout=300000 --timeout=420 --baseline=test/p2-browser-known-failing.tsv --unstable=test/p2-browser-unstable.tsv --reasons"
 	},

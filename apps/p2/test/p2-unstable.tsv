@@ -1,0 +1,14 @@
+# Non-browser files whose verdict is not stable between runs of the same code, so a single run cannot gate on them.
+# Each entry names the runs that disagreed. This is not a list of known failures and not a place to park one: a file
+# belongs here only with evidence of both a pass and a failure behind it, and the exit is to make the file deterministic,
+# not to leave it here. scripts/test-suite.mjs excludes these from known-failing, regressions, improvements, the empty-file
+# check and --write-baseline, and prints them under "Unstable, so not counted either way" every run.
+#
+# Measured on ubuntu-latest, 300000ms per-test bound / 420000ms wall, same lane, same code area:
+#   run 49030787076 @ 226bdf543: FLAKY  n=p=1 f=1  59.0s  failed 1 of 2 passes
+#   run 49039089183 @ 3051d5c2c: OK     n=p=2 f=0  84.6s
+#   run 49043177381 @ 677a10d36: FAIL   n=p=1 f=1  70.3s  failed both passes
+# Same failing test every time: it waits for a manual/CLI reload to be atomic during streaming, and gives up at 36s.
+# Neither 677a10d36 nor 3051d5c2c touches dev reload, workers or streaming, so this is the file's own instability under
+# CI load (84.6s when it passes against a 36s inner bound), not a change: the row it carries for win32 stays as it is.
+test/p2/dev.test.ts
