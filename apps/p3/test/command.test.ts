@@ -294,7 +294,12 @@ describe("the p3 command", { concurrency: true }, () => {
 		const client = await ownerClient(dataDir, port, context);
 		t.after(() => client.close(context).catch(() => {}));
 		const id = await newSession(client, "stuck", context, TMP);
+		// Timed, because the wait below is the one thing this test has ever failed on: the client asks for the session's
+		// worker and chord waits `READY_MS` (30 s) for it to go live. This line says how much of that the worker used, so the
+		// next time the bound is argued about it starts from a number rather than from the bound.
+		const askedAt = Date.now();
 		await client.get(SessionWorker, { session: id }, context);
+		console.log(`# the session worker became live in ${Date.now() - askedAt} ms`);
 		const { workers } = await pids();
 		assert.equal(workers.length, 1);
 		const worker = workers[0]!;

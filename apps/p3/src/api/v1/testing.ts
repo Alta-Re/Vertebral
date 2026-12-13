@@ -375,6 +375,17 @@ async function pluginDirectory(plugin: string): Promise<string> {
 const TEST_IDLE_MS = 300;
 
 /**
+ * How long a test client waits for an object it asks for, by default. The product waits 60 s for the same thing (chord's
+ * `host.ts`, `readyTimeout ?? 60_000`), so this is a test's opinion rather than a promise the tests are checking, and 10 s
+ * was that opinion until the suite outgrew it. `command.test.ts`'s `kills a session worker that does not stop along with
+ * its server` spawns a real worker through a real server; in the full suite - 1129 tests over ~46 files at once - it hit
+ * `sessions.worker(...): did not become live within 10000 ms` in four runs of six, while the same file alone reported 26
+ * tests and 0 failing twice (49089314389, 49097565491). A bound no product code promises, failing on a loaded machine, is a
+ * measurement of the machine. 30 s keeps it a bound - half the product's - and a test's own timeout still ends a real hang.
+ */
+const READY_MS = 30_000;
+
+/**
  * A client host connected over WebSocket to the server of `dataDir` (any running p3 server, a launched `p3 server`
  * too) on `port`, signed in as the owner with a fresh owner link's cookie, loaded with no plugins; a call waits
  * `readyTimeout` ms at most for its object.
@@ -383,7 +394,7 @@ export async function ownerClient(
 	dataDir: string,
 	port: number,
 	context: Context,
-	readyTimeout = 10_000,
+	readyTimeout = READY_MS,
 ): Promise<Host<P3Principal>> {
 	return clientWith({ cookie: await ownerCookie(dataDir, port, context) }, port, context, readyTimeout);
 }
@@ -399,7 +410,7 @@ async function signedInClient(
 		async (ctx) => (await ctx.get(SignIns, {})).issue({ principal, label: "test", kind: "device" }, ctx),
 		context,
 	);
-	return clientWith({ authorization: `Bearer ${issued.token}` }, port, context, 10_000);
+	return clientWith({ authorization: `Bearer ${issued.token}` }, port, context, READY_MS);
 }
 
 /** A client host connected over WebSocket on `port` with `headers`, loaded with no plugins. */
