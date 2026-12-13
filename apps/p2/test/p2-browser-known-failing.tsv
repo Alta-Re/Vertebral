@@ -37,8 +37,8 @@
 test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/dev.test.ts	FAIL f=1		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
-test/p2/tool-ui-example.test.ts	FAIL f=2		os=linux
-test/p2/ui-chat-controls.test.ts	FAIL f=3	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","places pasted images as pills like picked files and leaves text pastes to the editor","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
+test/p2/tool-ui-example.test.ts	FAIL f=1		os=linux
+test/p2/ui-chat-controls.test.ts	FAIL f=2	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
 test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
 # ^ Measured 2026-12-13, the one failure is the guest test, and it is order-dependent rather than a missing capability or a
 #   bound: its workspace group is filtered by useCanWrite(session) (plugins/workspace/commands.tsx:41), and the guest's menu
@@ -58,9 +58,9 @@ test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
 test/p2/ui-mobile-fixes.test.ts	FAIL f=2		os=linux
 test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
-test/p2/ui-sidebar.test.ts	FAIL f=2	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","drags with a mouse: a session onto a project or the sessions without one, a project before or after another","shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
+test/p2/ui-sidebar.test.ts	FAIL f=1	["shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
-test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
+test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree-panel.test.ts	FAIL f=1		os=linux
 test/p2/ui-view-window.test.ts	FAIL f=2		os=linux
@@ -134,3 +134,12 @@ test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, pre
 test/p2/web.test.ts	FAIL n=p=5 f=1	["in a browser: the app runs under its CSP, and another origin cannot frame it"]	os=win32
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 test/p2/workspace.test.ts	FAIL n=p=1 f=1	["workspace plugin (fake provider, temporary git repository)"]	os=win32
+#
+# TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
+# recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which
+# is the two-consecutive-runs rule; a row lower in only one run is left at its maximum.
+#   tool-ui-example          f=2 -> f=1    (f=1 in both)
+#   ui-chat-controls         f=3 -> f=2    (f=2 in both; the two names left are the measured set)
+#   ui-sidebar               f=2 -> f=1    (f=1 in both; the surviving name is the measured one)
+#   ui-transcript-stability  f=2 -> f=1    (f=1 in both)
+#   ui-mobile-fixes          f=2, NOT lowered: f=2 at 73f764491 and f=1 at 42530d07d is one run each way.
