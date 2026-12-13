@@ -27,6 +27,8 @@
 # 2026-12-13, run 49148094900 at a52be17f3 (browser job 151191106363): 251 files, 233 OK, 12 FAIL, 3 SKIP - 10 known-failing,
 #   ui-tree-panel                       win32 row DELETED: the file's single failure was the test's own geometry (below). 76 -> 75.
 #   ui-view-window                     win32 row DELETED: both failures were stale test pointers (below). 75 -> 74.
+#   ui-subagent-rows                  win32 row DELETED: 5 pass / 0 fail three times on this host, the recorded member
+#                                       among them. 74 -> 73.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
 #                                       already gone, so nothing of theirs is left to record. 80 -> 77.
@@ -132,7 +134,6 @@ test/p2/ui-reconnect.test.ts	FAIL n=p=0 f=1	["an open Chromium tab reconnects af
 test/p2/ui-sandboxes.test.ts	FAIL n=p=1 f=1	["locks a sandboxed session's location and confirms moving it out"]	os=win32
 test/p2/ui-shell-frame.test.ts	FAIL n=p=6 f=1	["follows the shell, ignores the frame's stale stored value, and sends picks the shell echoes"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
-test/p2/ui-subagent-rows.test.ts	FAIL n=p=4 f=1	["shows pi's dots while a subagent works; its Cancel stops its run only"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
 test/p2/ui-views.test.ts	FAIL n=p=5 f=1	["comments on selected text and draws over a pane"]	os=win32
 test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload"]	os=win32
