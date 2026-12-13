@@ -120,6 +120,48 @@ jobs:
             echo "contention and the lane is what is wrong; if it fails here too, the product is."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Two starts timed side by side, because "the busy port takes 23 s" has two possible halves and they need different
+      # repairs: a start that succeeds on a free port says how long this Pi takes to come up at all, and a start on a busy
+      # port says whether the wait is in the start or in the failure path. The child's own log is printed between them: the
+      # supervisor writes it with the time, so the gap between "the server starts" and the child's error is visible.
+      - name: A busy port against a free one, timed (measuring, not gating)
+        if: always()
+        run: |
+          set +e
+          cd apps/p3
+          node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log(s.address().port));setTimeout(()=>process.exit(0),180000)' > "$RUNNER_TEMP/busy-port.txt" 2>&1 &
+          OCCUPIER=$!
+          sleep 2
+          BUSY=$(head -1 "$RUNNER_TEMP/busy-port.txt")
+          FREE_DIR=$(mktemp -d)
+          BUSY_DIR=$(mktemp -d)
+          free_start=$(date +%s%3N)
+          node --conditions=source --disable-warning=ExperimentalWarning src/bin.ts --dir "$FREE_DIR" --port 0 > "$RUNNER_TEMP/free.txt" 2>&1
+          free_code=$?
+          free_ms=$(( $(date +%s%3N) - free_start ))
+          busy_start=$(date +%s%3N)
+          node --conditions=source --disable-warning=ExperimentalWarning src/bin.ts --dir "$BUSY_DIR" --port "$BUSY" > "$RUNNER_TEMP/busy.txt" 2>&1
+          busy_code=$?
+          busy_ms=$(( $(date +%s%3N) - busy_start ))
+          kill "$OCCUPIER" 2>/dev/null
+          echo "free port: exit $free_code in ${free_ms} ms"
+          cat "$RUNNER_TEMP/free.txt"
+          echo "busy port $BUSY: exit $busy_code in ${busy_ms} ms"
+          cat "$RUNNER_TEMP/busy.txt"
+          echo "--- the busy start's server.log, which the supervisor writes with the time:"
+          cat "$BUSY_DIR/logs/server.log" 2>/dev/null || echo "(no log was written)"
+          {
+            echo "### A busy port against a free one"
+            echo ""
+            echo "| start | exit | wall clock |"
+            echo "| --- | --- | --- |"
+            echo "| free port | $free_code | ${free_ms} ms |"
+            echo "| busy port $BUSY | $busy_code | ${busy_ms} ms |"
+            echo ""
+            echo "The test that fails bounds the busy-port start at 15000 ms. If the free start is close to that, the cost is"
+            echo "coming up at all; if only the busy start is, the cost is in the failure path."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
       # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
       - name: Measurement and gate (always)
