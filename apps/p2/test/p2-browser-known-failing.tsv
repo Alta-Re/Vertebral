@@ -113,7 +113,6 @@ test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot,
 test/p2/ui-file-completion.test.ts	FAIL n=p=2 f=1	["Tab completes a path-like token; IME composition never opens the popover"]	os=win32
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
 test/p2/ui-hidden-transcript.test.ts	FAIL n=p=0 f=1	["a transcript in a hidden pane"]	os=win32
-test/p2/ui-incoming.test.ts	FAIL n=p=1 f=1	["renders every incoming kind with one header shape, no side edges, and collapses long bodies"]	os=win32
 test/p2/ui-mobile-fixes.test.ts	FAIL n=p=12 f=2	["archives the viewed session from its sheet without an error or a notice","keeps the reader's scroll position after sending review comments from the workspace"]	os=win32
 test/p2/ui-parity.test.ts	FAIL n=p=5 f=1	["loads workspace files when opened immediately after the chat attaches, including after reload"]	os=win32
 test/p2/ui-reconnect.test.ts	FAIL n=p=0 f=1	["an open Chromium tab reconnects after backend downtime"]	os=win32

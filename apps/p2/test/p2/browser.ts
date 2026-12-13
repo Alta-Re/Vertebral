@@ -192,9 +192,30 @@ export class Browser {
 		await this.evaluate(await buildBrowserScript(fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url))));
 	}
 	async click(selector: string): Promise<void> {
-		await this.wait(
-			`(() => { const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)return false;for(let p=e;p;p=p.parentElement)if(p.getAnimations().some(a=>a.playState==='running'&&a.effect?.getTiming().iterations!==Infinity))return false;const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.width>0&&r.height>0&&e.contains(hit); })()`,
-		);
+		const ready = `(() => { const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled)return false;for(let p=e;p;p=p.parentElement)if(p.getAnimations().some(a=>a.playState==='running'&&a.effect?.getTiming().iterations!==Infinity))return false;const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.width>0&&r.height>0&&e.contains(hit); })()`;
+		// What a reader does before clicking something that has scrolled away: wheel it into view. A scrollIntoView would not
+		// do - no reader produces one, and a position the transcript saw no gesture for is read as a clamp and the answer at
+		// the bottom is followed again. Being in view is not enough either: a message expanding under the pointer re-pins the
+		// transcript a moment later and carries the target away, so this waits for the target to be clickable, wheeling again
+		// whenever it has gone. The readiness check below stays the gate: an element something covers is still refused.
+		for (let attempt = 0; attempt < 12; attempt++) {
+			if (await this.evaluate<boolean>(ready)) break;
+			const wheel = await this.evaluate<{ x: number; y: number; delta: number } | null>(
+				`(() => { const e=document.querySelector(${JSON.stringify(selector)});if(!e||!e.isConnected)return null;const r=e.getBoundingClientRect();if(r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth)return null;let s=e.parentElement;while(s&&!(s.scrollHeight>s.clientHeight+1))s=s.parentElement;const c=(s??document.documentElement).getBoundingClientRect();return {x:c.left+c.width/2,y:c.top+c.height/2,delta:r.top+r.height/2-innerHeight/2}; })()`,
+			);
+			if (wheel) {
+				await this.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: wheel.x, y: wheel.y, button: "none" });
+				await this.call("Input.dispatchMouseEvent", {
+					type: "mouseWheel",
+					x: wheel.x,
+					y: wheel.y,
+					deltaX: 0,
+					deltaY: wheel.delta,
+				});
+			}
+			await new Promise((wake) => setTimeout(wake, 250));
+		}
+		await this.wait(ready);
 		const point = await this.evaluate<{ x: number; y: number }>(
 			`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`,
 		);
