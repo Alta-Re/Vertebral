@@ -22,6 +22,8 @@ const COUNT_RECEIVED = `(() => {
 	};
 })()`;
 
+const input = (selector: string, value: string) =>
+	`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`;
 describe("long conversation in the browser", { skip: !browserTests }, () => {
 	let fixture: Fixture, browser: Browser, long: string, other: string;
 	before(async () => {
@@ -65,7 +67,7 @@ describe("long conversation in the browser", { skip: !browserTests }, () => {
 		// Another session and back: the held view and its pages are still there, nothing is sent again.
 		const before = await browser.evaluate<number>("window.__received");
 		const row = (title: string) =>
-			`[...document.querySelectorAll('.session-row button')].find((button) => button.textContent.includes(${JSON.stringify(title)}))?.click() ?? true`;
+			`[...document.querySelectorAll('.session-row')].find((row) => row.querySelector('a.session-main')?.textContent.includes(${JSON.stringify(title)}))?.querySelector('a.session-main').click() ?? true`;
 		await browser.evaluate(row("Other one"));
 		await browser.wait(`document.querySelector('.topbar h1')?.textContent === 'Other one'`);
 		await browser.evaluate(row("Long one"));
@@ -82,16 +84,20 @@ describe("long conversation in the browser", { skip: !browserTests }, () => {
 	});
 
 	it("a search hit opens the conversation at an old message, paging back to it", async () => {
-		await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${other}`);
-		await browser.wait(`document.querySelector('.topbar h1')?.textContent === 'Other one'`);
-		await browser.evaluate(
-			`(()=>{const e=document.querySelector('input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'module 2 and fix');e.dispatchEvent(new Event('input',{bubbles:true}));})()`,
-		);
+		// Search lives on the sessions list page (plugins/sessions/sidebar/ListPage.tsx, aria-label "Search sessions and
+		// messages"): a message hit calls requestReveal for its entry and opens its conversation, which lands at that
+		// message. The in-conversation `input[type=search]` this test drove is in no product file - measured, the page
+		// holds only a file input and no [class*=search] at all - so the entry point moved, not the behaviour.
+		await browser.open(`http://127.0.0.1:${fixture.server.port}/list/other`);
 		await browser.wait(
-			`[...document.querySelectorAll('.hit')].some((hit) => hit.textContent.includes('module 2 and fix'))`,
+			`document.querySelector('.list-page input[aria-label="Search sessions and messages"]') && !document.querySelector('.offline')`,
+		);
+		await browser.evaluate(input('input[aria-label="Search sessions and messages"]', "module 2 and fix"));
+		await browser.wait(
+			`[...document.querySelectorAll('.list-page .hit')].some((hit) => hit.textContent.includes('module 2 and fix'))`,
 		);
 		await browser.evaluate(
-			`[...document.querySelectorAll('.hit')].find((hit) => hit.textContent.includes('module 2 and fix')).click()`,
+			`[...document.querySelectorAll('.list-page .hit')].find((hit) => hit.textContent.includes('module 2 and fix')).click()`,
 		);
 		await browser.wait(
 			`[...document.querySelectorAll('[data-entry].flash')].some((element) => element.textContent.includes('module 2 and fix'))`,
