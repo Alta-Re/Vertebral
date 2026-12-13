@@ -15,7 +15,7 @@ import { DownloadStore, type Uploaded } from "../../plugins/files/contract.ts";
 import { SESSIONS_OWNER, type Session, Sessions } from "../../plugins/sessions/contract.ts";
 import { Sharing } from "../../plugins/sharing/contract.ts";
 import { shownImage } from "../../src/runtime/entry-images.ts";
-import { type Fixture, holdWith, http, poll, startFixture, until } from "./helpers.ts";
+import { type Fixture, holdWith, http, poll, posixModes, startFixture, until } from "./helpers.ts";
 
 const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -145,7 +145,7 @@ describe("files (fake provider)", () => {
 			],
 		);
 		assert.equal(await readFile(textPath, "utf8"), "hello");
-		assert.equal((await stat(textPath)).mode & 0o777, 0o600);
+		if (posixModes) assert.equal((await stat(textPath)).mode & 0o777, 0o600);
 		// The fake model accepts images, so the PNG is also inlined; the view carries a reference to it, which loads it.
 		const inline = content.find((part) => part.type === "image");
 		assert(inline?.type === "image");
