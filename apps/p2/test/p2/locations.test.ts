@@ -84,7 +84,8 @@ test(
 		// The main agent lists environments and folders.
 		const [envs] = await call("location_envs {}");
 		assert.equal(envs?.isError, false);
-		assert.match(text(envs), new RegExp(`You work at ${start}`));
+		// The folder is a path, not a pattern: a Windows path in a RegExp reads "\w" as a word character.
+		assert.ok(text(envs).includes(`You work at ${start}`), text(envs));
 		assert.match(text(envs), /- local: this device \(where p2 runs\) · you are here/);
 		const [dirs] = await call(`location_dirs ${JSON.stringify({ location: "." })}`);
 		assert.equal(dirs?.isError, false, text(dirs));
@@ -163,7 +164,7 @@ test(
 		await until(plain.view, (view) => (view?.docs["pi.agent"] as { cwd?: string })?.cwd === next);
 		assert.equal((await child("placed"))?.location?.cwd, other);
 		const [after] = await call("location_envs {}");
-		assert.match(text(after), new RegExp(`You work at ${next}`));
+		assert.ok(text(after).includes(`You work at ${next}`), text(after));
 
 		// Guests can neither discover environments nor move agents.
 		const sharing = owner.hold(Sharing, { session }, BACKGROUND_CONTEXT);
