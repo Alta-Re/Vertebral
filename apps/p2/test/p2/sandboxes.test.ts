@@ -70,7 +70,7 @@ import { ownLocation, placeTarget, type SubagentLocator } from "../../plugins/su
 import { Terminals } from "../../plugins/terminals/contract.ts";
 import type { TerminalEvent } from "../../plugins/terminals/protocol.ts";
 import { conversationConfinement, type ExecutionEnvironments } from "../../src/runtime/worker.ts";
-import { holdWith, poll, startFixture, until } from "./helpers.ts";
+import { holdWith, poll, posixModes, startFixture, until } from "./helpers.ts";
 
 const slayer = { type: "ssh" as const, host: "slayer.example" };
 const box = {
@@ -161,7 +161,8 @@ test("sandbox secrets: stored 0600, listed without values, sent only to allowed 
 			{ value: "ghp_secret", hosts: ["*.github.com"], preset: "github" },
 			allow,
 		);
-		assert.equal(statSync(secretsPath(directory)).mode & 0o777, 0o600);
+		// Windows carries no POSIX mode bits (helpers.ts posixModes); the secrets file is still written by the product.
+		if (posixModes) assert.equal(statSync(secretsPath(directory)).mode & 0o777, 0o600);
 		const listed = await listSecrets(directory, "box1");
 		assert.deepEqual(listed, [
 			{ name: "GITHUB_TOKEN", hosts: ["*.github.com"], preset: "github", setAt: listed[0]!.setAt },
@@ -188,7 +189,8 @@ test("sandbox secrets: stored 0600, listed without values, sent only to allowed 
 
 test("p2-sandbox.sh check reports the host as the manager expects", () => {
 	const report: unknown = JSON.parse(
-		execFileSync("sh", [new URL("p2-sandbox.sh", sandboxDir).pathname, "check"], { encoding: "utf8" }),
+		// fileURLToPath, not URL.pathname: the latter answers /C:/... - a path no shell on Windows opens.
+		execFileSync("sh", [fileURLToPath(new URL("p2-sandbox.sh", sandboxDir)), "check"], { encoding: "utf8" }),
 	);
 	assert(compile(LauncherCheckSchema).check(report), JSON.stringify(report));
 });
