@@ -4,11 +4,17 @@
 # unit it can judge is the suite's totals. This is a gate on "did the suite get worse", not a list of excused files - a
 # file that fails is still a failure, and the number below says how many the suite is known to have.
 #
-# Measured on ubuntu-latest, node 26.13.1, pi-env daemon built by `npm run build:daemon`, four runs:
+# Measured on ubuntu-latest, node 26.13.1, pi-env daemon built by `npm run build:daemon`, five runs:
 #   49083139224 @42530d07d  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49087214011 @934955d57  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49087554616 @12610d018  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49088315045 @32a15968e  {tests:1129, pass:1127, fail:1, skipped:0, todo:1}
+#   49096355443 @331c6f2ec  {tests:1129, pass:1127, fail:1, skipped:0, todo:1}
+#   49097565491 @811aa7a7d  {tests:1129, pass:1128, fail:0, skipped:0, todo:1}
+#
+# `todo 1` is ERNDL-1182, a Chord regrant that lets a call under way fail `unavailable`; the test carries a todo marker and
+# its rejection is printed in the recap without being counted as a failure. It is the one line here that no p3 change can
+# move, and it is visible on every run.
 #
 # fail is recorded at the MAXIMUM observed (2), not at the best run, because the difference between the two failures is not
 # a fix: `kills a session worker that does not stop along with its server, by the pids the server answers` failed with
