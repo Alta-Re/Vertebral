@@ -17,7 +17,13 @@ on:
 # Inside this workflow a newer dispatch used to supersede an older one, and that killed a measurement at 20 minutes: run
 # 49002748272's browser job was cancelled at 17:36:22, one minute after the next dispatch landed. A lane that only runs on
 # schedule and dispatch, and takes 25 minutes, is not protected by cancelling itself - it is prevented from ever finishing
-# when anyone is working on it. Superseding is now off: runs queue, and timeout-minutes still bounds a stuck one.
+# when anyone is working on it. Superseding is now off: timeout-minutes still bounds a stuck one.
+#
+# cancel-in-progress: false stops a run being killed to make room, but it does not make the group a queue of arbitrary
+# depth: the group holds one running and one pending run, and a further dispatch cancels the pending one. Measured
+# 2026-12-13: 49143869698 (@86917a0df) running, 49146518808 (@0ec112d68) pending, and the next dispatch 49147366916
+# (@39394cc4a) left 49146518808 completed/cancelled one second later. So dispatch once and read the result; a later
+# commit's run measures its ancestors too, which is why the cancelled run cost nothing here.
 concurrency:
   group: p2-verify
   cancel-in-progress: false
