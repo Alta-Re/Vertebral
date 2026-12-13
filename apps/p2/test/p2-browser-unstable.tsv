@@ -24,3 +24,7 @@ test/p2/terminal-reconnect.test.ts	FAILED one of two passes in 49086757526 at c6
 #   (measured n=1 in the p3-verify p2-terminals job twice, and n=2 for terminal-clipboard in the same job) and failed one pass
 #   of two inside the 251-file browser lane, on "a dropped terminal socket is replaced", at 50 s. So the oscillation is
 #   pool-shaped until proven otherwise, and it is named here rather than left in the flaky tally where nothing is printed.
+test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147; quarantined in the non-browser lane since 31fd1ad1e for the same churn
+# ^ Two lanes, one file, one reason: it fails on a different member each run. The non-browser row has been quarantined since
+#   31fd1ad1e; this lane's linux row said f=1 and the file passed, so the row is gone and the file is named here instead of
+#   being called fixed. `dev.test.ts` in the non-browser baseline is untouched.

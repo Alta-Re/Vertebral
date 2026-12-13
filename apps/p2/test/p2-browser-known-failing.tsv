@@ -35,7 +35,6 @@
 # here carries an os= list. Rows are NOT written yet: 13 Linux files sat at exactly 60000ms, the per-test bound,
 # and a bound is not a behaviour. The lane runs --test-timeout=300000 and re-measures them before any row lands.
 test/p2/codemode.test.ts	FAIL f=1		os=linux
-test/p2/dev.test.ts	FAIL f=1		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=1		os=linux
 test/p2/ui-chat-controls.test.ts	FAIL f=2	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
@@ -58,7 +57,7 @@ test/p2/ui-incoming.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
 test/p2/ui-mobile-fixes.test.ts	FAIL f=2		os=linux
 test/p2/ui-sandboxes.test.ts	FAIL f=1		os=linux
-test/p2/ui-sidebar.test.ts	FAIL f=1	["shows an item's action in place of its age on hover and keyboard focus, its long name cut before them"]	os=linux
+test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
@@ -140,6 +139,10 @@ test/p2/workspace.test.ts	FAIL n=p=1 f=1	["workspace plugin (fake provider, temp
 # is the two-consecutive-runs rule; a row lower in only one run is left at its maximum.
 #   tool-ui-example          f=2 -> f=1    (f=1 in both)
 #   ui-chat-controls         f=3 -> f=2    (f=2 in both; the two names left are the measured set)
-#   ui-sidebar               f=2 -> f=1    (f=1 in both; the surviving name is the measured one)
+#   ui-sidebar               f=2 -> f=1    (f=1 in both; the surviving name is the measured one) - REVERSED at a149e0147:
+#                            f=2 again, with a different name ("drags with a mouse: ..."). Two lower runs did not hold, so the
+#                            row goes back to the maximum observed and its names cell is left empty as a churning file's must
+#                            be. A count that falls while the cause is untouched is churn, not progress; a count is lowered by
+#                            a fix, and by nothing else.
 #   ui-transcript-stability  f=2 -> f=1    (f=1 in both)
 #   ui-mobile-fixes          f=2, NOT lowered: f=2 at 73f764491 and f=1 at 42530d07d is one run each way.
