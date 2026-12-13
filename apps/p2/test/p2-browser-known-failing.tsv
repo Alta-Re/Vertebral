@@ -73,6 +73,9 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   project-coordinators               win32 row DELETED: the coordinator's tool list omitted powershell, which Windows
+#                                       offers every agent working there; its second failure was the first one aborting a
+#                                       test before the session it lists existed. 12 pass / 0 fail, three times.
 #   relocate                           win32 row DELETED: four `pwd` comparisons against a fixture directory - bash prints
 #                                       /tmp/p2-test-XXXX/... where the machine holds C:/Users/.../Temp/p2-test-XXXX/...
 #                                       sameDirectory() compares the unique tail (as agent-plugins does). 14 pass / 0 fail x3.
@@ -170,7 +173,6 @@ test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
-test/p2/project-coordinators.test.ts	FAIL n=p=10 f=2	["only orchestrates, with its project in its prompt; other sessions keep their tools","starts sessions in its project without naming it, and lists its project first"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
 test/p2/proxy-marker.test.ts	HANG	[]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32

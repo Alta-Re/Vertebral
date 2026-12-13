@@ -107,8 +107,11 @@ describe("project coordinators", () => {
 	it("only orchestrates, with its project in its prompt; other sessions keep their tools", async () => {
 		const chat = await holdWith(owner, Chat, { session: coordinator, conversation: 1 }, ...CHAT_PARTICIPANT);
 		const tools = ["conversations", "codemode", "history_search", "history_read", "history_handoff"];
+		// Windows offers powershell to every agent working there (familiar.test.ts, subagents.test.ts): the coordinator's
+		// tool set is the same list plus the shell its machine has.
+		const offered = process.platform === "win32" ? [...tools, "powershell"] : tools;
 		const agent = agentOf(await until(chat.view, (view) => Array.isArray(agentOf(view)?.modelTools)));
-		assert.deepEqual([agent?.modelTools, agent?.tools], [tools, tools]);
+		assert.deepEqual([agent?.modelTools, agent?.tools], [offered, offered]);
 		await chat.send({ text: "hello coordinator", requestId: "hello" }, BACKGROUND_CONTEXT);
 		const answered = await until(chat.view, (view) => JSON.stringify(view).includes("Echo: hello coordinator"));
 		assert.match(sections(answered)["project-coordinator"] ?? "", /coordinator of the project "app"/);
