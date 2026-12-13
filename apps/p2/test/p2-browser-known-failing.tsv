@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   chat-mode-fixture, workspace       win32 rows DELETED: both were stale. chat-mode-fixture reads 4 pass / 0 fail (the row
+#                                       recorded 3 and 1) and workspace 1 pass / 0 fail, three times each.
 #   tui                                win32 row DELETED: two POSIX-mode assertions on config.json and its directory, guarded by
 #                                       helpers.ts posixModes. 6 pass / 0 fail, three times.
 #   lifecycle                          win32 row DELETED: Windows has no SIGKILL - process.kill ends the process and it reports
@@ -150,7 +152,6 @@ test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
-test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
@@ -182,7 +183,6 @@ test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new an
 test/p2/ui-views.test.ts	FAIL n=p=5 f=1	["comments on selected text and draws over a pane"]	os=win32
 test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload"]	os=win32
 test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
-test/p2/workspace.test.ts	FAIL n=p=1 f=1	["workspace plugin (fake provider, temporary git repository)"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
 # recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which
