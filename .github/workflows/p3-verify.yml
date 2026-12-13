@@ -101,6 +101,7 @@ jobs:
           # Times the two waits before a worker's fork and the fork's own boot to `ready` (worker-process.ts, local-runner.ts):
           # the mark that says where a session worker's 9-10 s to go live is spent. Solo only, so the numbers are readable.
           P3_TIME_WORKERS: "1"
+          P3_TIME_LOG: ${{ runner.temp }}/p3-timing.log
         run: |
           set +e
           SCRIPT=$(node -p 'require("./apps/p3/package.json").scripts.test')
@@ -122,6 +123,13 @@ jobs:
             echo '```'
             echo "Same file, no other file running beside it. If it passes here and fails in the suite, the difference is"
             echo "contention and the lane is what is wrong; if it fails here too, the product is."
+            if [ -s "$RUNNER_TEMP/p3-timing.log" ]; then
+              echo ""
+              echo "Where a worker's time before it is live goes:"
+              echo '```'
+              cat "$RUNNER_TEMP/p3-timing.log"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Two starts timed side by side, because "the busy port takes 23 s" has two possible halves and they need different

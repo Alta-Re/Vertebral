@@ -5,6 +5,7 @@
 // it reported lands after it.
 
 import { type ChildProcess, type ForkOptions, fork, type SpawnOptions } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, type IpcPort, ipcLink, type Link, type ReloadReport, reportError } from "@vertebral/p3/v1";
 import type { PluginScript, RolloutHost, ServerRuntime, ToWorker } from "@vertebral/p3/v1/server";
@@ -225,9 +226,11 @@ export class WorkerProcess {
 			case "ready":
 				clearTimeout(this.#startTimer);
 				if (process.env.P3_TIME_WORKERS === "1") {
-					console.error(
-						`${new Date().toISOString()} p3 timing: worker ${this.#session} ready ${Date.now() - this.#forkedAt} ms after its fork`,
-					);
+					const line = `${new Date().toISOString()} p3 timing: worker ${this.#session} ready ${Date.now() - this.#forkedAt} ms after its fork\n`;
+					// A file: this process is a child of the test, whose stderr the command's tests drop on a pass.
+					const into = process.env.P3_TIME_LOG;
+					if (into === undefined) console.error(line.trimEnd());
+					else appendFileSync(into, line);
 				}
 				if (this.status === "starting") this.status = "running";
 				// A plugin that failed at the start runs nothing.
