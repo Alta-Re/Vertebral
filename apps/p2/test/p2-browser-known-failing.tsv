@@ -33,6 +33,8 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   fetch, dev-modules                 win32 rows DELETED: stale - both pass now, measured on Windows with node 22, whole
+#                                       file, three times each (fetch 1/0; dev-modules 3/0 where the row named 2 tests).
 #   harness-models                     win32 row DELETED: stale, not fixed by this change - e973f137d (the wait for a
 #                                       configuration used an unref'd timer) and 0cb1f57c0 already fixed it. 4 pass / 0 fail,
 #                                       three times, node 22 on Windows; the file now holds 4 tests where the row named 2.
@@ -95,13 +97,11 @@ test/p2/backup-radius.test.ts	FAIL n=p=2 f=1	["stops uploading when Radius refus
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
-test/p2/dev-modules.test.ts	FAIL n=p=2 f=1	["load hooks hash actual project/workspace sources; only loaded content changes require restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/devices.test.ts	FAIL n=p=5 f=4	["npm run owner-link mints a private fragment link from the running device path without a browser","owner invitations are private, one use, bounded and expire after ten minutes; cookies survive restart","signed cookies expire, logout persists, all-device rotation invalidates cookies and legacy key cookies cannot forge","the data directory is private: the server makes it 0700 and its owner key 0600"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
 test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, revisions are canonical, sessions are lazy"]	os=win32
 test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
-test/p2/fetch.test.ts	FAIL n=p=1 f=1	[]	os=win32
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
 test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]	os=win32
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
