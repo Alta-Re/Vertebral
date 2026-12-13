@@ -14,3 +14,7 @@ test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 test/p2/voice-ui.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 test/p2/ui-haptics.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 11s
 test/p2/ui-inline-artifacts.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 70s
+test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a
+# ^ identical product code in both runs: 8c440998a changed only p2-browser-known-failing.tsv and COVERAGE.md, so the file's
+#   own verdict moved under a different pool composition (FAIL 1 of 2 passes... measured f=1 with the describe failing).
+#   Its terminal test also skips for the missing pi-env daemon, same gap as ui-command-menu-workspace.
