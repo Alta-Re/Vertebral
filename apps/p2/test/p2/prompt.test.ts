@@ -60,7 +60,9 @@ describe("prompt resources (fake provider)", () => {
 		const view = await until(chat.view, (value) => Boolean(sections(value)["agents-md"]));
 		const prompt = sections(view);
 		assert.match(prompt.app ?? "", /running inside Pi \(p2/);
-		assert.match(prompt.app ?? "", new RegExp(fixture.dataDir.replaceAll("/", "\\/")));
+		// The path itself, compared as text: a Windows path is not a regular expression ("\\data" reads as a digit
+		// followed by "ata"), and this assertion only passed because a POSIX path has no backslashes in it.
+		assert.ok(prompt.app?.includes(fixture.dataDir), prompt.app);
 		assert.match(prompt["agents-md"] ?? "", /Global rule: be brief\.[\s\S]*Project rule: use tabs\./);
 		assert.match(prompt.skills ?? "", /<name>deploy<\/name><description>Deploys the app\.<\/description>/);
 		assert.match(prompt.preamble ?? "", /coding assistant/);
@@ -68,8 +70,11 @@ describe("prompt resources (fake provider)", () => {
 
 	it("applies edits without restarting the worker", async () => {
 		await writeFile(join(fixture.workspace, "AGENTS.md"), "Project rule: use spaces.");
-		// The watch reloads; the next generation renders the new text.
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		// The watch reloads; the next generation renders the new text. The local observer polls every 2000 ms as a
+		// fallback (promptObserver, fallbackMs), and a change it reports only reaches a prompt the turn after it, so
+		// the wait is set above that bound rather than below it: a 500 ms wait sent the turn before the reload landed
+		// and no later turn ever came, which is what timed out on Windows. Measured on linux the same wait is 500 ms.
+		await new Promise((resolve) => setTimeout(resolve, 3000));
 		await chat.send({ text: "again", requestId: "2" }, BACKGROUND_CONTEXT);
 		await until(chat.view, (value) => /use spaces/.test(sections(value)["agents-md"] ?? ""));
 	});

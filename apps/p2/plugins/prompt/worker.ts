@@ -52,12 +52,17 @@ import { expandPrompt } from "./templates.ts";
  * itself. A remote session loads its skills from its environment's `~/.pi/p2/skills`.
  */
 export function appGuide(app: string, dataDir: string, env?: string | null): string {
+	// Quoted, not escaped: the prompt is read by an agent, which must see the path as it is. JSON.stringify doubles
+	// every backslash on Windows, so an agent was told to look in "C:\\Users\\mikel\\..." - a path that prints
+	// wrong and reads wrong, though the intent was only to set the path apart. Measured on Windows: the app guide
+	// carried "C:\\\\00_Workspace\\\\02_Vertebral\\\\apps\\\\p2\\\\".
+	const quote = (value: string) => `"${value}"`;
 	const skills = env
-		? `${JSON.stringify("~/.pi/p2/skills")} on the remote environment "${env}"`
-		: JSON.stringify(join(dataDir, "skills"));
+		? `${quote("~/.pi/p2/skills")} on the remote environment "${env}"`
+		: quote(join(dataDir, "skills"));
 	return `You are running inside Pi (p2, the plugin-based Pi Mobile).
-Application source and documentation: ${JSON.stringify(app)} (not the session cwd). For app changes, first read docs/handoff.md and docs/p2-notes.md there; plugins live in plugins/<name>/. Read them only when working on the app itself.
-Private configuration/data: ${JSON.stringify(dataDir)}. Models: ${JSON.stringify(join(dataDir, "models.json"))}; settings: ${JSON.stringify(join(dataDir, "settings.json"))}; global instructions: ${JSON.stringify(join(dataDir, "AGENTS.md"))}; skills: ${skills}. Before editing, read ${JSON.stringify(join(app, "README.md"))}'s Configuration section and plugins/models/model-config.ts or src/runtime/settings.ts under the app directory. Valid configuration changes hot-reload; in-flight requests keep their captured configuration.
+Application source and documentation: ${quote(app)} (not the session cwd). For app changes, first read docs/handoff.md and docs/p2-notes.md there; plugins live in plugins/<name>/. Read them only when working on the app itself.
+Private configuration/data: ${quote(dataDir)}. Models: ${quote(join(dataDir, "models.json"))}; settings: ${quote(join(dataDir, "settings.json"))}; global instructions: ${quote(join(dataDir, "AGENTS.md"))}; skills: ${skills}. Before editing, read ${quote(join(app, "README.md"))}'s Configuration section and plugins/models/model-config.ts or src/runtime/settings.ts under the app directory. Valid configuration changes hot-reload; in-flight requests keep their captured configuration.
 Keep auth.json, owner keys/tokens and session data private. Never print, publish or commit credentials.`;
 }
 
