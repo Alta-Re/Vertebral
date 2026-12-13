@@ -15,12 +15,14 @@ import { SESSIONS_OWNER, type Session, Sessions, type SessionsOwner } from "../.
 import { expectChord, type Fixture, holdWith, settled, startFixture, until } from "./helpers.ts";
 
 /** One group per folder of the sessions it reads (`cwd` only), named by the folder's last segment. */
+// Grouped by folder, in the machine's own separators: a linux path splits on "/" and a Windows path on "\\" (the
+// script text needs "\\" for a regex to hold one backslash).
 const BY_FOLDER = `const groups = new Map();
 for (const s of sessions) {
 	if (!groups.has(s.cwd)) groups.set(s.cwd, []);
 	groups.get(s.cwd).push(s.id);
 }
-return { layout: "groups", groups: [...groups].map(([cwd, members]) => ({ key: cwd, name: cwd.split("/").pop(), members })) };`;
+return { layout: "groups", groups: [...groups].map(([cwd, members]) => ({ key: cwd, name: cwd.split(/[\\\\/]/).pop(), members })) };`;
 
 /** Sends `text` in a session's main conversation and waits until its answer is indexed (the fake model echoes). */
 async function say(owner: ReturnType<Fixture["browser"]>, session: string, text: string): Promise<void> {

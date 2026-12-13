@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   rollups                            win32 row DELETED: the test's own rollup script split cwd on "/" only, so on Windows the
+#                                       folder name came out as the whole path. 12 pass / 0 fail, three times.
 #   socket-limits                      win32 row DELETED: the server terminated a socket it was already closing, discarding
 #                                       ws's 1009 close frame, so the client read 1006 (abnormal closure). Product fixed in
 #                                       src/hosts/socket-limits.ts: 2 pass / 0 fail, three times, 1009 both passes.
@@ -145,7 +147,6 @@ test/p2/proxy-marker.test.ts	HANG	[]	os=win32
 test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after a real move","PowerShell is offered to each agent working on Windows, independently","a workspace follows a move made while it activates, and retries a failed reopen","conversations on different machines run concurrently, one connection per machine","the session moves to another machine; a subagent with its own location stays on its own"]	os=win32
 test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]	os=win32
 test/p2/remote-env-keys.test.ts	FAIL n=p=0 f=3	["remote proxy owner may upload and generate SSH keys; guests cannot","remote relay owner may upload and generate SSH keys; guests cannot","remote token owner may upload and generate SSH keys; guests cannot"]	os=win32
-test/p2/rollups.test.ts	FAIL n=p=11 f=1	["saves a rollup and runs it once, recording what it read"]	os=win32
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
 test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
