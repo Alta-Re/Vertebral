@@ -5,7 +5,7 @@
 // disposable data, every test makes its own sessions.
 
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@p2/app/v1";
@@ -403,23 +403,6 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 						modifiers: 4,
 					});
 				await guest.wait(`${OPEN} && ${TITLES}.includes('Switch session…')`);
-				// TEMPORARY (measuring the guest grant on a linux runner, where this line times out and it does not here): what
-				// the guest's page actually holds when the menu is open - every command title it was given, the menu's
-				// own presence, and the workspace button the same `Writable` predicate shows. Gated on P2_MENU_DEBUG=1, which no
-				// lane sets except the step that is running this probe.
-				if (process.env.P2_MENU_DEBUG === "1") {
-					const seen = await guest.evaluate<string[]>(TITLES);
-					const aria = await guest.evaluate<string[]>(
-						`[...document.querySelectorAll('button[aria-label]')].map((b) => b.getAttribute('aria-label')).slice(0, 30)`,
-					);
-					appendFileSync(
-						process.env.P2_MENU_DEBUG_LOG ?? `${process.cwd()}/p2-menu-debug.log`,
-						`mode=${mode} titles=${JSON.stringify(seen)} aria=${JSON.stringify(aria)}\n`,
-					);
-					// The first open prints before the test's own wait, so the record shows what the page held at that instant. The
-					// second open this probe used to print has answered its question (a menu opened two seconds later had the
-					// commands) and is gone, so the wait below judges the fix instead of being worked around by it.
-				}
 				if (mode === "full") await guest.wait(`${TITLES}.includes('Browse files')`);
 				else await new Promise((resolve) => setTimeout(resolve, 500));
 				const titles = await guest.evaluate<string[]>(TITLES);

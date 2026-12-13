@@ -38,7 +38,6 @@ test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/loopback-join.test.ts	FAIL f=1		os=linux
 test/p2/tool-ui-example.test.ts	FAIL f=1		os=linux
 test/p2/ui-chat-controls.test.ts	FAIL f=2	["keeps an unsent draft and its files while navigating and relocates through both cwd entries without losing history","shows one canonical toolbar, opens model/cost/share from the footer, and counts separate browser pages"]	os=linux
-test/p2/ui-command-menu-workspace.test.ts	FAIL f=1		os=linux
 # ^ Measured 2026-12-13, the one failure is the guest test, and it is order-dependent rather than a missing capability or a
 #   bound: its workspace group is filtered by useCanWrite(session) (plugins/workspace/commands.tsx:41), and the guest's menu
 #   comes out as one of these two, measured on node 22 with CHROMIUM_BIN set:
