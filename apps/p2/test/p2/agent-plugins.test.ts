@@ -137,8 +137,10 @@ describe("the agent's plugins", () => {
 		const { fixture, owner, session, chat, root } = await start(true);
 		// The skill is listed for this conversation (it works on the server's machine), from the plugin's own files.
 		await call(chat, "codemode", "return await tools.view_list({});");
+		// The location is shown in the machine's own separators: a linux path has "/" and a Windows path "\" throughout.
+		const skills = (sections(chat.view.value).skills ?? "").replaceAll("\\", "/");
 		assert.match(
-			sections(chat.view.value).skills ?? "",
+			skills,
 			/<name>writing-p2-plugins<\/name>.*<location>[^<]*plugins\/agent-plugins\/skills\/writing-p2-plugins\/SKILL\.md</,
 		);
 		assert.equal(sections(chat.view.value)["p2-plugins"], undefined, "no hint on the server's machine");
@@ -167,7 +169,12 @@ describe("the agent's plugins", () => {
 			`bash ${JSON.stringify({ command: `cp -r ${JSON.stringify(EXAMPLE)} counter && pwd` })}`,
 		);
 		assert.equal(copied?.toolName, "bash");
-		assert.match(textOf(copied), new RegExp(root.replaceAll("/", "\\/")));
+		// `pwd` is the shell's own answer, in its own separators and its own mount: on this host it prints
+		// /tmp/p2-test-XXXX/data/plugins where the machine names the same directory C:\Users\...\Temp\p2-test-XXXX\data\plugins.
+		// So the check is on the fixture's own tail - unique per test - with both sides in one separator form.
+		const tail = root.replaceAll("\\", "/").split("/").slice(-3).join("/");
+		const printed = textOf(copied).trim().replaceAll("\\", "/");
+		assert.ok(printed.endsWith(tail), `${printed} should end with ${tail}`);
 		assert.ok(existsSync(join(root, "counter", "server.ts")), "the subagent's tools act on the server's files");
 		const applied = await builder("reload_plugins {}");
 		assert.equal(applied?.toolName, "reload_plugins");

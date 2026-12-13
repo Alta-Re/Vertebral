@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   agent-plugins                      win32 row DELETED: two path comparisons written for POSIX - a skill location rendered in
+#                                       the machine's backslashes, and `pwd` answering /tmp/... where the machine says
+#                                       C:\Users\...\Temp\.... 7 pass / 0 fail, three times.
 #   files                              win32 row DELETED: an uploaded file's 0600 assertion again (0o666 here); the paths, the
 #                                       marking and the inlined image all held. 9 pass / 0 fail, three times.
 #   outbox                             win32 row DELETED: the fixture kept an accepted message shown for 50 ms and then asserted
@@ -119,7 +122,6 @@ test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
-test/p2/agent-plugins.test.ts	FAIL n=p=7 f=1	["a subagent at local:<root> writes the example with the coding tools and applies it"]	os=win32
 test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
