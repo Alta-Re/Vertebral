@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   tui-p11, workspace-environment    win32 rows DELETED: both stale. tui-p11 reads 15 pass / 0 fail (row: 14 and 1) and
+#                                       workspace-environment 4 pass / 0 fail, three times each.
 #   tui-actions, tui-settings         win32 rows DELETED: suspend is SIGTSTP and is refused on Windows (asserted as the
 #                                       refusal), and prefs.json's 0600 is a POSIX mode. 4/0 and 7/0, three times each.
 #   chat-mode-fixture, workspace       win32 rows DELETED: both were stale. chat-mode-fixture reads 4 pass / 0 fail (the row
@@ -168,7 +170,6 @@ test/p2/relocate-worker.test.ts	FAIL n=p=0 f=5	["PowerShell detects again after 
 test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: references stay live, tools, prompt and workspace follow","moves following subagents with the session, not one with its own location","restarts a worker that cannot follow the move in place"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
-test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=win32
 test/p2/ui-agents.test.ts	FAIL n=p=4 f=1	["shows a subagent's own cwd and opens its workspace panel there"]	os=win32
 test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
 test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot, a bot's sheet, a session's link form"]	os=win32
@@ -182,7 +183,6 @@ test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
 test/p2/ui-views.test.ts	FAIL n=p=5 f=1	["comments on selected text and draws over a pane"]	os=win32
 test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload"]	os=win32
-test/p2/workspace-environment.test.ts	FAIL n=p=3 f=1	["a root inside a repository lists changes and commits relative to itself, and opens them"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
 # recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which
