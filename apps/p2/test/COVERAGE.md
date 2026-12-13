@@ -3,6 +3,20 @@
 Measured, not remembered. This file exists because "251 test files pass" was repeated — by me — while 63 of those files
 ran no tests at all and were recorded as OK.
 
+## Before any measurement: which node
+
+The gate runs **node 22** (.github/workflows/p2-verify.yml); this host runs node 24. They are not the same engine for
+timing-dependent code, and one recorded "Linux failure" was nothing of the kind: harness-models waited for a bound with
+AbortSignal.timeout, whose timer is unref'd, so on node 22 a call waiting for a model configuration was the only pending
+work, node drained the loop instead of firing the bound, and the reporter failed the test at 1.6 ms with "Promise
+resolution is still pending but the event loop has already resolved". Node 24 hid it for the whole campaign.
+
+A local measurement is a measurement on node 24 unless it says otherwise. To measure what the gate measures:
+
+    npx -y node@22 --import ./src/source.ts --test --test-concurrency=1 --test-timeout=120000 --test-force-exit       --test-reporter=spec test/p2/<file>.test.ts
+
+State the major with every number in this file. A "Linux only" or "CI only" failure gets this run before any diagnosis.
+
 ## Measured 2026-12-12, node 24, no Chromium on the host, browser tests off
 
 | | files |
