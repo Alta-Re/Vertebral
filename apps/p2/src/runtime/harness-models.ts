@@ -54,9 +54,16 @@ export function harnessModels(source: ModelSource, waitMs = CONFIGURATION_WAIT_M
 	const ready = async (signal: AbortSignal | undefined): Promise<Models> => {
 		const models = now();
 		if (models !== undefined) return models;
-		const timeout = AbortSignal.timeout(waitMs);
+		// Not AbortSignal.timeout: its timer is unref'd, so a call waiting on the bound is the only thing left to do and
+		// node drains the loop instead of firing it - the wait then outlives the process, and on node 22 a test that
+		// waits for the bound fails with "Promise resolution is still pending but the event loop has already resolved"
+		// at 1.6 ms, as if it had not waited at all. A plain timer is ref'd: the wait itself keeps the process alive.
+		const bound = new AbortController();
+		const timer = setTimeout(() => bound.abort(new Error(`${waitMs} ms elapsed`)), waitMs);
 		try {
-			const waited = await source.present(signal === undefined ? timeout : AbortSignal.any([signal, timeout]));
+			const waited = await source.present(
+				signal === undefined ? bound.signal : AbortSignal.any([signal, bound.signal]),
+			);
 			now();
 			return waited;
 		} catch (error) {
@@ -65,6 +72,8 @@ export function harnessModels(source: ModelSource, waitMs = CONFIGURATION_WAIT_M
 				`No model configuration installed (models plugin) for ${Math.round(waitMs / 1000)} s: ${source.diagnose()}`,
 				{ cause: error },
 			);
+		} finally {
+			clearTimeout(timer);
 		}
 	};
 	return new Proxy({} as Models, {
