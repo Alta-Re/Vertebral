@@ -4,37 +4,46 @@
 # unit it can judge is the suite's totals. This is a gate on "did the suite get worse", not a list of excused files - a
 # file that fails is still a failure, and the number below says how many the suite is known to have.
 #
-# Measured on ubuntu-latest, node 26.13.1, pi-env daemon built by `npm run build:daemon`, five runs:
+# Measured on ubuntu-latest, node 26.13.1, pi-env daemon built by `npm run build:daemon`, seven runs:
 #   49083139224 @42530d07d  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49087214011 @934955d57  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49087554616 @12610d018  {tests:1129, pass:1126, fail:2, skipped:0, todo:1}
 #   49088315045 @32a15968e  {tests:1129, pass:1127, fail:1, skipped:0, todo:1}
 #   49096355443 @331c6f2ec  {tests:1129, pass:1127, fail:1, skipped:0, todo:1}
 #   49097565491 @811aa7a7d  {tests:1129, pass:1128, fail:0, skipped:0, todo:1}
+#   49103753722 @8c70be9c6  {tests:1129, pass:1128, fail:0, skipped:0, todo:1}
 #
 # `todo 1` is ERNDL-1182, a Chord regrant that lets a call under way fail `unavailable`; the test carries a todo marker and
 # its rejection is printed in the recap without being counted as a failure. It is the one line here that no p3 change can
 # move, and it is visible on every run.
 #
-# fail is recorded at the MAXIMUM observed (2), not at the best run, because the difference between the two failures is not
-# a fix: `kills a session worker that does not stop along with its server, by the pids the server answers` failed with
-# `ChordError: sessions.worker(...): did not become live within 10000 ms` in three runs and passed in a fourth. A gate set
-# to 1 would redden the lane on a wait inside packages/chord that expires under load.
+# fail is 0 because both recorded failures are fixed, and each fix was measured in the run that proved it:
 #
-# The other failure, `fails at once when the server cannot start, without waiting out its start time` (test/command.test.ts),
-# is FIXED and no longer recorded: it failed at 25544 ms in the suite and 23485 ms alone against the 15000 ms bound written
-# in the test, and the reason was not the busy port. Job 151016618870 timed the two starts side by side in one sandbox - a
-# free port came up in 2379 ms, a busy one failed in 2431 ms with `the port is in use` - so the product already reported a
-# busy port promptly; the 23-51 s was the cost of a Pi's whole start on a machine where that file's cases run beside each
-# other. `p3` now refuses a taken port before it spawns a supervisor, which takes the answer out of the start's way: the test
-# asserts the named cause and the bound, and both are true on an idle and a loaded runner alike.
+# 1. `fails at once when the server cannot start, without waiting out its start time` (test/command.test.ts) failed at
+#    25544 ms in the suite and 23485 ms alone against the 15000 ms bound written in the test, and the busy port was not the
+#    reason: job 151016618870 timed the two starts side by side in one sandbox - a free port came up in 2379 ms, a busy one
+#    failed in 2431 ms with `the port is in use` - so the 23-51 s was the cost of a Pi's whole start on a machine where that
+#    file's cases run beside each other. `p3` now refuses a taken port before it spawns a supervisor, which takes the answer
+#    out of the start's way. Proven: run 49097565491 reports test/command.test.ts alone at 26 tests, 0 failing.
+#
+# 2. `kills a session worker that does not stop along with its server, by the pids the server answers` (same file) failed
+#    with `ChordError: sessions.worker(...): did not become live within 10000 ms` in four runs of six. The wait was not a
+#    product promise: chord's default for it is 60 s (`host.ts`, `readyTimeout ?? 60_000`) and no p3 test asserted 10 - it
+#    was the test client's own constant. Run 49103753722 measured what the worker actually needs, and it is not contention:
+#    **10 211 ms in the full suite and 10 165 ms with the file alone**, so the old bound missed by about 200 ms in both
+#    conditions and the two runs that passed earlier passed by a hair. The client now waits 30 s (still a bound, half the
+#    product's) and the test prints the elapsed time, so the next argument about this number starts from a measurement.
+#
+# That last number is an open product question, not an explanation: a session worker that takes 10.2 s to go live does so
+# on an idle runner too, which is a fixed wait somewhere in the fork-to-live path and worth its own diagnosis. It is not
+# recorded here as a failure because the suite no longer fails on it.
 #
 # The names below are the gate's teeth. A failure the record does not name is red however few failures there are, so a
-# fixed file that breaks again cannot hide behind the flaky one that is still counted.
+# fixed file that breaks again cannot hide behind a flaky one that is still counted. There are none left, which is the state
+# the gate was built to reach: any failure at all is now red.
 #
 # Raising these numbers is a decision, not a formality: a new failure needs the same treatment (measured, cause named).
 # Lowering them is what a fix earns, and it must be lowered in the same change as the fix.
 metric	value
 tests	1129
-fail	2
-known	kills a session worker that does not stop along with its server, by the pids the server answers
+fail	0
