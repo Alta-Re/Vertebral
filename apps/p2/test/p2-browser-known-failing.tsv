@@ -73,6 +73,9 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   mcp                                win32 row DELETED: 11 failures, 0 assertion failures - every teardown failed EBUSY on the
+#                                       directory a just-closed stdio server had used as cwd, and every one succeeded 500 ms later
+#                                       (measured). Fixture teardown now retries, bounded, via helpers.ts rmRetrying. 17 pass / 0 fail x3.
 #   subagents                          win32 row DELETED: two POSIX-shaped expectations - bash-enabled tools gain powershell on
 #                                       win32, and a status path was matched as a regex. 13 pass / 0 fail, three times.
 #   remote-env-keys                   win32 row DELETED: one POSIX-mode assertion (438 !== 384; the identity file's 0600 reads
@@ -145,7 +148,6 @@ test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction 
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
-test/p2/mcp.test.ts	FAIL n=p=6 f=11	["a project's mcp.json: its servers run at its location for its session, it turns the owner's on and off there, refusals are reported","a reload of the plugin keeps the leases and the tools: the new supervisor starts what they use","a session's lock changes its leased servers live: only the picked ones, all again when unlocked","a view outlives its last reference by the linger: a worker re-taking it keeps its processes","a worker asking before its start is published waits: then it sets, or a newer generation refuses it","an invalid mcp.json keeps the last valid servers, also across a reload","another incarnation of the same generation takes the lease; the first one's calls are refused","editing mcp.json restarts a changed server and closes a removed one","generations: only the running current one sets and calls; an older view's end leaves the newer lease","owner config: valid servers load, invalid entries are reported and skipped","placement: environments not in envs.json fail; HTTP servers connect with host variables, per session when unshared, or ask to sign in"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
 test/p2/project-coordinators.test.ts	FAIL n=p=10 f=2	["only orchestrates, with its project in its prompt; other sessions keep their tools","starts sessions in its project without naming it, and lists its project first"]	os=win32

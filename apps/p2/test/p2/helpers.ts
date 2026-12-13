@@ -142,6 +142,24 @@ export const APP = fileURLToPath(new URL("../../", import.meta.url));
  */
 export const posixModes = process.platform !== "win32";
 
+/**
+ * Removes a directory that a just-closed fixture had handed to a child process (an MCP server's cwd) or a watcher.
+ * On Windows a handle can outlive the close that released it: measured in mcp.test.ts, all 11 first attempts failed
+ * EBUSY on a directory the plugin had already closed, and every one succeeded 500 ms later. A POSIX unlink does not
+ * care, so the retry costs nothing there and the wait is bounded here.
+ */
+export async function rmRetrying(path: string, tries = 40, delayMs = 50): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			rmSync(path, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			if (attempt >= tries) throw error;
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
+		}
+	}
+}
+
 export async function startFixture(
 	options: ServerOptions & {
 		/** settings.json written into the data directory before the server starts (keys read at the start: `telemetry`). */

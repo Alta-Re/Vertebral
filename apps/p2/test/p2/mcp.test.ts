@@ -4,7 +4,7 @@
 // the generation and incarnation fences, placement refusals, projects' mcp.json, where sessions work, environments
 // through a local pi-env daemon, a reload, guests. Reconnects: mcp-instances.test.ts.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -22,7 +22,19 @@ import type { ConnectEnv } from "../../plugins/mcp/environments.ts";
 import { mcpServerFacet } from "../../plugins/mcp/server.ts";
 import { Catalog, type Session, SessionLocks } from "../../plugins/sessions/contract.ts";
 import { type Child, ChildStore } from "../../plugins/subagents/contract.ts";
-import { APP, type Cell, expectChord, failureOf, holdWith, poll, settled, TEST, testHost, until } from "./helpers.ts";
+import {
+	APP,
+	type Cell,
+	expectChord,
+	failureOf,
+	holdWith,
+	poll,
+	rmRetrying,
+	settled,
+	TEST,
+	testHost,
+	until,
+} from "./helpers.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/mcp-server.mjs", import.meta.url));
 /** The pi-env daemon environments start servers through: `PI_ENV_DAEMON`, else the debug build of packages/env. */
@@ -170,7 +182,7 @@ async function mcpHost(
 			await until(manager.leases, (leases) => leases.length === 0);
 			await shutdown();
 		}
-		rmSync(root, { recursive: true, force: true });
+		await rmRetrying(root);
 	});
 	const running = (session: string, generation: number) =>
 		workerStates!.change(TEST, (draft) => {
