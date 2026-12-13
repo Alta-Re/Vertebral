@@ -142,10 +142,11 @@ test(
 			assert.match(steps[1] ?? "", /^word_count✗ empty text/);
 			// The detail: the tool's own, under the tool's words.
 			await browser.click("[data-testid=step] button");
-			await browser.wait("document.querySelector('[data-testid=word-count]')");
-			assert.equal(
-				await browser.evaluate("document.querySelector('.sheet-head h2').textContent"),
-				"Counted words in The quick brown fox",
+			// The detail opens beneath its own step row, inside the activity sheet, whose head keeps the call's meta (count and
+			// time) - not a sheet of its own titled with the tool's phrase. ui-activity.test.ts asserts that shape; here it is
+			// what makes the tool's Detail findable under the words it belongs to.
+			await browser.wait(
+				"document.querySelector('[data-testid=step] > .activity-detail [data-testid=word-count]') && document.querySelector('[data-testid=step] > button').getAttribute('aria-expanded')==='true'",
 			);
 			assert.equal(
 				await browser.evaluate("document.querySelector('[data-testid=word-count]').textContent"),
