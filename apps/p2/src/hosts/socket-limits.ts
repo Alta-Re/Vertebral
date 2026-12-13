@@ -18,8 +18,12 @@ export const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
  */
 export function limitedSocket(socket: WebSocket): WebSocketLike {
 	// A protocol error (an oversized frame: "Max payload size exceeded") is emitted as an `error` event, which would
-	// crash the server without a listener. The socket closes (1009); the link sees the close.
-	socket.on("error", () => socket.terminate());
+	// crash the server without a listener. The socket closes (1009); the link sees the close. Terminating here would
+	// discard that close frame - the client then reads 1006, an abnormal closure - so a socket already closing is left
+	// alone, as Chord's own upgrade handling does (packages/chord/src/node/http/upgrades.ts).
+	socket.on("error", () => {
+		if (socket.readyState !== socket.CLOSING) socket.terminate();
+	});
 	const unsent = new Set<{ readonly bytes: number }>();
 	const send = (data: Uint8Array<ArrayBuffer>): void => {
 		if (socket.readyState !== socket.OPEN) return;

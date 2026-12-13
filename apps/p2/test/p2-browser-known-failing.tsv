@@ -73,6 +73,11 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   socket-limits                      win32 row DELETED: the server terminated a socket it was already closing, discarding
+#                                       ws's 1009 close frame, so the client read 1006 (abnormal closure). Product fixed in
+#                                       src/hosts/socket-limits.ts: 2 pass / 0 fail, three times, 1009 both passes.
+#   chat-contracts                     win32 row DELETED: stale. Measured node 22 on this host, whole file, three times:
+#                                       6 pass / 0 fail each time (the file has one test more than the row recorded).
 #   ui-mobile-fixes                    win32 row DELETED: the confinement check compared a resolved path against the root
 #                                       with a literal slash, so on Windows every file the workspace panel opened was refused
 #                                       (Path leaves the working directory). Both sides are normalised now; 14 pass / 0 fail twice.
@@ -124,7 +129,6 @@ test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
-test/p2/chat-contracts.test.ts	FAIL n=p=5 f=1	["FileIndex ranks files and directories in the session directory, follows changes, refuses viewers"]	os=win32
 test/p2/chat-mode-fixture.test.ts	FAIL n=p=3 f=1	["gives a mention the chat no mention passed on yet, with authors, attachments and capped images"]	os=win32
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
@@ -145,7 +149,6 @@ test/p2/rollups.test.ts	FAIL n=p=11 f=1	["saves a rollup and runs it once, recor
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
 test/p2/session-start.test.ts	FAIL n=p=4 f=1	["tries a lost connection again, and gives up after six failures while connected"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
-test/p2/socket-limits.test.ts	FAIL n=p=1 f=1	["closes a connection that sends a frame over 1 MiB"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/subagents.test.ts	FAIL n=p=10 f=3	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
 test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
