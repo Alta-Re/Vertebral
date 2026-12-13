@@ -234,22 +234,30 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           cd apps/p2
+          # A run that exits non-zero here is not a gate, so it must not be silent either: the annotation is the same
+          # courtesy the p3 job pays, and the job name says what a green check means.
+          run_one() {
+            desc="$1"; shift
+            echo "=== $desc"
+            node scripts/test-suite.mjs "$@"
+            st=$?
+            echo "=== $desc exited $st"
+            if [ "$st" -ne 0 ]; then
+              echo "::warning title=$desc measured, not gated::exited $st - this job does not gate, and the counts are in the log"
+            fi
+          }
           # Each file alone, but judged against the real baseline: without --baseline this lane called
           # ui-command-menu-workspace a REGRESSION when its row is in the file, because "not in the baseline" was the only
           # thing it could say. Running alone and being unjudged are different facts and now look different.
           for name in terminal-agent-host terminal-clipboard terminal-reconnect terminal-tool terminals-host; do
-            echo "=== $name"
-            node scripts/test-suite.mjs --only="$name" --baseline=test/p2-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
-            echo "=== $name exited $?"
+            run_one "$name" --only="$name" --baseline=test/p2-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
           done
-          echo "=== ui-command-menu-workspace (browser)"
-          node scripts/test-suite.mjs --browser --only=ui-command-menu-workspace --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
-          echo "=== ui-command-menu-workspace exited $?"
+          run_one "ui-command-menu-workspace (browser)" --browser --only=ui-command-menu-workspace \
+            --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
           # These two need BOTH a daemon and a browser: they skip for "no pi-env daemon" in the browser lane and for
           # "no Chromium" in the non-browser lane, so neither p2 lane has ever run them. This job has both.
           for name in terminal-clipboard terminal-reconnect; do
-            echo "=== $name (browser)"
-            node scripts/test-suite.mjs --browser --only="$name" --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
-            echo "=== $name exited $?"
+            run_one "$name (browser)" --browser --only="$name" --baseline=test/p2-browser-known-failing.tsv \
+              --test-timeout=300000 --timeout=420 --reasons
           done
           exit 0
