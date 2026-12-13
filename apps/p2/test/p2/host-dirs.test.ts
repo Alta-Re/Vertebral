@@ -16,6 +16,7 @@ import {
 	serverDirectory,
 	sessionDirectory,
 } from "../../src/runtime/host-dirs.ts";
+import { posixModes } from "./helpers.ts";
 
 const temp = (t: { after: (fn: () => void) => void }) => {
 	const dir = mkdtempSync(join(tmpdir(), "p2-host-dirs-"));
@@ -35,11 +36,13 @@ test("lays out the server's and each session's directory, private, with the outb
 	assert.equal(session.outbox, undefined);
 	await server.close(context);
 	await session.close(context);
-	const mode = (path: string) => statSync(path).mode & 0o777;
-	assert.equal(mode(serverDirectory(data)), 0o700);
-	assert.equal(mode(sessionDirectory(data, "s1")), 0o700);
-	assert.equal(mode(hostStore(sessionDirectory(data, "s1"))), 0o600);
-	assert.equal(mode(hostStore(serverDirectory(data))), 0o600);
+	if (posixModes) {
+		const mode = (path: string) => statSync(path).mode & 0o777;
+		assert.equal(mode(serverDirectory(data)), 0o700);
+		assert.equal(mode(sessionDirectory(data, "s1")), 0o700);
+		assert.equal(mode(hostStore(sessionDirectory(data, "s1"))), 0o600);
+		assert.equal(mode(hostStore(serverDirectory(data))), 0o600);
+	}
 });
 
 test("refuses a data directory in the old layout", (t) => {

@@ -134,6 +134,14 @@ export type Fixture = {
 /** The p2 app directory, as the server tells facets (`Server.info.app`, `WorkerInit.app`). */
 export const APP = fileURLToPath(new URL("../../", import.meta.url));
 
+/**
+ * Whether this machine carries POSIX permission bits at all. Windows does not: it reports 0o666 for a file and for a
+ * directory alike, whatever mode the product sets, so an assertion about 0o600 or 0o700 there measures the platform
+ * rather than the product. Measured: a directory the product chmods 0700 (and passes elsewhere) reads 0o666 here. The
+ * privacy those bits name on Windows is the profile's ACL, which is the operator's, not the app's to set.
+ */
+export const posixModes = process.platform !== "win32";
+
 export async function startFixture(
 	options: ServerOptions & {
 		/** settings.json written into the data directory before the server starts (keys read at the start: `telemetry`). */

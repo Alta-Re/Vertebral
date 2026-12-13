@@ -33,6 +33,9 @@
 #                                       sidebar no longer renders (below). 73 -> 72.
 # 0 at the bound, 1 "regression", 2 improved, 3 fixed, 3 flaky. The lane's own words: "Known-failing but passing now".
 #   tool-ui-example, ui-incoming, web   the three linux rows are DELETED: the lane reports each fixed, and the win32 rows were
+#   host-dirs                          win32 row DELETED: the test ended with four assertions on POSIX modes (0700, 0600),
+#                                       and Windows carries none - it reports 0o666 for a directory the product chmods 0700,
+#                                       which is a fact about the machine. Layout and outbox asserted everywhere: 3/0 three times.
 #   locations                          win32 row DELETED: the assertion built a RegExp from a Windows path ("workspace"
 #                                       reads as a word character), so it could not match the text the product printed, which
 #                                       was right. Compared as text now: 2 pass / 0 fail, three times.
@@ -110,7 +113,6 @@ test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction 
 test/p2/envs.test.ts	FAIL n=p=2 f=1	["env configuration validates SSH fields, revisions are canonical, sessions are lazy"]	os=win32
 test/p2/familiar.test.ts	FAIL n=p=4 f=1	["offers only its tools and has its prompt; other sessions keep theirs"]	os=win32
 test/p2/files.test.ts	FAIL n=p=8 f=1	["attaches uploads to messages by ID, materialized on this machine: marked with their paths, images inline"]	os=win32
-test/p2/host-dirs.test.ts	FAIL n=p=2 f=1	["lays out the server's and each session's directory, private, with the outbox off"]	os=win32
 test/p2/lifecycle.test.ts	FAIL n=p=3 f=2	["records an unrequested exit as a notice and restarts the worker for its holders","restarts a crashed worker for its holders five times a minute; the sixth crash waits for Retry"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
