@@ -103,8 +103,11 @@ describe("subagents (fake provider)", () => {
 		const view = await until(sub.view, (value) => texts(value).includes("Echo: hello helper"));
 		// The sidebar lists the chosen tools; the agent also has `team` (`scope: "subagent"`), offered from the start.
 		const agent = view?.docs["pi.agent"] as { tools: string[]; modelTools: { add: string[] } };
-		assert.deepEqual(agent.tools, ["bash", "read", "team"]);
-		assert.deepEqual(agent.modelTools.add, ["team"]);
+		// On Windows the machine offers PowerShell on top of bash-enabled tools (plugins/powershell/worker.ts), and the
+		// familiar's row records the same rule: the offer follows the machine, not the chosen list.
+		const shell = process.platform === "win32" ? ["powershell"] : [];
+		assert.deepEqual(agent.tools, ["bash", "read", "team", ...shell]);
+		assert.deepEqual(agent.modelTools.add, ["team", ...shell]);
 		await sub.configure({ model: { provider: "faux", modelId: "faux-1" }, thinkingLevel: "off" }, BACKGROUND_CONTEXT);
 		await until(children.children, (value) => value?.[session]?.[0]?.thinkingLevel === "off");
 		await sub.send({ text: "direct child message", requestId: "direct" }, BACKGROUND_CONTEXT);
@@ -285,9 +288,10 @@ describe("a subagent spawned with its own cwd (fake provider)", () => {
 		await until(chat.view, (value) => texts(value).includes("Configured wt."));
 		await spawn({ action: "status" }, "status");
 		const status = await until(chat.view, (value) => Boolean(result(value, "status")));
-		assert.match(
-			(result(status, "status")?.content[0] as { text: string }).text,
-			new RegExp(`· in ${join(project, "worktree")}$`),
+		// The location is rendered in the machine's own separators, so it is compared as text: as a pattern, a Windows
+		// path's \w and \U read as escapes (locations.test.ts and prompt.test.ts).
+		assert.ok(
+			(result(status, "status")?.content[0] as { text: string }).text.endsWith(`· in ${join(project, "worktree")}`),
 		);
 
 		// Its bash ran in the worktree.

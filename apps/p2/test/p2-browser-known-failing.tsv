@@ -73,6 +73,8 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   subagents                          win32 row DELETED: two POSIX-shaped expectations - bash-enabled tools gain powershell on
+#                                       win32, and a status path was matched as a regex. 13 pass / 0 fail, three times.
 #   remote-env-keys                   win32 row DELETED: one POSIX-mode assertion (438 !== 384; the identity file's 0600 reads
 #                                       0o666 on Windows) is guarded by helpers.ts posixModes. 3 pass / 0 fail, three times.
 #   session-start                      win32 row DELETED: a fixed 50 ms covered five of six 1 ms retries here (a 1 ms timer
@@ -154,7 +156,6 @@ test/p2/relocate.test.ts	FAIL n=p=11 f=3	["moves a viewed idle worker in place: 
 test/p2/sandboxes.test.ts	FAIL n=p=6 f=2	["p2-sandbox.sh check reports the host as the manager expects","sandbox secrets: stored 0600, listed without values, sent only to allowed hosts, part of the revision"]	os=win32
 test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
-test/p2/subagents.test.ts	FAIL n=p=10 f=3	["configures tools and opens a child's independent transcript","retains sidebar children without keeping a worker alive, then reopens Durable history","runs its tools there, and its workspace view and uploads follow"]	os=win32
 test/p2/tui-actions.test.ts	FAIL n=p=3 f=1	["external editor and suspend lend the terminal; devCommand and signOut are owner actions on fixed routes"]	os=win32
 test/p2/tui-attach.test.ts	FAIL n=p=2 f=2	["local files: paths as dropped, regular files only, no final symlinks, 25 MiB","uploads: the bound session, fixed route and Origin, confirmation first, no redirects, cancellable"]	os=win32
 test/p2/tui-p11.test.ts	FAIL n=p=14 f=1	["/share copies links through the launcher, confirms a remote read/write link, resets links and removes guests"]	os=win32
