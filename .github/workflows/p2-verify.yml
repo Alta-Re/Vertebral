@@ -108,6 +108,16 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Terminals need the pi-env daemon and the touch-based terminal tests need a browser, and until now each lane had only
+      # one of the two, so five files skipped everywhere and two of them could not run in any lane at all. Measured with
+      # both present (job 150983846869, node 22, ubuntu-latest): terminal-agent-host OK n=6, terminal-tool OK n=15 over two
+      # files, terminals-host OK n=5, terminal-clipboard OK n=2, terminal-reconnect OK n=1, and ui-command-menu-workspace
+      # still f=1 - the same count it fails with in this lane today, so the daemon does not move it.
+      - name: Build the pi-env daemon
+        run: |
+          npm --prefix apps/p3 run build:daemon
+          ls -l packages/env/daemon/target/release/pi-env
+
       - name: Locate the browser
         run: |
           for candidate in /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser; do
