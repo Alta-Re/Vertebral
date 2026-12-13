@@ -596,7 +596,9 @@ describe("the p3 command", { concurrency: true }, () => {
 			assert.equal(failed.code, 1);
 			assert.match(failed.out, /did not start/);
 			// And it names the cause: "did not start" alone leaves the user to read the log for what a probe answers at once.
-			assert.match(failed.out, /cannot listen on 127.0.0.1:d+: the port is in use/);
+			// Written with `includes` and not a pattern: an escaped `\.` in a regular expression in this file was once eaten on
+			// its way in, and a bound that ties a check to the exact address needs no escaping to be exact.
+			assert.ok(failed.out.includes(`cannot listen on 127.0.0.1:${port}: the port is in use`), failed.out);
 			assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
 		} finally {
 			busy.close();
