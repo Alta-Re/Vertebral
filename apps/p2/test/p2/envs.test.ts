@@ -24,7 +24,7 @@ import { terminalDaemon } from "../../plugins/terminals/daemon.ts";
 import type { TerminalEvent } from "../../plugins/terminals/protocol.ts";
 import { Workspace } from "../../plugins/workspace/contract.ts";
 import { Hosts } from "../../src/runtime/server.ts";
-import { expectChord, failureOf, holdWith, poll, startFixture, until } from "./helpers.ts";
+import { expectChord, failureOf, holdWith, poll, posixModes, startFixture, until } from "./helpers.ts";
 
 const config = { type: "ssh" as const, host: "box" };
 function which(program: string): string | undefined {
@@ -94,7 +94,7 @@ test("env configuration validates SSH fields, revisions are canonical, sessions 
 		session.connection.close();
 		await Promise.all([saveEnv(directory, "one", config), saveEnv(directory, "two", config)]);
 		assert.deepEqual(Object.keys(await loadEnvs(directory)).sort(), ["one", "two"]);
-		assert.equal((await stat(join(directory, "envs.json"))).mode & 0o777, 0o600);
+		if (posixModes) assert.equal((await stat(join(directory, "envs.json"))).mode & 0o777, 0o600);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
