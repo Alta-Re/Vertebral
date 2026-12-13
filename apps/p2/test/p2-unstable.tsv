@@ -2,7 +2,8 @@
 # Each entry names the runs that disagreed. This is not a list of known failures and not a place to park one: a file
 # belongs here only with evidence of both a pass and a failure behind it, and the exit is to make the file deterministic,
 # not to leave it here. scripts/test-suite.mjs excludes these from known-failing, regressions, improvements, the empty-file
-# check and --write-baseline, and prints them under "Unstable, so not counted either way" every run.
+# check and --write-baseline, and prints them under "Unstable, so not judged either way" every run. They are still
+# counted in the tallies at what they measured - a quarantined file that passes moves the OK count and is not evidence.
 #
 # Measured on ubuntu-latest, 300000ms per-test bound / 420000ms wall, same lane, same code area:
 #   run 49030787076 @ 226bdf543: FLAKY  n=p=1 f=1  59.0s  failed 1 of 2 passes

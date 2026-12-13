@@ -518,8 +518,9 @@ if (alsoBound.length) {
 const unstableRows = rows.filter((row) => isUnstable(row));
 if (unstableRows.length) {
 	process.stderr.write(
-		`\nUnstable, so not counted either way (${unstableRows.length}) — these files answered differently in two runs of\n` +
-			`the same code, which makes their verdict evidence of nothing:\n`,
+		`\nUnstable, so not judged either way (${unstableRows.length}) — these files answered differently in two runs of\n` +
+			`the same code, so no verdict of theirs is evidence of anything. They are still counted above at what they measured,\n` +
+			`which is why the tallies can move when one of them passes: that is a measurement, not a judgement.\n`,
 	);
 	for (const row of unstableRows) {
 		process.stderr.write(`  ${row.file} — ${row.status}${row.fail > 0 ? ` f=${row.fail}` : ""}\n`);
