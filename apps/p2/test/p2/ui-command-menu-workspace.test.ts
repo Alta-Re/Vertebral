@@ -403,6 +403,17 @@ describe("command menu: workspace, terminal and folders", { skip: !browserTests 
 						modifiers: 4,
 					});
 				await guest.wait(`${OPEN} && ${TITLES}.includes('Switch session…')`);
+				// TEMPORARY (measuring the guest grant on a linux runner, where this line times out and it does not here): what
+				// the guest's page actually holds when the menu is open - every command title it was given, the menu's
+				// own presence, and the workspace button the same `Writable` predicate shows. Gated on P2_MENU_DEBUG=1, which no
+				// lane sets except the step that is running this probe.
+				if (process.env.P2_MENU_DEBUG === "1") {
+					const seen = await guest.evaluate<string[]>(TITLES);
+					const aria = await guest.evaluate<string[]>(
+						`[...document.querySelectorAll('button[aria-label]')].map((b) => b.getAttribute('aria-label')).slice(0, 30)`,
+					);
+					console.log(`# menu debug mode=${mode} titles=${JSON.stringify(seen)} aria=${JSON.stringify(aria)}`);
+				}
 				if (mode === "full") await guest.wait(`${TITLES}.includes('Browse files')`);
 				else await new Promise((resolve) => setTimeout(resolve, 500));
 				const titles = await guest.evaluate<string[]>(TITLES);

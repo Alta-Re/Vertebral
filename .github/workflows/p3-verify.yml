@@ -295,6 +295,10 @@ jobs:
           echo "No browser found; the command-menu file will be skipped rather than reported green." >&2
 
       - name: Test (each file alone, gated)
+        env:
+          # TEMPORARY, while the guest-grant row is being measured: the ui-command-menu-workspace step prints what the
+          # guest's page holds when its menu is open. No other file reads it, and this comes out with the probe.
+          P2_MENU_DEBUG: "1"
         run: |
           set +e
           {
