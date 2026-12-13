@@ -120,3 +120,64 @@ jobs:
           if (counts.tests === null) console.log("No reporter summary found - treat this run as unmeasured, not as a pass.");
           PARSE
           node "$RUNNER_TEMP/parse.cjs" "$RUNNER_TEMP/p3.log"
+
+  # The five apps/p2 terminal files and the command-menu file that skips for want of a daemon report 0 tests in both p2
+  # lanes, measured by intersecting their TSVs from the same run: they are not passing, they are empty. Their reason is
+  # explicit in the product - "No pi-env daemon with terminal support" - and the daemon is the thing this workflow already
+  # builds for p3. So they run here, on the gate's own node major, with the daemon present.
+  #
+  # Measuring, like the job above: no baseline, and each file is run on its own so one file that hangs or fails cannot hide
+  # the others' counts. Terminal support is refused on Windows in the product (daemon.ts throws), so this job also answers
+  # whether these files have ever been runnable anywhere other than a Linux box with cargo.
+  p2-terminals:
+    name: test (apps/p2 terminals, daemon built, measuring)
+    concurrency:
+      group: ci-${{ github.ref }}-p2-terminals
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # node 22, because that is the major the p2 gate runs: a verdict here should be comparable to it.
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: Build the pi-env daemon
+        run: |
+          npm --prefix apps/p3 run build:daemon
+          ls -l packages/env/daemon/target/release/pi-env
+
+      - name: Locate the browser
+        run: |
+          for candidate in /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              echo "CHROMIUM_BIN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo "No browser found; the command-menu file will be skipped rather than reported green." >&2
+
+      - name: Test (each file alone, measuring)
+        run: |
+          set +e
+          cd apps/p2
+          for name in terminal-agent-host terminal-clipboard terminal-reconnect terminal-tool terminals-host; do
+            echo "=== $name"
+            node scripts/test-suite.mjs --only="$name" --test-timeout=300000 --timeout=420 --reasons
+            echo "=== $name exited $?"
+          done
+          echo "=== ui-command-menu-workspace (browser)"
+          node scripts/test-suite.mjs --browser --only=ui-command-menu-workspace --test-timeout=300000 --timeout=420 --reasons
+          echo "=== ui-command-menu-workspace exited $?"
+          exit 0
