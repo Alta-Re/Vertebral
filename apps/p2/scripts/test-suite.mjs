@@ -408,7 +408,15 @@ const unstableFiles = new Set(
 		: [],
 );
 const isUnstable = (row) => unstableFiles.has(row.file);
+// A regression is a change against a record. A lane started without --baseline has no record, so every failure it meets
+// printed "not in the baseline" and was added to a total the summary called regression(s) - a label a reader believes and
+// an ad-hoc run cannot earn. Measured in the p2-terminals job of p3-verify at 934955d57: ui-command-menu-workspace FAIL
+// f=1 was reported as a regression although its row is in test/p2-browser-known-failing.tsv, simply because that job runs
+// each file alone and never passes the flag. Nothing is judged without a record; what fails is printed as unjudged.
+const judgedAgainstBaseline = Boolean(FLAGS.baseline);
+const unjudged = rows.filter((row) => !judgedAgainstBaseline && !isUnstable(row) && failed(row));
 const regressions = rows.filter((row) => {
+	if (!judgedAgainstBaseline) return false;
 	if (isUnstable(row)) return false;
 	// FLAKY is not a failure, so it cannot be a regression. Without this the filters below treat it as one: they assume
 	// every row that is not OK, SKIP or outside-the-reporter failed, and a file that failed one pass of two then matched
@@ -572,6 +580,14 @@ if (reasonsOn && known.length) {
 	}
 }
 
+if (unjudged.length) {
+	process.stderr.write(
+		`\nFailing, but unjudged (${unjudged.length}) — no --baseline was given to this run, so nothing here is\n` +
+			`known-failing and nothing can be a regression: there is no record to regress against.\n`,
+	);
+	for (const row of unjudged) process.stderr.write(`  ${row.file} — ${row.status} f=${row.fail}\n`);
+}
+
 const bad = regressions;
 for (const row of bad) {
 	const recorded = baselineFor(row.file);
@@ -624,7 +640,7 @@ if (FLAGS["write-baseline"]) {
 process.stderr.write(
 	`\n${rows.length} files: ${tally("OK")} OK, ${tallyVerdict("FAIL")} FAIL, ${tallyVerdict("AT_BOUND")} at the per-test bound,` +
 		` ${tallyVerdict("OUTSIDE_REPORTER")} outside the reporter, ${tally("HANG")} HANG, ${tally("SKIP")} SKIP` +
-		` — ${known.length} known-failing, ${regressions.length} regression(s), ${improved.length} improved, ${fixed.length} fixed` +
+		` — ${judgedAgainstBaseline ? `${known.length} known-failing, ${regressions.length} regression(s), ${improved.length} improved, ${fixed.length} fixed` : `no baseline loaded, so ${unjudged.length} failing file(s) are unjudged`}` +
 		(tally("FLAKY") ? `, ${tally("FLAKY")} flaky` : "") +
 		`\n${Math.round(rows.reduce((sum, row) => sum + row.wall, 0) / 1000)}s of test time\n`,
 );

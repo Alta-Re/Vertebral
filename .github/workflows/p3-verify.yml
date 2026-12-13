@@ -204,19 +204,22 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           cd apps/p2
+          # Each file alone, but judged against the real baseline: without --baseline this lane called
+          # ui-command-menu-workspace a REGRESSION when its row is in the file, because "not in the baseline" was the only
+          # thing it could say. Running alone and being unjudged are different facts and now look different.
           for name in terminal-agent-host terminal-clipboard terminal-reconnect terminal-tool terminals-host; do
             echo "=== $name"
-            node scripts/test-suite.mjs --only="$name" --test-timeout=300000 --timeout=420 --reasons
+            node scripts/test-suite.mjs --only="$name" --baseline=test/p2-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
             echo "=== $name exited $?"
           done
           echo "=== ui-command-menu-workspace (browser)"
-          node scripts/test-suite.mjs --browser --only=ui-command-menu-workspace --test-timeout=300000 --timeout=420 --reasons
+          node scripts/test-suite.mjs --browser --only=ui-command-menu-workspace --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
           echo "=== ui-command-menu-workspace exited $?"
           # These two need BOTH a daemon and a browser: they skip for "no pi-env daemon" in the browser lane and for
           # "no Chromium" in the non-browser lane, so neither p2 lane has ever run them. This job has both.
           for name in terminal-clipboard terminal-reconnect; do
             echo "=== $name (browser)"
-            node scripts/test-suite.mjs --browser --only="$name" --test-timeout=300000 --timeout=420 --reasons
+            node scripts/test-suite.mjs --browser --only="$name" --baseline=test/p2-browser-known-failing.tsv --test-timeout=300000 --timeout=420 --reasons
             echo "=== $name exited $?"
           done
           exit 0
