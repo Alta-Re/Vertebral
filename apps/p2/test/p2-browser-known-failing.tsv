@@ -73,6 +73,7 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   shell                              win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 1 and 2).
 #   project-coordinators               win32 row DELETED: the coordinator's tool list omitted powershell, which Windows
 #                                       offers every agent working there; its second failure was the first one aborting a
 #                                       test before the session it lists existed. 12 pass / 0 fail, three times.
@@ -175,7 +176,6 @@ test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker
 test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
 test/p2/proxy-marker.test.ts	HANG	[]	os=win32
-test/p2/shell.test.ts	FAIL n=p=1 f=2	["`!` places the output in the context without a run; `!!` keeps it out","one command at a time; Escape cancels (its author or the owner); full guests run, viewers watch"]	os=win32
 test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/ui-agents.test.ts	FAIL n=p=4 f=1	["shows a subagent's own cwd and opens its workspace panel there"]	os=win32
 test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
