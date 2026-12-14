@@ -249,6 +249,14 @@ test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live
 #                                      (a navigation superseded by the next test's), which is why this stays FAIL f=1
 #                                      and is not called fixed. Six whole-file runs in total.
 test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project on the new-session screen: it starts at its default place and joins it"]	os=win32
+#   ui-transcript-stability (both)      MEASURED, still failing, and the answer is what re-renders: the probe inside the
+#                                      test (removed with this note) printed the keys. Before the turn 22 rows were shown;
+#                                      a `hello` turn and its answer arrived, and four keys of the tail rendered again three
+#                                      times each - row `751`, `text:response-…751:0`, row `759`, `text:response-…759:0` - with a
+#                                      DOM change on the last of them, while the row that left the virtual list was unmounted
+#                                      and correctly not counted. So the tail follows the new turn, which is what a virtual
+#                                      list that re-measures on a 390x844 viewport plausibly does; the assertion is right and
+#                                      the product still owes it. Both rows (linux f=1, win32 f=1) stay at the recorded name.
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
