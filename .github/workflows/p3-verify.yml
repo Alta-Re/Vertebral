@@ -162,6 +162,47 @@ jobs:
             echo "coming up at all; if only the busy start is, the cost is in the failure path."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The shipped artifact, which no lane had ever booted. `npm test` runs from SOURCE (`--conditions=source`), so
+      # `dist/main.js`, `dist/worker.js` and `dist/supervisor.js` - the files an operator actually installs - had been
+      # measured only by hand on a developer's machine. `release:p3:local` builds them, packs the workspace packages p3
+      # needs, installs p3's tarball into a directory OUTSIDE the repository as npm would (no lifecycle script of a
+      # dependency runs), and then runs test/release/release.test.ts against that install: the command, a session's worker
+      # forked from the install's own dist/worker.js (the test asserts the child's argv holds that path), the page, a
+      # third-party plugin written against the installed API alone, and a terminal in the shipped pi-env daemon.
+      #
+      # It gates on its own exit code, because an artifact that does not install or does not boot is not a pass with a
+      # note. What it must not do is eat the job's ceiling: this step is bounded at 40 minutes by name, so a hang in the
+      # install is reported as this step's timeout rather than as the whole lane's 120.
+      - name: The shipped release, built and booted (gating)
+        timeout-minutes: 40
+        run: |
+          set +e
+          OUT="$RUNNER_TEMP/p3-release"
+          npm run release:p3:local -- --out "$OUT" 2>&1 | tee "$RUNNER_TEMP/p3-release.log"
+          code=${PIPESTATUS[0]}
+          echo "release exited $code"
+          # The counts, from the release test's own reporter, and the five bundles by path: "the release was built" is a
+          # claim, and a file that exists with a size is the only thing that proves it.
+          TESTS=$(grep -cE '^(✔|✖)' "$RUNNER_TEMP/p3-release.log")
+          COUNTS=$(grep -E '^ℹ (tests|pass|fail) ' "$RUNNER_TEMP/p3-release.log" | tail -3 | tr '\n' ' ')
+          {
+            echo "### The shipped release, built and booted"
+            echo ""
+            echo "| what | measured |"
+            echo "| --- | --- |"
+            echo "| release script exit | $code |"
+            echo "| test lines seen | $TESTS |"
+            echo "| reporter counts | ${COUNTS:-(none printed)} |"
+            echo "| bundles in the install | $(ls "$OUT"/install/node_modules/*/dist/*.js 2>/dev/null | wc -l) files |"
+            echo ""
+            echo "Measured outside the repository: an isolated npm install of the packed tarball, then test/release/."
+            echo "This is the artifact, not the source tree."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=p3 release::the shipped release did not build, install or boot (exit $code)"
+          fi
+          exit "$code"
+
       # The parser is written to a file first rather than fed through a heredoc inside the pipe: the terminator has to sit
       # at column 0 after the block is de-indented, and a heredoc that never terminates is a shell warning nobody reads.
       - name: Measurement and gate (always)
