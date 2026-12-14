@@ -114,7 +114,9 @@ test(
 					BACKGROUND_CONTEXT,
 				);
 				const path = join(dataDir, "uploads", session, `${ids.text}-notes.txt`);
-				await until(chat.view, (view) => JSON.stringify(view?.entries ?? []).includes(path));
+				// The entries are read as JSON, where a Windows separator is written twice: the path is escaped the same way.
+				const wanted = JSON.stringify(path).slice(1, -1);
+				await until(chat.view, (view) => JSON.stringify(view?.entries ?? []).includes(wanted));
 				assert.equal(readFileSync(path, "utf8"), "uploaded before the migration\n");
 				await until(status.statuses, (value) => value?.[session]?.tasks === 0);
 				chat.release();

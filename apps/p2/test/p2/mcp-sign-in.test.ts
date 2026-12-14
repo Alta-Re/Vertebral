@@ -17,7 +17,7 @@ import { type Instance, MCP_OWNER, MCP_WORKER, Mcp, McpManager } from "../../plu
 import { mcpServerFacet } from "../../plugins/mcp/server.ts";
 import { Catalog, type Session, SessionLocks } from "../../plugins/sessions/contract.ts";
 import { ChildStore } from "../../plugins/subagents/contract.ts";
-import { APP, holdWith, TEST, testHost, until } from "./helpers.ts";
+import { APP, holdWith, posixModes, TEST, testHost, until } from "./helpers.ts";
 
 const OWNER: P2Principal = { kind: "owner", access: "local" };
 const RELAY_OWNER: P2Principal = { kind: "owner", access: "relay" };
@@ -276,7 +276,8 @@ test("a 401 waits for a sign-in; the owner view's loopback sign-in connects with
 	);
 	assert.deepEqual(await until(owner.signIns, (list) => list.length === 0), []);
 	// The credentials are private to the owner of the data directory.
-	assert.equal(statSync(join(host.dataDir, "mcp-auth.json")).mode & 0o777, 0o600);
+	// Windows reports 0o666 for every file whatever mode the product sets; the secret there is protected by the profile ACL.
+	if (posixModes) assert.equal(statSync(join(host.dataDir, "mcp-auth.json")).mode & 0o777, 0o600);
 	assert.match(readFileSync(join(host.dataDir, "mcp-auth.json"), "utf8"), /access-1/);
 });
 

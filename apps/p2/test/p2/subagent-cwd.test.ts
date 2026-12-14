@@ -106,8 +106,16 @@ test(
 				chat.release();
 			}
 		};
-		// The session's cwd, not the stale path, the server's process cwd or the app directory.
-		assert.deepEqual(await pwd("old"), { pwd: project, cwd: project });
-		assert.deepEqual(await pwd("own"), { pwd: own, cwd: own }, "a subagent spawned with its own cwd keeps it");
+		// The session's cwd, not the stale path, the server's process cwd or the app directory. The shell answers in its
+		// own shape - Windows bash reports the user's Temp as /tmp - so the directory is compared by its tail.
+		const tail = (path: string) => path.split(/[/\\]/).slice(-3).join("/");
+		const old = await pwd("old");
+		assert.deepEqual({ pwd: tail(old.pwd), cwd: old.cwd }, { pwd: tail(project), cwd: project });
+		const spawned = await pwd("own");
+		assert.deepEqual(
+			{ pwd: tail(spawned.pwd), cwd: spawned.cwd },
+			{ pwd: tail(own), cwd: own },
+			"a subagent spawned with its own cwd keeps it",
+		);
 	},
 );

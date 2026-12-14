@@ -73,6 +73,15 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   subagent-cwd                       win32 row DELETED: 1 pass / 0 fail, three times. The shell answered /tmp/... for a
+#                                      C:Users...Temp directory (Windows bash mounts it there), so the row compared two
+#                                      shapes of the same path; both are now compared by the directory's 3-segment tail.
+#   mcp-sign-in                        win32 row DELETED: 5 pass / 0 fail, three times. mcp-auth.json reads 0o666 here;
+#                                      the mode assertion is guarded by posixModes (fifth of this shape - Windows reports
+#                                      0o666 for every file whatever the product sets).
+#   pre-files-data                     win32 row DELETED: 1 pass / 0 fail, three times. The wait stringified the view and
+#                                      looked for the raw path; in JSON a Windows separator is written twice, so it never
+#                                      matched. The path is escaped the same way before it is looked for.
 #   shell                              win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 1 and 2).
 #   project-coordinators               win32 row DELETED: the coordinator's tool list omitted powershell, which Windows
 #                                       offers every agent working there; its second failure was the first one aborting a
@@ -171,12 +180,9 @@ test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful se
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
 test/p2/discord.test.ts	FAIL n=p=33 f=1	["stop also aborts a running compaction (a task of its own), and says so"]	os=win32
 test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
-test/p2/mcp-sign-in.test.ts	FAIL n=p=4 f=1	["a 401 waits for a sign-in; the owner view's loopback sign-in connects with the tokens"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
-test/p2/pre-files-data.test.ts	FAIL n=p=0 f=1	["a data directory from before per-host stores migrates and opens with everything in it"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
 test/p2/proxy-marker.test.ts	HANG	[]	os=win32
-test/p2/subagent-cwd.test.ts	FAIL n=p=0 f=1	["a subagent left with a stale cwd by an earlier move works in the session's cwd again"]	os=win32
 test/p2/ui-agents.test.ts	FAIL n=p=4 f=1	["shows a subagent's own cwd and opens its workspace panel there"]	os=win32
 test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
 test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot, a bot's sheet, a session's link form"]	os=win32
