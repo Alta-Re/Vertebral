@@ -90,6 +90,9 @@
 #                                      after reload all hold here.
 #   ui-views                           win32 row DELETED: stale. 6 pass / 0 fail, three times (the row recorded 5 passes,
 #                                      1 fail) - comments on selected text and drawing over a pane hold here.
+#   ui-sidebar, ui-transcript-stability  f=2 -> f=1, TIGHTENED. Two consecutive lane runs agreed: 49173752586
+#                                       (@8aa80cd71) and 49178284679 (@301e5127a) both reported "recorded f=2, now f=1"
+#                                       in both linux passes, which is what a recorded maximum is lowered on.
 #   ui-discord                         win32 row DELETED: 2 pass / 0 fail, three times. The fixture asserted discord.json
 #                                      is 0o600 (Windows reports 0o666 for every file; guarded by posixModes), and its
 #                                      teardown removed the data directory in a hook registered before the one closing the
@@ -207,9 +210,9 @@ test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
-test/p2/ui-sidebar.test.ts	FAIL f=2		os=linux
+test/p2/ui-sidebar.test.ts	FAIL f=1		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
-test/p2/ui-transcript-stability.test.ts	FAIL f=2		os=linux
+test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
