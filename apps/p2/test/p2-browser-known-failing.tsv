@@ -227,9 +227,14 @@ test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
-test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
+#   logs.test.ts                        win32 row DELETED (recorded n=p=9 f=1): 10 pass / 0 fail on this Windows
+#                                      host, three times, and 10 OK in the linux lane (49193849083). The assertion the
+#                                      row recorded - "backpressure must not be manufactured" for a 512 KiB stdout
+#                                      write - asserted a POSIX pipe on a platform whose pipe never reports it; probed
+#                                      512 KiB, 1, 4 and 16 MiB, all true, 22.5 MiB drained. The test now compares the
+#                                      tee's answer to what the platform can say (958dc5798).
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
