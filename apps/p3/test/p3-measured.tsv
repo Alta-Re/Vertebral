@@ -44,7 +44,16 @@
 # the next reader does not re-open it as a product defect; the shipped layout's boot is unmeasured by this lane, which is the
 # one part of this that is still unknown.
 #
-# The names below are the gate's teeth. A failure the record does not name is red however few failures there are, so a
+# The shipped layout is no longer unmeasured. Since 2e2e5b847 the lane runs `npm run release:p3:local`: it builds
+# dist/, packs the workspace packages p3 needs, installs p3's tarball into a directory OUTSIDE the repository as npm
+# would, and runs test/release/release.test.ts against that install. Run 49191868842 @bfc401c43: the release script
+# exited 0, and the release test reported {tests:6, pass:6, fail:0} - the command, a session's worker forked from the
+# install's own dist/worker.js, the page with its bundle built in the install, a terminal on this device in the
+# shipped pi-env daemon (`echo shipped-$((6*7))` answered 42), and a third-party plugin called through the installed
+# API. The first run of that step, 49190682495 @2e2e5b847, failed one of the six and found a real defect: the test
+# asked for the daemon under `@earendil-works/pi-env`, the scope the packages left at d045133c9. Fixed in bfc401c43.
+# So the cold-compile note above is about the source layout only; what an operator installs boots and runs, measured.
+## The names below are the gate's teeth. A failure the record does not name is red however few failures there are, so a
 # fixed file that breaks again cannot hide behind a flaky one that is still counted. There are none left, which is the state
 # the gate was built to reach: any failure at all is now red.
 #
