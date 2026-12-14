@@ -1,6 +1,6 @@
 // The server's name: the owner's, kept in identity.json only while it is set, else the device's (src/runtime/server-name*.ts).
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -14,12 +14,21 @@ import {
 	readChosenServerName,
 	writeChosenServerName,
 } from "../../src/runtime/server-name-file.ts";
-import { clientHost, holdWith, localOwner, until } from "./helpers.ts";
+import { clientHost, holdWith, localOwner, rmRetrying, until } from "./helpers.ts";
 
-async function dataDir(t: TestContext): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "p2-server-name-"));
-	t.after(() => rm(directory, { recursive: true, force: true }));
-	return directory;
+/**
+ * A data directory for one test. It registers NOTHING: t.after hooks run in the order they were added, so a removal
+ * registered here would run before the hooks that close the server, and the server still holds its search database -
+ * EBUSY on Windows, which is how two of these tests failed. Each test removes its own directory after closing what
+ * opened it (removeDataDir below), which is also where a retry belongs: one rm races the database's own close.
+ */
+async function dataDir(): Promise<string> {
+	return mkdtemp(join(tmpdir(), "p2-server-name-"));
+}
+
+/** Registers the removal, so it must be called after every hook that closes a server or a store. */
+function removeDataDir(t: TestContext, directory: string): void {
+	t.after(() => rmRetrying(directory));
 }
 
 const exists = (path: string) =>
@@ -36,8 +45,8 @@ test("Server names are one line of at most 63 characters", async () => {
 	if (device !== undefined) assert.equal(normalizeServerName(device), device);
 });
 
-test("identity.json holds the owner's name only while there is one; a broken file says why", async (t) => {
-	const directory = await dataDir(t);
+test("identity.json holds the owner's name only while there is one; a broken file says why", async (_t) => {
+	const directory = await dataDir();
 	const path = join(directory, "identity.json");
 	assert.equal(await readChosenServerName(directory), undefined);
 	await writeChosenServerName(directory, "Studio");
@@ -55,11 +64,12 @@ test("identity.json holds the owner's name only while there is one; a broken fil
 });
 
 test("The owner renames the server and back to the device's name, saved across restarts", async (t) => {
-	const directory = await dataDir(t);
+	const directory = await dataDir();
 	const device = (await deviceName()) ?? null;
 	const start = () => startServer({ dataDir: directory, port: 0, fake: true, web: false });
 	let server = await start();
 	t.after(() => server.close());
+	removeDataDir(t, directory);
 	const settings = async () => holdWith(clientHost(await localOwner(server)), ServerNameSettings, {});
 	let names = await settings();
 	await until(names.name, (name) => name === device);
@@ -88,10 +98,11 @@ test("The owner renames the server and back to the device's name, saved across r
 });
 
 test("A broken identity.json does not keep the server from starting: it goes by the device's name", async (t) => {
-	const directory = await dataDir(t);
+	const directory = await dataDir();
 	await writeFile(join(directory, "identity.json"), "{ not json");
 	const server = await startServer({ dataDir: directory, port: 0, fake: true, web: false });
 	t.after(() => server.close());
+	removeDataDir(t, directory);
 	const names = await holdWith(clientHost(await localOwner(server)), ServerNameSettings, {});
 	const device = (await deviceName()) ?? null;
 	await until(names.name, (name) => name === device);
