@@ -2,6 +2,7 @@ import { fork } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serveDevChannel } from "../src/hosts/dev-channel.ts";
 import { capturePublishedLogs } from "../src/runtime/logs.ts";
 
@@ -28,7 +29,8 @@ function start() {
 	const current = fork(resolve(root, "src/hosts/server.ts"), [], {
 		cwd: root,
 		stdio: ["inherit", "inherit", "inherit", "ipc"],
-		execArgv: ["--import", resolve(root, "src/source.ts")],
+		// A file URL: --import with a bare drive path is read as a "c:" scheme and refused on Windows.
+		execArgv: ["--import", pathToFileURL(resolve(root, "src/source.ts")).href],
 		env: {
 			...process.env,
 			P2_DEV: "1",

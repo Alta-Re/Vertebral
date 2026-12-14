@@ -1,4 +1,5 @@
 // A filesystem-protected command channel, deliberately separate from the public HTTP server/proxy.
+import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
@@ -21,11 +22,17 @@ export async function readDevCommand(request: IncomingMessage): Promise<DevComma
 	return parseDevCommand(value);
 }
 
+/** A Unix socket lives in the data directory. Windows has no filesystem sockets, so the same channel is a named pipe,
+ * named from that directory. */
+const posixSocket = process.platform !== "win32";
+const pipeName = (dataDir: string) =>
+	`\\\\.\\pipe\\p2-dev-${createHash("sha256").update(dataDir).digest("hex").slice(0, 24)}`;
+const socketPath = (dataDir: string) => (posixSocket ? join(dataDir, "dev.sock") : pipeName(dataDir));
 export async function serveDevChannel(dataDir: string, execute: (command: DevCommand) => Promise<DevResult>) {
 	await mkdir(dataDir, { recursive: true, mode: 0o700 });
 	const directory = await realpath(dataDir);
 	const unlock = await takeProcessLock(`p2:dev-control:${directory}`);
-	const path = join(directory, "dev.sock");
+	const path = posixSocket ? join(directory, "dev.sock") : pipeName(dataDir);
 	let ownsPath = false;
 	const server = createServer((request, response) => {
 		void (async () => {
@@ -40,18 +47,21 @@ export async function serveDevChannel(dataDir: string, execute: (command: DevCom
 	});
 	server.requestTimeout = 120_000;
 	try {
-		const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-			if (error.code !== "ENOENT") throw error;
-			return undefined;
-		});
-		if (existing && !existing.isSocket()) throw new Error("Dev control path is not a Unix socket");
-		await rm(path, { force: true });
+		if (posixSocket) {
+			const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+				if (error.code !== "ENOENT") throw error;
+				return undefined;
+			});
+			if (existing && !existing.isSocket()) throw new Error("Dev control path is not a Unix socket");
+			await rm(path, { force: true });
+		}
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
 			server.listen(path, resolve);
 		});
-		ownsPath = true;
-		await chmod(path, 0o600);
+		// A named pipe has no file to own, remove, or chmod.
+		ownsPath = posixSocket;
+		if (posixSocket) await chmod(path, 0o600);
 	} catch (error) {
 		server.close();
 		if (ownsPath) await rm(path, { force: true });
@@ -61,7 +71,7 @@ export async function serveDevChannel(dataDir: string, execute: (command: DevCom
 	return async () => {
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
-		await rm(path, { force: true });
+		if (posixSocket) await rm(path, { force: true });
 		await unlock();
 	};
 }
@@ -70,7 +80,7 @@ export function sendDevCommand(dataDir: string, command: DevCommand, signal?: Ab
 	return new Promise((resolve, reject) => {
 		const req = request(
 			{
-				socketPath: join(dataDir, "dev.sock"),
+				socketPath: socketPath(dataDir),
 				signal,
 				path: "/",
 				method: "POST",

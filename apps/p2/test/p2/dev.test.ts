@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFile, copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT, follow, method, param, remote, serverHost, sessionHost, statusOf } from "@p2/app/v1";
 import { num, str } from "@vertebral/pi-schema";
 import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
@@ -14,7 +15,42 @@ import { SessionStatus } from "../../plugins/status/contract.ts";
 import type { Host } from "../../src/runtime/chord.ts";
 import type { DevCommand, DevStatus } from "../../src/runtime/dev-protocol.ts";
 import { Browser, browserTests, COMPOSER } from "./browser.ts";
-import { clientHost, holdWith, http, type LocalOwner, localOwner, poll, until, webAssets } from "./helpers.ts";
+import {
+	clientHost,
+	holdWith,
+	http,
+	type LocalOwner,
+	localOwner,
+	poll,
+	posixModes,
+	rmRetrying,
+	until,
+	webAssets,
+} from "./helpers.ts";
+
+/**
+ * Links `target` at `path` in the fixture's checkout. A junction needs no privilege where a symlink does (Windows
+ * answers EPERM without SeCreateSymbolicLinkPrivilege), and a file cannot be a junction, so the two json files are copied.
+ */
+const link = async (target: string, path: string, file = false) => {
+	if (file) await copyFile(target, path);
+	else await symlink(target, path, process.platform === "win32" ? "junction" : undefined);
+};
+/** An absolute path in the checkout, in the machine's own separators (`new URL(...).pathname` gives /C:/... here). */
+const checkout = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
+
+/**
+ * Ends a spawned dev supervisor and whatever it started. Windows has no SIGTERM to deliver and no process groups, so
+ * the supervisor's tree is killed there; on POSIX the signal is enough.
+ */
+const stop = async (child: ChildProcess) => {
+	if (child.exitCode !== null || child.signalCode !== null) return;
+	const closed = once(child, "close");
+	if (process.platform === "win32" && child.pid !== undefined)
+		spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" });
+	else child.kill("SIGTERM");
+	await closed;
+};
 
 /** Local owner sessions of a dev server by port (each restart listens on a new one), signed in on first use. */
 function localOwners(dataDir: string): (port: number) => Promise<LocalOwner> {
@@ -97,7 +133,7 @@ export default defineFacet((host) => {
 const pluginPackage = (directory: string) =>
 	writeFile(
 		join(directory, "package.json"),
-		JSON.stringify({ name: directory.split("/").at(-1), private: true, type: "module" }),
+		JSON.stringify({ name: directory.split(/[/\\]/).at(-1), private: true, type: "module" }),
 	);
 
 const emptyFacet = 'import { defineFacet } from "@p2/app/v1"; export default defineFacet(() => {});';
@@ -116,9 +152,11 @@ test(
 			await copyFile(new URL(`../../${name}`, import.meta.url), join(project, name));
 		for (const script of ["dev.mjs", "reload.mjs"])
 			await copyFile(new URL(`../../scripts/${script}`, import.meta.url), join(project, "scripts", script));
-		await symlink(new URL("../../node_modules", import.meta.url).pathname, join(project, "node_modules"));
-		for (const name of ["packages", "node_modules", "tsconfig.json", "tsconfig.base.json"])
-			await symlink(new URL(`../../../../${name}`, import.meta.url).pathname, join(directory, name));
+		await link(checkout("../../node_modules"), join(project, "node_modules"));
+		for (const name of ["packages", "node_modules"])
+			await link(checkout(`../../../../${name}`), join(directory, name));
+		for (const name of ["tsconfig.json", "tsconfig.base.json"])
+			await link(checkout(`../../../../${name}`), join(directory, name), true);
 		const probeDirectory = join(project, "plugins/dev-probe");
 		await mkdir(join(probeDirectory, "nested"), { recursive: true });
 		await pluginPackage(probeDirectory);
@@ -206,7 +244,8 @@ test(
 					command.on("error", reject);
 					command.on("close", (code) => resolve({ code: code ?? 1, output }));
 				});
-			assert.equal((await stat(join(directory, "data/dev.sock"))).mode & 0o777, 0o600);
+			// Where the channel is a socket file it is 0600; on Windows it is a named pipe, with no file to read.
+			if (posixModes) assert.equal((await stat(join(directory, "data/dev.sock"))).mode & 0o777, 0o600);
 			// New/unloaded files do not count, and a loaded runtime edit disappears on exact-content revert.
 			assert.equal((await devState()).restartNeeded, false);
 			await writeFile(join(project, "src/hosts/unloaded-dev-fixture.ts"), "export const unused = true;");
@@ -582,12 +621,8 @@ test(
 		} finally {
 			await browser?.close(BACKGROUND_CONTEXT);
 			await page?.close();
-			if (child.exitCode === null && child.signalCode === null) {
-				const closed = once(child, "close");
-				child.kill("SIGTERM");
-				await closed;
-			}
-			await rm(directory, { recursive: true, force: true });
+			await stop(child);
+			await rmRetrying(directory);
 		}
 	},
 );
@@ -602,9 +637,10 @@ test("a forced dev restart reaps locked workers before resuming their stores", {
 	for (const name of ["package.json", "tsconfig.json"])
 		await copyFile(new URL(`../../${name}`, import.meta.url), join(project, name));
 	await copyFile(new URL("../../scripts/dev.mjs", import.meta.url), join(project, "scripts/dev.mjs"));
-	await symlink(new URL("../../node_modules", import.meta.url).pathname, join(project, "node_modules"));
-	for (const name of ["packages", "node_modules", "tsconfig.json", "tsconfig.base.json"])
-		await symlink(new URL(`../../../../${name}`, import.meta.url).pathname, join(directory, name));
+	await link(checkout("../../node_modules"), join(project, "node_modules"));
+	for (const name of ["packages", "node_modules"]) await link(checkout(`../../../../${name}`), join(directory, name));
+	for (const name of ["tsconfig.json", "tsconfig.base.json"])
+		await link(checkout(`../../../../${name}`), join(directory, name), true);
 
 	// The old server misses its shutdown deadline before SessionHosts.close, and its worker ignores IPC disconnect.
 	// This reproduces a detached lock owner that only the supervisor can reap.
@@ -715,11 +751,7 @@ test("a forced dev restart reaps locked workers before resuming their stores", {
 		throw error;
 	} finally {
 		await browser?.close(BACKGROUND_CONTEXT);
-		if (child.exitCode === null && child.signalCode === null) {
-			const closed = once(child, "close");
-			child.kill("SIGTERM");
-			await closed;
-		}
+		await stop(child);
 		if (oldWorkerPid !== undefined) {
 			try {
 				process.kill(-oldWorkerPid, "SIGKILL");
@@ -727,6 +759,6 @@ test("a forced dev restart reaps locked workers before resuming their stores", {
 				// The fixed supervisor already reaped it.
 			}
 		}
-		await rm(directory, { recursive: true, force: true });
+		await rmRetrying(directory);
 	}
 });
