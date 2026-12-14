@@ -35,7 +35,12 @@
 #                                      in the order added. The removal is now registered after the closes, with a retry.
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
-test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial writes, binary bytes, encodings and callbacks remain intact"]	os=win32
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
+#   logs.test.ts                        win32 row DELETED: 10 pass / 0 fail, three times (the row recorded 9 passes,
+#                                      1 fail). The assertion was the machine's: a 512 KiB stdout write returns FALSE
+#                                      above a POSIX pipe's buffer, and on Windows it returns TRUE at 512 KiB, 1, 4 and
+#                                      16 MiB (probed with a reader draining). The test now compares the tee's answer
+#                                      to what the platform can say, and still asserts the callback fires and the bytes
+#                                      arrive in order - which is the property it is about.
 test/p2/codemode.test.ts	FAIL f=1	["resumes the script after a graceful server and worker restart"]	os=linux
