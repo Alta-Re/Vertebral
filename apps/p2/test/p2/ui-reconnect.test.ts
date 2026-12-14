@@ -10,11 +10,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@p2/app/v1";
 import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Browser, browserTests, COMPOSER, composerText, setComposer } from "./browser.ts";
-import { clientHost, holdWith, localOwner, poll, until } from "./helpers.ts";
+import { clientHost, holdWith, http, type LocalOwner, localOwner, poll, until } from "./helpers.ts";
+
+/**
+ * Asks the supervisor for an explicit restart. POSIX delivers the signal it listens for; Windows cannot deliver a
+ * signal to another process at all (process.kill answers ERR_UNKNOWN_SIGNAL for SIGUSR2 and the target lives on), so
+ * there the request goes through the dev endpoint the owner's button posts to.
+ */
+const restart = async (port: number, supervisor: number, cookie: string) => {
+	if (process.platform !== "win32") {
+		process.kill(supervisor, "SIGUSR2");
+		return;
+	}
+	const result = await http(port, "/__p2_dev", {
+		method: "POST",
+		headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json" },
+		body: JSON.stringify({ action: "restart" }),
+	});
+	if (result.status !== 202 && result.status !== 200)
+		throw new Error(`restart refused: ${result.status} ${result.body}`);
+};
 
 /**
  * Whether the dock is showing its bar instead of the composer - read-only, connecting or unavailable - rather than a
@@ -29,11 +49,15 @@ describe("an open Chromium tab reconnects after backend downtime", { skip: !brow
 		port: number,
 		child: ChildProcess | undefined,
 		supervisor: number,
+		owner: LocalOwner,
 		log = "",
 		id: string;
 	const start = async () => {
 		log = "";
-		child = spawn("npm", ["run", "dev"], {
+		// npm on Windows is npm.cmd, and only cmd.exe starts a .cmd.
+		const [command, args] =
+			process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", "npm", "run", "dev"]] : ["npm", ["run", "dev"]];
+		child = spawn(command, args, {
 			cwd: join(root, "apps/p2"),
 			stdio: ["ignore", "pipe", "pipe"],
 			env: {
@@ -101,9 +125,17 @@ describe("an open Chromium tab reconnects after backend downtime", { skip: !brow
 		for (const name of ["package.json", "tsconfig.json"])
 			await copyFile(new URL(`../../${name}`, import.meta.url), join(project, name));
 		await copyFile(new URL("../../scripts/dev.mjs", import.meta.url), join(project, "scripts/dev.mjs"));
-		await symlink(new URL("../../node_modules", import.meta.url).pathname, join(project, "node_modules"));
-		for (const name of ["packages", "node_modules", "tsconfig.json", "tsconfig.base.json"])
-			await symlink(new URL(`../../../../${name}`, import.meta.url).pathname, join(root, name));
+		// A directory is linked as a junction - a symlink needs a privilege Windows does not grant by default - and a
+		// file is copied there: a junction is a directory reparse point, and a file URL's pathname is /C:/... anyway.
+		const kind = process.platform === "win32" ? "junction" : "dir";
+		await symlink(fileURLToPath(new URL("../../node_modules", import.meta.url)), join(project, "node_modules"), kind);
+		for (const name of ["packages", "node_modules"])
+			await symlink(fileURLToPath(new URL(`../../../../${name}`, import.meta.url)), join(root, name), kind);
+		for (const name of ["tsconfig.json", "tsconfig.base.json"]) {
+			const from = fileURLToPath(new URL(`../../../../${name}`, import.meta.url));
+			if (process.platform === "win32") await copyFile(from, join(root, name));
+			else await symlink(from, join(root, name));
+		}
 		// Widen the real startup window deterministically: sockets must be captured while plugins load.
 		const slow = join(project, "plugins/startup-delay");
 		await mkdir(slow);
@@ -129,7 +161,7 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 		port = address.port;
 		await new Promise<void>((resolve) => listener.close(() => resolve()));
 		await start();
-		const owner = await localOwner({ port, dataDir: join(root, "data") });
+		owner = await localOwner({ port, dataDir: join(root, "data") });
 		const client = clientHost(owner);
 		try {
 			id = (
@@ -176,8 +208,8 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 		await stop();
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
-	it("re-holds state and owner controls after SIGUSR2 to the Node supervisor", async () => {
-		process.kill(supervisor, "SIGUSR2");
+	it("re-holds state and owner controls after an explicit restart of the Node supervisor", async () => {
+		await restart(port, supervisor, owner.cookie);
 		await poll(() => log.includes("restarting backend"), 5000, "supervisor restart request");
 		await poll(
 			() => [...log.matchAll(/p2: http:\/\/127\.0\.0\.1:/g)].length === 2,
