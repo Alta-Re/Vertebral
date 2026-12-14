@@ -283,6 +283,8 @@ test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project o
 #                                      The linux row is deleted on the same measurement as the win32 one: the file's two rows
 #                                      recorded the same name on both platforms, the cause was platform-free (a context object per
 #                                      turn), and the suite now passes it here three times over.
+#                                      Confirmed on linux by lane run 49211204217 @e6ea7520e: ui-transcript-stability
+#                                      OK n=2 s=1 in both passes, 240 OK / 7 FAIL / 3 SKIP, 0 regressions, 0 fixed.
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
 # recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which
