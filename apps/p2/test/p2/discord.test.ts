@@ -827,13 +827,24 @@ function sections(view: ConversationView | null | undefined): Record<string, str
 	return result;
 }
 
-/** The turn of `submissionId` once it is no longer pending. */
+/**
+ * The turn of `submissionId` once it is no longer pending.
+ *
+ * The bound is the fake's own throughput, not an idle wait: a turn carrying 13k characters of echoed text answers in
+ * ~25 s on a Windows host (measured, 24.9 / 24.8 / 25.0 s), so the 20 s default poll bound is under it. 90 s leaves
+ * the same order of room the default leaves a quick turn.
+ */
+const ANSWER_MS = 90_000;
 async function ended(ingress: Ref<typeof DiscordIngress>, submissionId: number): Promise<TurnState> {
 	let turn: TurnState = { state: "pending" };
-	await poll(async () => {
-		turn = await ingress.turn({ submissionId }, BACKGROUND_CONTEXT);
-		return turn.state !== "pending";
-	});
+	await poll(
+		async () => {
+			turn = await ingress.turn({ submissionId }, BACKGROUND_CONTEXT);
+			return turn.state !== "pending";
+		},
+		ANSWER_MS,
+		"the turn to stop being pending",
+	);
 	return turn;
 }
 
