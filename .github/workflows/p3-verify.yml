@@ -58,6 +58,14 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The repository's own check for this app, which no lane ran: `node ../../scripts/biome-check.mjs` and
+      # `tsc --noEmit`. It had been failing on formatting and sat in the parked list as "~10 formatting failures";
+      # measured on 2026-12-14 it was 20 files, all formatter-only, and `biome-check.mjs --write` fixed all 20 with
+      # tsc still at exit 0. A gate on a debt nobody counted is noise; a gate on a check that is green is the point at
+      # which it stops drifting. It gates, so a formatting or type regression in apps/p3 reds the lane by name.
+      - name: Check (biome and tsc, gating)
+        run: npm --prefix apps/p3 run check
+
       # The daemon the terminal tests need. Built here, before the suite, and then listed: "pretest builds it" is a claim
       # about a script, and a path that exists is the only thing that proves the build happened.
       - name: Build the pi-env daemon
