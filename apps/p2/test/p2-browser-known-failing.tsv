@@ -257,6 +257,18 @@ test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project o
 #                                      and correctly not counted. So the tail follows the new turn, which is what a virtual
 #                                      list that re-measures on a 390x844 viewport plausibly does; the assertion is right and
 #                                      the product still owes it. Both rows (linux f=1, win32 f=1) stay at the recorded name.
+#
+#                                      Cause, measured the same way (the probe reported each component's changed props
+#                                      and each DOM mutation, then was removed): the only prop that differs is `children`,
+#                                      and the only DOM change is a <BUTTON aria-label="Branch from here"> added inside
+#                                      .message-actions in the previously-last answer. plugins/chat/web.tsx:1303 builds
+#                                      BranchFrom's value with useMemo(..., [canBranch, branchFrom, newestEntry]), so a
+#                                      new turn makes a NEW object and every consumer of the context re-renders - Answer
+#                                      (src/web/Chat.tsx:560) among them; the answer that stopped being the end then
+#                                      legitimately gains its branch affordance (entryId !== branch.end). Two answers
+#                                      were on screen, so two rows rendered. The fix is to narrow what Answer subscribes
+#                                      to (a stable `from`, and `end`/last as a per-row prop through Messages) so only the
+#                                      row whose affordance changed renders, then to state that exception in this test.
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
