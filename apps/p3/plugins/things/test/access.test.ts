@@ -8,12 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, mock, type TestContext } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	type FollowObserver,
-	isChordError,
-	type Reference,
-} from "@vertebral/p3/v1";
+import { BACKGROUND_CONTEXT as context, type FollowObserver, isChordError, type Reference } from "@vertebral/p3/v1";
 import { AccessIndex, type Answers, type Reader } from "../access.ts";
 import { Gives, ThingsStore } from "../contract.server.ts";
 import { MAKE_ANY, makeTick, OPEN, type Party, type Source } from "../contract.ts";

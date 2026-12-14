@@ -11,7 +11,6 @@ import { useRegistry } from "@vertebral/chord/react";
 import { type ComponentType, useEffect, useMemo, useSyncExternalStore } from "react";
 import { BACKGROUND_CONTEXT, reportError } from "./index.ts";
 
-export * from "@vertebral/chord/react";
 // The icons p3 offers web facets, by name: Elanor's whole set would weigh 695 KB gzipped in every page, so a plugin
 // imports icons from here (one outside the set fails its type check) and a new one is an API addition.
 export {
@@ -59,6 +58,7 @@ export {
 	UnarchiveIcon,
 	WarningIcon,
 } from "@earendil-works/elanor-icons-react";
+export * from "@vertebral/chord/react";
 // The shapes of a conversation as Durable and pi-ai give them, for views of a transcript (types only: nothing loads).
 export type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@vertebral/pi-ai";
 export type { ConversationView, EntryRecord, LiveState } from "@vertebral/pi-durable";

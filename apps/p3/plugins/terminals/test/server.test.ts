@@ -8,13 +8,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-	type Ctx,
-	BACKGROUND_CONTEXT as context,
-	type P3Principal,
-	type Reference,
-	until,
-} from "@vertebral/p3/v1";
+import { type Ctx, BACKGROUND_CONTEXT as context, type P3Principal, type Reference, until } from "@vertebral/p3/v1";
 import type { TestedPlugin } from "@vertebral/p3/v1/testing";
 import { collected, within } from "../../../test/until.ts";
 import { TERMINAL_BACKLOG } from "../../environments/contract.terminal-host.server.ts";

@@ -13,15 +13,7 @@ import { describe, it, mock, type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { createHost, type HostError } from "@vertebral/chord";
 import { type Context, BACKGROUND_CONTEXT as context, withAbortSignal } from "@vertebral/chord/context";
-import {
-	contribute,
-	defineFacet,
-	type P3Principal,
-	Session,
-	SessionWorker,
-	until,
-	WebScripts,
-} from "@vertebral/p3/v1";
+import { contribute, defineFacet, type P3Principal, Session, SessionWorker, until, WebScripts } from "@vertebral/p3/v1";
 import {
 	type HttpRequest,
 	LinkOpened,

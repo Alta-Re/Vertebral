@@ -6,14 +6,7 @@
 // bounds: an ended one keeps its row and output, not a slot, and an owner keeps at most `ENDED_ROWS` ended terminals
 // and `ENDED_BYTES` of their output, the oldest let go first.
 
-import {
-	type Context,
-	contribute,
-	type FacetHost,
-	forbidden,
-	type P3Principal,
-	withCancel,
-} from "@vertebral/p3/v1";
+import { type Context, contribute, type FacetHost, forbidden, type P3Principal, withCancel } from "@vertebral/p3/v1";
 import type { FileError } from "@vertebral/p3/v1/server";
 import { type MachineHostResolver, MachineHosts, type Pty } from "./contract.server.ts";
 import {

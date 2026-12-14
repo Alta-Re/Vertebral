@@ -16,21 +16,8 @@
 // frames received before its close handshake included.
 // Another code (the server going away, a lost connection) is one the page attaches again after.
 
-import {
-	type Ctx,
-	checkValue,
-	contribute,
-	type FacetHost,
-	type P3Principal,
-	withAbortSignal,
-} from "@vertebral/p3/v1";
-import {
-	Http,
-	type HttpRequest,
-	LinkOpened,
-	type LinkOpenedHook,
-	type WebSocketHandle,
-} from "@vertebral/p3/v1/server";
+import { type Ctx, checkValue, contribute, type FacetHost, type P3Principal, withAbortSignal } from "@vertebral/p3/v1";
+import { Http, type HttpRequest, LinkOpened, type LinkOpenedHook, type WebSocketHandle } from "@vertebral/p3/v1/server";
 import { type TerminalHost, TerminalHosts } from "../environments/contract.terminal-host.server.ts";
 import { abortWhen, abortWhenLost } from "../things/contract.server.ts";
 import { type Answerer, Answering } from "./answering.ts";

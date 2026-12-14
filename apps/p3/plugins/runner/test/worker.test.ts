@@ -6,14 +6,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	local,
-	method,
-	type P3Principal,
-	str,
-} from "@vertebral/p3/v1";
+import { BACKGROUND_CONTEXT as context, defineFacet, local, method, type P3Principal, str } from "@vertebral/p3/v1";
 import { type TestedPlugin, testPlugin } from "@vertebral/p3/v1/testing";
 
 /** The worker's idle time in the test. */

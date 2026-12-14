@@ -5,8 +5,8 @@
 // dark follow the system through Elanor's tokens, so Chord's own themes are off.
 
 import "./page.css";
-import { startPage } from "@vertebral/chord/web";
 import * as Elanor from "@earendil-works/elanor-react";
+import { startPage } from "@vertebral/chord/web";
 import * as v1 from "@vertebral/p3/v1";
 import { type ConnectionState, contribute, defineFacet, keyedEntries, type P3Principal } from "@vertebral/p3/v1";
 import * as v1web from "@vertebral/p3/v1/web";

@@ -36,11 +36,7 @@ import {
 	str,
 	union,
 } from "@vertebral/p3/v1";
-import {
-	type ServerRuntime,
-	ServerRuntime as ServerRuntimeRegistry,
-	WorkerRunners,
-} from "@vertebral/p3/v1/server";
+import { type ServerRuntime, ServerRuntime as ServerRuntimeRegistry, WorkerRunners } from "@vertebral/p3/v1/server";
 import { eventually } from "../../../test/until.ts";
 import { MachineHosts } from "../../environments/contract.server.ts";
 import { MACHINE_KIND } from "../../environments/contract.ts";

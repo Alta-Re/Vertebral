@@ -41,9 +41,7 @@ import { launchTracked, withServer } from "./launched.ts";
 /** Node's arguments that run the `p3` command: the release installed in `--release`, else this checkout's source. */
 const { release } = parseArgs({ options: { release: { type: "string" } } }).values;
 const P3 =
-	release === undefined
-		? COMMAND
-		: [join(release, "install", "node_modules", "@vertebral", "p3", "dist", "p3.js")];
+	release === undefined ? COMMAND : [join(release, "install", "node_modules", "@vertebral", "p3", "dist", "p3.js")];
 console.log(`p3 from ${release === undefined ? "source" : `the release in ${release}`}, Node ${process.versions.node}`);
 
 /** How many warm launches and sessions are measured (the cold first comes on top). */

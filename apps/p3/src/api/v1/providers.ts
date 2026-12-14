@@ -11,8 +11,7 @@ export async function loadProvider(id: string): Promise<Provider | undefined> {
 
 /** Each built-in provider's module, by provider id (the module's name), and its factory. */
 const BUILT_IN: Readonly<Record<string, () => Promise<Provider>>> = {
-	"amazon-bedrock": async () =>
-		(await import("@vertebral/pi-ai/providers/amazon-bedrock")).amazonBedrockProvider(),
+	"amazon-bedrock": async () => (await import("@vertebral/pi-ai/providers/amazon-bedrock")).amazonBedrockProvider(),
 	"ant-ling": async () => (await import("@vertebral/pi-ai/providers/ant-ling")).antLingProvider(),
 	anthropic: async () => (await import("@vertebral/pi-ai/providers/anthropic")).anthropicProvider(),
 	azure: async () => (await import("@vertebral/pi-ai/providers/azure")).azureProvider(),
@@ -24,8 +23,7 @@ const BUILT_IN: Readonly<Record<string, () => Promise<Provider>>> = {
 		(await import("@vertebral/pi-ai/providers/cloudflare-workers-ai")).cloudflareWorkersAIProvider(),
 	deepseek: async () => (await import("@vertebral/pi-ai/providers/deepseek")).deepseekProvider(),
 	fireworks: async () => (await import("@vertebral/pi-ai/providers/fireworks")).fireworksProvider(),
-	"github-copilot": async () =>
-		(await import("@vertebral/pi-ai/providers/github-copilot")).githubCopilotProvider(),
+	"github-copilot": async () => (await import("@vertebral/pi-ai/providers/github-copilot")).githubCopilotProvider(),
 	google: async () => (await import("@vertebral/pi-ai/providers/google")).googleProvider(),
 	"google-vertex": async () => (await import("@vertebral/pi-ai/providers/google-vertex")).googleVertexProvider(),
 	groq: async () => (await import("@vertebral/pi-ai/providers/groq")).groqProvider(),
@@ -43,16 +41,13 @@ const BUILT_IN: Readonly<Record<string, () => Promise<Provider>>> = {
 	opencode: async () => (await import("@vertebral/pi-ai/providers/opencode")).opencodeProvider(),
 	"opencode-go": async () => (await import("@vertebral/pi-ai/providers/opencode-go")).opencodeGoProvider(),
 	openrouter: async () => (await import("@vertebral/pi-ai/providers/openrouter")).openrouterProvider(),
-	"qwen-token-plan": async () =>
-		(await import("@vertebral/pi-ai/providers/qwen-token-plan")).qwenTokenPlanProvider(),
+	"qwen-token-plan": async () => (await import("@vertebral/pi-ai/providers/qwen-token-plan")).qwenTokenPlanProvider(),
 	"qwen-token-plan-cn": async () =>
 		(await import("@vertebral/pi-ai/providers/qwen-token-plan-cn")).qwenTokenPlanCnProvider(),
 	"qwen-token-plan-individual": async () =>
 		(await import("@vertebral/pi-ai/providers/qwen-token-plan-individual")).qwenTokenPlanIndividualProvider(),
 	"qwen-token-plan-individual-cn": async () =>
-		(
-			await import("@vertebral/pi-ai/providers/qwen-token-plan-individual-cn")
-		).qwenTokenPlanIndividualCnProvider(),
+		(await import("@vertebral/pi-ai/providers/qwen-token-plan-individual-cn")).qwenTokenPlanIndividualCnProvider(),
 	radius: async () => (await import("@vertebral/pi-ai/providers/radius")).radiusProvider(),
 	together: async () => (await import("@vertebral/pi-ai/providers/together")).togetherProvider(),
 	typesafe: async () => (await import("@vertebral/pi-ai/providers/typesafe")).typesafeProvider(),

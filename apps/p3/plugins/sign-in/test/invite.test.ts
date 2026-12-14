@@ -5,14 +5,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-	type Ctx,
-	BACKGROUND_CONTEXT as context,
-	Me,
-	type P3Principal,
-	type Reference,
-	until,
-} from "@vertebral/p3/v1";
+import { type Ctx, BACKGROUND_CONTEXT as context, Me, type P3Principal, type Reference, until } from "@vertebral/p3/v1";
 import { type TestServer, testServer } from "@vertebral/p3/v1/testing";
 import { within } from "../../../test/until.ts";
 import { ThingsStore } from "../../things/contract.server.ts";

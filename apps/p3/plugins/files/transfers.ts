@@ -28,13 +28,7 @@ import {
 	reportError,
 	withAbortSignal,
 } from "@vertebral/p3/v1";
-import {
-	type BinaryReader,
-	type FileError,
-	Http,
-	type HttpRequest,
-	type HttpResponse,
-} from "@vertebral/p3/v1/server";
+import { type BinaryReader, type FileError, Http, type HttpRequest, type HttpResponse } from "@vertebral/p3/v1/server";
 import {
 	type MachineHost,
 	type MachineHostResolver,

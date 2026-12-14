@@ -25,11 +25,7 @@ import {
 	until,
 	withGranted,
 } from "@vertebral/p3/v1";
-import {
-	type ServerRuntime,
-	ServerRuntime as ServerRuntimeRegistry,
-	WorkerRunners,
-} from "@vertebral/p3/v1/server";
+import { type ServerRuntime, ServerRuntime as ServerRuntimeRegistry, WorkerRunners } from "@vertebral/p3/v1/server";
 import { eventually, within } from "../../../test/until.ts";
 import { MACHINE_KIND } from "../../environments/contract.ts";
 import environmentsServer from "../../environments/server.ts";

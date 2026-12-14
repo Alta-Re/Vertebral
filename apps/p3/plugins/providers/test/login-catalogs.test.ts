@@ -7,13 +7,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	LoginProviders,
-	type P3Principal,
-	until,
-} from "@vertebral/p3/v1";
+import { BACKGROUND_CONTEXT as context, defineFacet, LoginProviders, type P3Principal, until } from "@vertebral/p3/v1";
 import { fauxProvider } from "@vertebral/p3/v1/server";
 import { eventually, within } from "../../../test/until.ts";
 import { ThingsStore } from "../../things/contract.server.ts";

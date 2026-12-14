@@ -6,13 +6,7 @@
 // one card per party on a phone: one of the two is rendered, never both.
 
 import { Button, Checkbox, Menu, Popover, SelectionControlAndLabel, Table } from "@earendil-works/elanor-react";
-import {
-	BACKGROUND_CONTEXT,
-	type MessageData,
-	type MessagesOf,
-	type Translator,
-	withGranted,
-} from "@vertebral/p3/v1";
+import { BACKGROUND_CONTEXT, type MessageData, type MessagesOf, type Translator, withGranted } from "@vertebral/p3/v1";
 import {
 	CancelIcon,
 	CheckIcon,
