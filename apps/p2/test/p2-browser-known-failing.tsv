@@ -236,7 +236,19 @@ test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier m
 #                                      512 KiB, 1, 4 and 16 MiB, all true, 22.5 MiB drained. The test now compares the
 #                                      tee's answer to what the platform can say (958dc5798).
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
-test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
+#   ui-sidebar (win32)                  n=p=9 f=4 -> n=p=12 f=1, TIGHTENED by measurement, not by agreement.
+#                                      Four of the five failures this file had on this host were one shape: the picker
+#                                      shows the platform's own path (shortPath, src/runtime/location.ts, shortens POSIX
+#                                      home paths only), so a Windows label reads `C:…resh` and the waits asserted
+#                                      `.endsWith('/fresh')`. A path is text here: pathEndsWith() normalises both sides.
+#                                      The fifth was a race in the fixture - drag.ts arms its click guard on release
+#                                      (swallowClick) and clears it on the next turn, while the ghost the test waits
+#                                      for goes in the same task, so a CDP click could beat the 0 ms timer; the drag
+#                                      helper now waits out the page's next two turns. Measured after both: 13/13, 13/13,
+#                                      and one run of 12/13 whose failure was `net::ERR_ABORTED` inside browser.open
+#                                      (a navigation superseded by the next test's), which is why this stays FAIL f=1
+#                                      and is not called fixed. Six whole-file runs in total.
+test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project on the new-session screen: it starts at its default place and joins it"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row

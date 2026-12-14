@@ -49,6 +49,13 @@ const TITLES = `[...document.querySelectorAll('.command-menu [role=option] .comm
 /** The open command menu's row titled `title`, as an expression. */
 const option = (title: string) =>
 	`[...document.querySelectorAll('.command-menu [role=option]')].find((o) => o.querySelector('.command-title')?.textContent === ${JSON.stringify(title)})`;
+/**
+ * A wait on `expression`'s text ending in `suffix`, on either separator: the picker shows the platform's own path, so a
+ * Windows one reads `C:\\Users\\…\\workspace` where a linux one reads `/home/…/workspace`. A path is text here, and text
+ * that spells one folder two ways is compared after normalising both sides - the suffix is normalised in the same call.
+ */
+const pathEndsWith = (expression: string, suffix: string) =>
+	`(${expression} ?? "").replaceAll("\\\\", "/").endsWith(${JSON.stringify(`/${suffix}`)})`;
 /** The middle of the element `expression` evaluates to, as an expression. */
 const middle = (expression: string) =>
 	`(() => { const r = (${expression}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
@@ -298,7 +305,7 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		await browser.click('button[aria-label="Type a path"]');
 		await browser.evaluate(setInput("input[aria-label=Directory]", place));
 		await browser.evaluate(`document.querySelector('.location-type').requestSubmit()`);
-		await browser.wait(`document.querySelector('.location-use:not(:disabled)')?.textContent.endsWith('/fresh')`);
+		await browser.wait(pathEndsWith(`document.querySelector('.location-use:not(:disabled)')?.textContent`, "fresh"));
 		await browser.click(".location-use");
 		// The folder's name is the first guess.
 		await browser.wait(`document.querySelector('[role=dialog] input.input')?.value==='fresh'`);
@@ -317,7 +324,10 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		await browser.open(`http://127.0.0.1:${fixture.server.port}/new`);
 		await browser.click(`${groupOf("zebra")} .group-new`);
 		await browser.wait(
-			`document.querySelector('.project-pick span')?.textContent==='zebra' && document.querySelector('.cwd-pick span')?.textContent.endsWith('/place') && !document.querySelector('.offline') && document.body.textContent.includes('Faux Model')`,
+			`document.querySelector('.project-pick span')?.textContent==='zebra' && ${pathEndsWith(
+				`document.querySelector('.cwd-pick span')?.textContent`,
+				"place",
+			)} && !document.querySelector('.offline') && document.body.textContent.includes('Faux Model')`,
 		);
 		await browser.evaluate(setComposer("Project start"));
 		await browser.click("button[aria-label=Send]");
@@ -488,7 +498,7 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		await browser.evaluate(setInput("input[aria-label=Directory]", moved));
 		await browser.evaluate(`document.querySelector('.location-type').requestSubmit()`);
 		await browser.wait(
-			`document.querySelector('.location-use:not(:disabled)')?.textContent.endsWith('/gamma-moved')`,
+			pathEndsWith(`document.querySelector('.location-use:not(:disabled)')?.textContent`, "gamma-moved"),
 		);
 		await browser.click(".location-use");
 		await until(projects.projects, (list) => list?.find((each) => each.name === "gamma")?.places[0]?.path === moved);
@@ -563,6 +573,12 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 			});
 			await browser.wait(
 				`!document.querySelector('.sidebar-drag-ghost') && !document.querySelector('.drop-into, .drop-before, .drop-after')`,
+			);
+			// The release sets drag.ts's own click guard (swallowClick) and the ghost goes in the same task, so this
+			// wait can return while the guard is still armed. Wait for the page's next two turns, not for a duration:
+			// CDP input reaches the page ahead of a 0 ms timer, and a reader's finger cannot.
+			await browser.evaluate(
+				`new Promise((resolve) => setTimeout(() => setTimeout(resolve, 0), 0)).then(() => true)`,
 			);
 		};
 		const header = (title: string) => `${itemTitled(title)}.querySelector('.session-header')`;
@@ -692,7 +708,10 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		assert.deepEqual(await browser.evaluate(TITLES), ["No project", "alpha", "beta"]);
 		await choose("beta");
 		await browser.wait(
-			`!document.querySelector('.command-menu') && document.querySelector('.project-pick span')?.textContent==='beta' && document.querySelector('.cwd-pick span')?.textContent.endsWith('/beta')`,
+			`!document.querySelector('.command-menu') && document.querySelector('.project-pick span')?.textContent==='beta' && ${pathEndsWith(
+				`document.querySelector('.cwd-pick span')?.textContent`,
+				"beta",
+			)}`,
 		);
 		// No project again: the location stays where the project put it.
 		await browser.click(".project-pick");
