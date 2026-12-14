@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { connect, createServer } from "node:net";
@@ -12,7 +13,7 @@ import { ProviderLogin } from "../../plugins/login/contract.ts";
 import { PROXY_MARKER_HEADER } from "../../plugins/proxy-marker/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Sharing } from "../../plugins/sharing/contract.ts";
-import { type Fixture, holdWith, http, startFixture, until } from "./helpers.ts";
+import { type Fixture, holdWith, http, posixModes, startFixture, until } from "./helpers.ts";
 
 const PROXIED = { Host: "p2.proxy.test", Origin: "https://p2.proxy.test", [PROXY_MARKER_HEADER]: "1" };
 async function refused(port: number, path: string, headers: Record<string, string>): Promise<void> {
@@ -78,7 +79,13 @@ describe("proxy marking is never authentication (including the loopback Unix-soc
 		});
 		assert.equal(signed.status, 200);
 		cookie = String(signed.headers["set-cookie"]).split(";")[0]!;
-		socketPath = join(fixture.dataDir, "proxy.sock");
+		// Windows has no filesystem socket: listen() on one is EACCES there, and the test then waits forever
+		// (the HANG this row recorded). The platform's own loopback channel is a named pipe, as src/hosts/
+		// dev-channel.ts does for the dev control channel. Both node's server and its client take either in
+		// socketPath; a pipe has no file to own, remove or chmod.
+		socketPath = posixModes
+			? join(fixture.dataDir, "proxy.sock")
+			: String.raw`\\.\pipe\p2-proxy-${process.pid}-${randomUUID().slice(0, 8)}`;
 		bridge = createServer((client) => {
 			const upstream = connect(fixture.server.port, "127.0.0.1");
 			client.pipe(upstream).pipe(client);
@@ -89,7 +96,10 @@ describe("proxy marking is never authentication (including the loopback Unix-soc
 			client.on("error", close);
 			upstream.on("error", close);
 		});
-		await new Promise<void>((resolve) => bridge.listen(socketPath, resolve));
+		await new Promise<void>((resolve, reject) => {
+			bridge.once("error", reject);
+			bridge.listen(socketPath, resolve);
+		});
 	});
 	after(async () => {
 		await new Promise<void>((resolve) => bridge.close(() => resolve()));
