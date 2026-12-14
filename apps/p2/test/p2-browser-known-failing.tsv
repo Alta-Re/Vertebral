@@ -85,6 +85,11 @@
 #   ui-parity                          win32 row DELETED: stale. 6 pass / 0 fail, three times (the row recorded 5 passes,
 #                                      1 fail). Measured only with no stray Chrome left from a killed run: one did hold a
 #                                      fresh profile's DevToolsActivePort and every test was cancelled with EBUSY.
+#   ui-workspace                       win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 2 passes,
+#                                      1 fail) - the phone tree, previews, comment editor, Back and unsent review drafts
+#                                      after reload all hold here.
+#   ui-views                           win32 row DELETED: stale. 6 pass / 0 fail, three times (the row recorded 5 passes,
+#                                      1 fail) - comments on selected text and drawing over a pane hold here.
 #   ui-agents                          win32 row DELETED: stale. 5 pass / 0 fail, three times (the row recorded 4 passes,
 #                                      1 fail) - a subagent's own cwd and its workspace panel hold here.
 #   ui-shell-frame                     win32 row DELETED: 7 pass / 0 fail, three times. One fixture assumption was the
@@ -213,8 +218,6 @@ test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot,
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
-test/p2/ui-views.test.ts	FAIL n=p=5 f=1	["comments on selected text and draws over a pane"]	os=win32
-test/p2/ui-workspace.test.ts	FAIL n=p=2 f=1	["uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload"]	os=win32
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
 # recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which
