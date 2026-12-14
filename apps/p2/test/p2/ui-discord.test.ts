@@ -3,7 +3,7 @@
 // Remove bot). A session's sheet → Discord: the link form, Link disabled while choices are missing, Back to the Session
 // sheet. Tokens never reach the logs.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from "@p2/app/v1";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { processLogs } from "../../src/runtime/logs.ts";
 import { Browser, browserTests } from "./browser.ts";
-import { holdWith, poll, startFixture } from "./helpers.ts";
+import { holdWith, poll, posixModes, rmRetrying, startFixture } from "./helpers.ts";
 
 const LEGACY = "MTIzNDU2Nzg5MDEyMzQ1Njc4.legacy-0.discord-token-sentinel";
 const ADDED = "MTIzNDU2Nzg5MDEyMzQ1Njc4.added-0.discord-token-sentinel";
@@ -27,14 +27,19 @@ test(
 	async (t) => {
 		// The first release kept one token as `{ token }`: it becomes the first bot (Discord refuses this one).
 		const dataDir = mkdtempSync(join(tmpdir(), "p2-discord-ui-"));
-		t.after(() => rmSync(dataDir, { recursive: true, force: true }));
 		const path = join(dataDir, "discord.json");
 		writeFileSync(path, JSON.stringify({ token: LEGACY }), { mode: 0o600 });
 		const fixture = await startFixture({ web: true, dataDir });
-		t.after(() => fixture.close());
+		// One hook, in this order: these run in the order they are added, and a directory removed while the server still
+		// holds its search database is EBUSY on Windows (POSIX unlinks it happily).
+		t.after(async () => {
+			await fixture.close();
+			await rmRetrying(dataDir);
+		});
 		const migrated = JSON.parse(readFileSync(path, "utf8")) as { bots: Record<string, { token: string }> };
 		assert.equal(migrated.bots.bot1?.token, LEGACY, "the first release's token is bot1");
-		assert.equal(statSync(path).mode & 0o777, 0o600);
+		// Windows reports 0o666 for every file whatever mode the product sets; the secret there is the profile ACL.
+		if (posixModes) assert.equal(statSync(path).mode & 0o777, 0o600);
 		const session = (
 			await (
 				await holdWith(fixture.browser(), Sessions, {}, ...SESSIONS_OWNER)
