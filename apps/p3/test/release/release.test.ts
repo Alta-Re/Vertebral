@@ -110,7 +110,10 @@ describe("the installed release", () => {
 	});
 
 	it("runs a terminal on this device in the pi-env daemon the install ships", async () => {
-		const shipped = join(MODULES, "@earendil-works", "pi-env", "bin", `pi-env-${process.platform}-${process.arch}`);
+		// The package's own scope, which is @vertebral: it moved there when all twelve workspace packages did (d045133c9),
+		// and this line kept the old one. A path under a name that no longer exists is ENOENT whatever the install holds,
+		// so this test could not have passed after the rename - and no lane ran it until 2026-12-14.
+		const shipped = join(MODULES, "@vertebral", "pi-env", "bin", `pi-env-${process.platform}-${process.arch}`);
 		assert.deepEqual(await readdir(shipped), ["pi-env"]);
 		const server = await launch(P3, join(root, "terminal"));
 		try {
