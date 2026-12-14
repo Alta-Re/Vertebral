@@ -73,6 +73,9 @@
 #   tree-panel, view-window, sandboxes  linux rows DELETED after run 49160580903 @0a2db4cce reported all three OK in both
 #                                       passes (252 files: 235 OK, 8 FAIL, 7 known, 0 regressions, 3 fixed). ui-mobile-fixes
 #                                       failed 1 of 2 passes on linux and ui-subagent-rows f=2, so both rows stay.
+#   ui-hidden-transcript               win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 0 passes,
+#                                      1 fail). Whole file 165 s each run against the describe's 180 s - the product's
+#                                      hidden-pane fix holds here.
 #   discord                            win32 row DELETED: 34 pass / 0 fail, three times. The wait for a turn to stop being
 #                                      pending was the generic 20 s poll bound, but the three turns this test sends carry
 #                                      13k characters the fake echoes: measured 24.9 / 24.8 / 25.0 s here (linux answers
@@ -191,7 +194,6 @@ test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin 
 test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot, a bot's sheet, a session's link form"]	os=win32
 test/p2/ui-file-completion.test.ts	FAIL n=p=2 f=1	["Tab completes a path-like token; IME composition never opens the popover"]	os=win32
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
-test/p2/ui-hidden-transcript.test.ts	FAIL n=p=0 f=1	["a transcript in a hidden pane"]	os=win32
 test/p2/ui-parity.test.ts	FAIL n=p=5 f=1	["loads workspace files when opened immediately after the chat attaches, including after reload"]	os=win32
 test/p2/ui-reconnect.test.ts	FAIL n=p=0 f=1	["an open Chromium tab reconnects after backend downtime"]	os=win32
 test/p2/ui-shell-frame.test.ts	FAIL n=p=6 f=1	["follows the shell, ignores the frame's stale stored value, and sends picks the shell echoes"]	os=win32
