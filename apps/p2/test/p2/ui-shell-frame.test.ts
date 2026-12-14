@@ -195,6 +195,12 @@ describe("framed by the Radius shell", { skip: !browserTests }, () => {
 			await waitInApp(`document.documentElement.dataset.theme === "dark"`);
 			assert.equal(await switchTitle(), "Theme: Dark");
 
+			// The shell resolves System with its own matchMedia, so without this the host's own preference decides
+			// (this one is dark); the emulation makes the answer the same everywhere. The suite resets it in after().
+			await browser.call("Emulation.setEmulatedMedia", {
+				features: [{ name: "prefers-color-scheme", value: "light" }],
+			});
+
 			// The app's switch (Dark → System): asked of the shell, which stores, applies and echoes it.
 			await inApp(`document.querySelector(".theme-toggle").click()`);
 			await browser.wait(
