@@ -1300,10 +1300,6 @@ function SessionChat({ sessionId, conversationId }: { sessionId: string; convers
 	// Idle, the other way to send is a new branch: the owner, in the main conversation, once it has entries. While a
 	// run is busy, Send steers it and the other way queues a follow-up.
 	const branchable = canBranch && known && newestEntry > 0;
-	const branching = useMemo(
-		() => (canBranch ? { from: branchFrom, end: newestEntry } : undefined),
-		[canBranch, branchFrom, newestEntry],
-	);
 	const sends: { send: SendChoice; alternate?: SendChoice } = busy
 		? {
 				send: { label: "Steer", run: () => send("steer") },
@@ -1730,7 +1726,7 @@ function SessionChat({ sessionId, conversationId }: { sessionId: string; convers
 												<OpenWorkspaceFile.Provider value={canWrite ? openWorkspaceFile : undefined}>
 													<OpenTerminal.Provider value={owner ? openTerminal : undefined}>
 														<ReplyTo.Provider value={participant && canReply ? startReply : undefined}>
-															<BranchFrom.Provider value={branching}>
+															<BranchFrom.Provider value={canBranch ? branchFrom : undefined}>
 																<RevealEntry.Provider value={reveal}>
 																	<FillGap.Provider value={fillGap}>
 																		<Messages
@@ -1738,6 +1734,7 @@ function SessionChat({ sessionId, conversationId }: { sessionId: string; convers
 																			rows={rows}
 																			list={follow.list}
 																			range={follow.range}
+																			branchEnd={newestEntry}
 																			stopped={
 																				stopped?.sessionId === sessionId &&
 																				stopped?.conversationId === conversationId &&

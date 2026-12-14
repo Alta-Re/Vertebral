@@ -173,6 +173,9 @@ describe("transcript stability", { skip: !browserTests }, () => {
 			await sleep(1_500);
 
 			// A short turn: the person's message and its answer arrive.
+			// Which answers already offer Branch: the one that stops being the conversation's last entry gains it.
+			const branchRows = `[...document.querySelectorAll("[data-row]")].filter((row) => row.querySelector('[aria-label="Branch from here"]')).map((row) => row.getAttribute("data-row"))`;
+			const branchBefore = await browser.evaluate<string[]>(branchRows);
 			await browser.evaluate(RESET);
 			const before = (await browser.evaluate<ProbeReport>(REPORT)).rows;
 			await chat.send({ text: "hello", requestId: "hello" }, BACKGROUND_CONTEXT);
@@ -180,6 +183,8 @@ describe("transcript stability", { skip: !browserTests }, () => {
 			await sleep(800);
 			await browser.evaluate(FRAMES);
 			const arrived = await browser.evaluate<ProbeReport>(REPORT);
+			const branchAfter = await browser.evaluate<string[]>(branchRows);
+			const gained = branchAfter.filter((key) => !branchBefore.includes(key));
 			console.log(
 				"turn arrived:",
 				JSON.stringify({ ...disturbed(arrived, before), commits: arrived.commits, renders: arrived.renders }),
@@ -206,7 +211,17 @@ describe("transcript stability", { skip: !browserTests }, () => {
 				}),
 			);
 
-			assert.deepEqual(disturbed(arrived, before), { rendered: [], churned: [], replaced: [] }, "a new turn");
+			// The answer that stops being the conversation's last one gains "Branch from here" - it renders on
+			// `entryId !== branch.end` - so exactly that row renders, and the only node it gains is the button. Every other
+			// row holds still. Handing the transcript a `{ from, end }` context rebuilt on every turn made every answer
+			// render here; that is what this caught (chat-context.ts, measured 2026-12-14 with the row's changed props and
+			// its one mutation: a <BUTTON aria-label="Branch from here"> added to .message-actions).
+			const change = disturbed(arrived, before);
+			assert.deepEqual(change.replaced, [], "a new turn replaces no row");
+			assert.deepEqual(gained.length, 1, `one answer gains Branch: ${JSON.stringify({ gained, branchBefore })}`);
+			assert.deepEqual(change.rendered, gained, "a new turn renders only the answer that gains Branch");
+			assert.deepEqual(change.churned, gained, "a new turn churns only the answer that gains Branch");
+			assert.equal(arrived.churn[gained[0] as string], 1, "and its one change is the button appearing");
 			assert.deepEqual(
 				disturbed(streamed, others),
 				{ rendered: [], churned: [], replaced: [] },

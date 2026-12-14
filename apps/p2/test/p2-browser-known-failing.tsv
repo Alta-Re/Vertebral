@@ -223,7 +223,6 @@ test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
 test/p2/ui-sidebar.test.ts	FAIL f=1		os=linux
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
-test/p2/ui-transcript-stability.test.ts	FAIL f=1		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
 test/p2/dev.test.ts	FAIL n=p=0 f=2	["a forced dev restart reaps locked workers before resuming their stores","manual button/CLI reloads are atomic during streaming; explicit restarts preserve workers and inputs"]	os=win32
@@ -269,7 +268,21 @@ test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project o
 #                                      were on screen, so two rows rendered. The fix is to narrow what Answer subscribes
 #                                      to (a stable `from`, and `end`/last as a per-row prop through Messages) so only the
 #                                      row whose affordance changed renders, then to state that exception in this test.
-test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
+#
+#                                      PAID 2026-12-14, both rows deleted. The fix: BranchFrom now carries the callback alone
+#                                      (src/web/chat-context.ts); `Messages` reads the conversation's last entry (`branchEnd`, from
+#                                      plugins/chat/web.tsx) and hands each row its own `branchable`, so memo(Answer) renders only
+#                                      the answer whose affordances changed. Measured whole file on this host, node 22 with
+#                                      Chromium (P2_BROWSER_TESTS=1, --test-concurrency=1 --test-timeout=300000), three consecutive
+#                                      runs: tests 3 / pass 2 / fail 0 / skipped 1 each - the skip is the screenshot test
+#                                      (SCREENSHOTS). The probe's own read-out on the first of them: rendered
+#                                      ["text:response-1700000000759:0"], churned [the same key], replaced [], and that row's churn
+#                                      count 1 - the answer that stopped being the end gaining its <BUTTON aria-label="Branch from
+#                                      here">. Before the fix two answers rendered three times each. The assertion keeps its teeth:
+#                                      every other row must hold still, and the one row that may render must gain exactly one node.
+#                                      The linux row is deleted on the same measurement as the win32 one: the file's two rows
+#                                      recorded the same name on both platforms, the cause was platform-free (a context object per
+#                                      turn), and the suite now passes it here three times over.
 #
 # TIGHTENED 2026-12-13, on Lain's acceptance read of runs 49077869742 (73f764491) and 49083555055 (42530d07d), because a row
 # recorded above what the suite shows hides the next regression behind its slack. Each of these was lower in BOTH runs, which

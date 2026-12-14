@@ -390,7 +390,7 @@ function Incoming({ item }: { item: Extract<Item, { type: "user" }> }) {
 						className="edit-button"
 						aria-label="Edit"
 						title="Edit: continue the session before this message, with its text in the composer"
-						onClick={() => branch.from(entryId)}
+						onClick={() => branch(entryId)}
 					>
 						<PencilIcon />
 					</button>
@@ -520,7 +520,7 @@ function UserMessage({ item }: { item: Extract<Item, { type: "user" }> }) {
 							className="copy"
 							aria-label="Edit"
 							title="Edit: continue the session before this message, with its text in the composer"
-							onClick={() => branch.from(entryId)}
+							onClick={() => branch(entryId)}
 						>
 							<PencilIcon />
 						</button>
@@ -554,8 +554,18 @@ function Thought({ item }: { item: Extract<ChatItem, { type: "thought" }> }) {
 /**
  * The agent's answer: the last text of its turn, as prose, with Copy, Branch, Reply and its time once complete; a stop,
  * an error or the length limit below it.
+ *
+ * `branchable`: this answer is not the conversation's last entry, so the session continues after it and Branch is
+ * offered. The transcript passes it per row, so an answer re-renders when its own affordances change - not, as the
+ * `{ from, end }` context did, every answer whenever a turn arrived (chat-context.ts).
  */
-const Answer = memo(function Answer({ item }: { item: Extract<ChatItem, { type: "answer" }> }) {
+const Answer = memo(function Answer({
+	item,
+	branchable = false,
+}: {
+	item: Extract<ChatItem, { type: "answer" }>;
+	branchable?: boolean;
+}) {
 	const reply = useReply(item.streaming ? undefined : item.entryId, "Pi");
 	const branch = useContext(BranchFrom);
 	const { message, entryId } = item;
@@ -568,13 +578,13 @@ const Answer = memo(function Answer({ item }: { item: Extract<ChatItem, { type: 
 					{!item.streaming && (
 						<div className="message-actions">
 							<CopyButton text={text} />
-							{branch && entryId !== undefined && entryId !== branch.end && (
+							{branch && branchable && entryId !== undefined && (
 								<button
 									type="button"
 									className="copy"
 									aria-label="Branch from here"
 									title="Branch from here: continue the session after this answer"
-									onClick={() => branch.from(entryId)}
+									onClick={() => branch(entryId)}
 								>
 									<BranchIcon />
 								</button>
@@ -598,7 +608,14 @@ const Answer = memo(function Answer({ item }: { item: Extract<ChatItem, { type: 
 	);
 });
 
-const ItemView = memo(function ItemView({ item }: { item: ChatItem }) {
+const ItemView = memo(function ItemView({
+	item,
+	branchable = false,
+}: {
+	item: ChatItem;
+	/** An answer that is not the conversation's last entry may offer Branch (see `Answer`). */
+	branchable?: boolean;
+}) {
 	switch (item.type) {
 		case "user":
 			return incoming(item) ? <Incoming item={item} /> : <UserMessage item={item} />;
@@ -623,7 +640,7 @@ const ItemView = memo(function ItemView({ item }: { item: ChatItem }) {
 				/>
 			);
 		case "answer":
-			return <Answer item={item} />;
+			return <Answer item={item} branchable={branchable} />;
 		case "results":
 			return <Results tools={item.tools} />;
 		case "failure":
@@ -754,6 +771,7 @@ export const Messages = memo(function Messages({
 	rows,
 	list,
 	range,
+	branchEnd,
 	stopped = false,
 	earlier,
 	onEarlier,
@@ -762,6 +780,12 @@ export const Messages = memo(function Messages({
 	rows: readonly TranscriptRow[];
 	list: TranscriptScroll;
 	range: RowRange;
+	/**
+	 * The conversation's last entry: an answer there offers no Branch, as the session already continues after it (the
+	 * composer sends in a new branch instead). Read here and passed per row, so only the answer that stops being the
+	 * last one re-renders when a turn arrives - a `{ from, end }` context re-rendered every answer.
+	 */
+	branchEnd?: number;
 	stopped?: boolean;
 	/**
 	 * The loaded history's top edge: older history exists ("more"), is being fetched ("loading"), or every page was
@@ -772,6 +796,7 @@ export const Messages = memo(function Messages({
 }) {
 	const spacers = list.spacers(range);
 	const arriving = useArriving(rows);
+	const branch = useContext(BranchFrom);
 	const [slotHeights] = useState<SlotHeights>(() => new Map());
 	return (
 		<div className="messages">
@@ -821,7 +846,10 @@ export const Messages = memo(function Messages({
 								data-handoff={held === undefined ? undefined : held ? "held" : "released"}
 								ref={list.rowRef}
 							>
-								<ItemView item={row.item} />
+								<ItemView
+									item={row.item}
+									branchable={branch !== undefined && row.entryId !== undefined && row.entryId !== branchEnd}
+								/>
 							</div>
 						);
 					})}
