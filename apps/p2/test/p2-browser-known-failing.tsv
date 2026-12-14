@@ -80,6 +80,11 @@
 #                                      SIGUSR2 - which this OS cannot deliver to another process at all
 #                                      (ERR_UNKNOWN_SIGNAL) - so it now posts to /__p2_dev as the owner's button does,
 #                                      and nothing ended the supervisor's tree.
+#   ui-file-completion                 win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 2 passes,
+#                                      1 fail) - Tab over a path-like token and IME composition both hold here.
+#   ui-parity                          win32 row DELETED: stale. 6 pass / 0 fail, three times (the row recorded 5 passes,
+#                                      1 fail). Measured only with no stray Chrome left from a killed run: one did hold a
+#                                      fresh profile's DevToolsActivePort and every test was cancelled with EBUSY.
 #   ui-hidden-transcript               win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 0 passes,
 #                                      1 fail). Whole file 165 s each run against the describe's 180 s - the product's
 #                                      hidden-pane fix holds here.
@@ -199,9 +204,7 @@ test/p2/proxy-marker.test.ts	HANG	[]	os=win32
 test/p2/ui-agents.test.ts	FAIL n=p=4 f=1	["shows a subagent's own cwd and opens its workspace panel there"]	os=win32
 test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
 test/p2/ui-discord.test.ts	FAIL n=p=1 f=1	["owner Discord sheets: bots, add bot, a bot's sheet, a session's link form"]	os=win32
-test/p2/ui-file-completion.test.ts	FAIL n=p=2 f=1	["Tab completes a path-like token; IME composition never opens the popover"]	os=win32
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
-test/p2/ui-parity.test.ts	FAIL n=p=5 f=1	["loads workspace files when opened immediately after the chat attaches, including after reload"]	os=win32
 test/p2/ui-shell-frame.test.ts	FAIL n=p=6 f=1	["follows the shell, ignores the frame's stale stored value, and sends picks the shell echoes"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
