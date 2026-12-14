@@ -93,6 +93,12 @@
 #   ui-sidebar, ui-transcript-stability  f=2 -> f=1, TIGHTENED. Two consecutive lane runs agreed: 49173752586
 #                                       (@8aa80cd71) and 49178284679 (@301e5127a) both reported "recorded f=2, now f=1"
 #                                       in both linux passes, which is what a recorded maximum is lowered on.
+#   ui-dev-network                     win32 row DELETED: stale. 3 pass / 0 fail, three times (the row recorded 0 passes,
+#                                      1 fail) - a client through a public-origin proxy holds here.
+#   ui-gestures-reload                 win32 row KEPT, 0 pass / 2 fail. Measured: the first CDP touch drag does not open
+#                                      the drawer on this host's Chrome ("before the reload: the swipe opens the
+#                                      drawer"), and the second test's sheet assertion then fails too. Not diagnosed
+#                                      further: touch emulation through Input.dispatchTouchEvent is the suspect.
 #   ui-discord                         win32 row DELETED: 2 pass / 0 fail, three times. The fixture asserted discord.json
 #                                      is 0o600 (Windows reports 0o666 for every file; guarded by posixModes), and its
 #                                      teardown removed the data directory in a hook registered before the one closing the
@@ -220,7 +226,6 @@ test/p2/logs.test.ts	FAIL n=p=9 f=1	["capture tees a redacted copy while partial
 test/p2/plugins.test.ts	FAIL n=p=2 f=1	["starts only a chat subset in the worker and streams with the fake provider"]	os=win32
 test/p2/projects.test.ts	FAIL n=p=12 f=1	["takes projects.json and the earlier memberships once; a session without one gets its folder's project"]	os=win32
 test/p2/proxy-marker.test.ts	HANG	[]	os=win32
-test/p2/ui-dev-network.test.ts	FAIL n=p=0 f=1	["clients through a public-origin proxy"]	os=win32
 test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live plugin reload"]	os=win32
 test/p2/ui-sidebar.test.ts	FAIL n=p=9 f=4	["chooses the new session's project on the new-session screen: it starts at its default place and joins it","creates a project from Projects' +: the folder picker, then its name; it shows as a group","opens a project's commands from its ⋯: move up and down, rename, default location, archive, restore, delete","starts a session from a project group's + at its default place, in the project, and the next new session in none"]	os=win32
 test/p2/ui-transcript-stability.test.ts	FAIL n=p=1 f=1	["renders only the new and changed rows, and keeps the others' DOM, while turns arrive and stream"]	os=win32
