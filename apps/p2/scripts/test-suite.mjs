@@ -524,6 +524,10 @@ if (unstableRows.length) {
 	);
 	for (const row of unstableRows) {
 		process.stderr.write(`  ${row.file} — ${row.status}${row.fail > 0 ? ` f=${row.fail}` : ""}\n`);
+		// A quarantined file that failed every pass still failed: its own output is what makes that debt payable, and
+		// without this the log showed only the status. FLAKY rows print theirs below, once.
+		if (reasonsOn && row.fail > 0 && row.status !== "FLAKY")
+			process.stderr.write(`${reasonOf(row, 5).replace(/^/gm, "      ")}\n`);
 	}
 }
 const flakyRows = rows.filter((row) => row.status === "FLAKY");
@@ -533,6 +537,8 @@ if (flakyRows.length) {
 	);
 	for (const row of flakyRows) {
 		process.stderr.write(`  ${row.file} — failed in ${row.failedIn} of ${row.runs} passes, f=${row.fail}\n`);
+		// The failing pass's own output, for the same reason: a flaky name with no reason is a file nobody can fix.
+		if (reasonsOn) process.stderr.write(`${reasonOf(row, 5).replace(/^/gm, "      ")}\n`);
 	}
 }
 const skipped = rows.filter((row) => row.status === "SKIP");
