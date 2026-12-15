@@ -1,6 +1,9 @@
 {
 	"name": "@vertebral/cli",
 	"version": "0.1.0",
+	"publishConfig": {
+		"access": "public"
+	},
 	"description": "Coding agent CLI with read, bash, edit, write, grep, find and ls tools and session management",
 	"type": "module",
 	"piConfig": {
