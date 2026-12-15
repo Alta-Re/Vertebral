@@ -10,7 +10,8 @@
 #   run 49004739882 @ b98ed9cd4 (gating):    219 OK / 30 FAIL
 # Four of these failed in the second run and passed in the first; two passed in the second and failed in the first.
 test/p2/history.test.ts	FAILED in 49004739882 at 44s, PASSED in 48998363822
-test/p2/server-name.test.ts	FAILED in 49004739882 at 12s, PASSED in 48998363822
+# server-name is out on two consecutive green pool runs: OK n=4 in BOTH passes of 49388860553 (@30b1231be) and OK
+# n=4 in BOTH passes of 49495346017 (@cc507efce), and OK n=4 in both passes of 49211204217 (@e6ea7520e) before them.
 test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 # voice-ui was here and is out, by a fix rather than by agreement: it failed one pass of two in the 251-file pool at
 # 49097567323 on "sends what it hears and reads the answer aloud", and then failed the same test as the only file running on
@@ -19,17 +20,14 @@ test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 # `EBUSY ... DevToolsActivePort`, which is Chromium writing that file while the harness read it. Both are fixed in the file
 # and in browser.ts, and it then ran 8 of 8 green on this host; the lane judges it from here.
 test/p2/ui-haptics.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 11s
-test/p2/ui-inline-artifacts.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 70s
+# ui-inline-artifacts is out on two consecutive green pool runs: OK n=6 in BOTH passes of 49388860553 (@30b1231be) and
+# OK n=6 in BOTH passes of 49495346017 (@cc507efce); its linux known-failing row was deleted on the same measurement.
 test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a
 # ^ identical product code in both runs: 8c440998a changed only p2-browser-known-failing.tsv and COVERAGE.md, so the file's
 #   own verdict moved under a different pool composition (FAIL 1 of 2 passes... measured f=1 with the describe failing).
 #   Its terminal test also skips for the missing pi-env daemon, same gap as ui-command-menu-workspace.
-test/p2/terminal-reconnect.test.ts	FAILED one of two passes in 49086757526 at c6e0d41db (f=1, n=p=0, 50204ms), PASSED alone in 49087214011 and 49088315045 (n=1 each)
-# ^ This file was never run in any p2 lane before 3b6986449: it skips for "no Chromium" without a browser and for "no pi-env
-#   daemon" without one, and each p2 lane had only one of the two. With both, it passes when it is the only file running
-#   (measured n=1 in the p3-verify p2-terminals job twice, and n=2 for terminal-clipboard in the same job) and failed one pass
-#   of two inside the 251-file browser lane, on "a dropped terminal socket is replaced", at 50 s. So the oscillation is
-#   pool-shaped until proven otherwise, and it is named here rather than left in the flaky tally where nothing is printed.
+# terminal-reconnect is out on two consecutive green pool runs: OK n=1 in BOTH passes of 49388860553 (@30b1231be) and
+# OK n=1 in BOTH passes of 49495346017 (@cc507efce), and OK n=1 in both passes of 49211204217 (@e6ea7520e) before them.
 test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147; quarantined in the non-browser lane since 31fd1ad1e for the same churn
 # ^ Two lanes, one file, one reason: it fails on a different member each run. The non-browser row has been quarantined since
 #   31fd1ad1e; this lane's linux row said f=1 and the file passed, so the row is gone and the file is named here instead of

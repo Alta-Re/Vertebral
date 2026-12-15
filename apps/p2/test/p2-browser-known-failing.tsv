@@ -220,8 +220,16 @@ test/p2/codemode.test.ts	FAIL f=1		os=linux
 test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
 test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
-test/p2/ui-inline-artifacts.test.ts	FAIL f=1		os=linux
-test/p2/ui-sidebar.test.ts	FAIL f=1		os=linux
+#   ui-inline-artifacts (linux)        row DELETED: OK n=6 in BOTH passes of two consecutive green pool runs -
+#                                      49388860553 (@30b1231be) and 49495346017 (@cc507efce) - and it leaves
+#                                      p2-browser-unstable.tsv on the same measurement.
+#   ui-sidebar (linux)                  row DELETED: run 49495346017 (@cc507efce) reported it OK n=13 in BOTH passes on
+#                                      linux (252 files: 239 OK, 6 FAIL, 3 SKIP - 5 known-failing, 0 regressions,
+#                                      1 fixed). Paid by cc507efce: the linux lane's headless Chromium reports
+#                                      `(hover: hover)` false, so the row's action is display:none with a zero rect and
+#                                      the test read that 0 as the action's left edge ("overlaps ... 242.203125px");
+#                                      the file's browser now launches with a desktop hovering fine pointer and the
+#                                      probe no longer measures an unlaid-out action.
 test/p2/ui-subagent-rows.test.ts	FAIL f=2		os=linux
 test/p2/ui-tree.test.ts	FAIL f=1		os=linux
 test/p2/codemode.test.ts	FAIL n=p=3 f=1	["resumes the script after a graceful server and worker restart"]	os=win32
@@ -246,7 +254,10 @@ test/p2/ui-gestures-reload.test.ts	FAIL n=p=0 f=1	["phone gestures across a live
 #                                      helper now waits out the page's next two turns. Measured after both: 13/13, 13/13,
 #                                      and one run of 12/13 whose failure was `net::ERR_ABORTED` inside browser.open
 #                                      (a navigation superseded by the next test's), which is why this stays FAIL f=1
-#                                      and is not called fixed. Six whole-file runs in total.
+#                                      and is not called fixed. Six whole-file runs in total. Still FAIL f=1 after
+#                                      cc507efce: two more whole-file runs on this host, 13/13 and 13/13, but that
+#                                      failure's `net::ERR_ABORTED` in browser.open has no fix, and a count is lowered by
+#                                      a fix, not by runs that agree.
 test/p2/ui-sidebar.test.ts	FAIL n=p=12 f=1	["chooses the new session's project on the new-session screen: it starts at its default place and joins it"]	os=win32
 #   ui-transcript-stability (both)      MEASURED, still failing, and the answer is what re-renders: the probe inside the
 #                                      test (removed with this note) printed the keys. Before the turn 22 rows were shown;
