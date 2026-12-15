@@ -39,10 +39,8 @@ test/p2/loopback-join.test.ts	FAILED one of two passes in 49148094900 at a52be17
 # 49502961980 @b3bbe9324 (n=p=0 f=1, 52s, "a dropped terminal socket is replaced and typing reaches the shell again")
 # and passed both passes of 49514877184 @4efa9edd2 (OK n=1 each). One green pool run since the failure, not two.
 test/p2/terminal-reconnect.test.ts	FAILED 1 of 2 passes in 49502961980 at 52s, PASSED both passes of 49514877184
-test/p2/ui-workspace.test.ts	FAILED 1 of 2 passes in 49502961980 at 49s, PASSED both passes of 49514877184
-# ^ First entry: 49502961980 @b3bbe9324, pass 2 of two, n=p=2 f=1, "uses the canonical phone tree, previews, comment
-#   editor and Back; keeps unsent review drafts after reload". OK n=3 in both passes of 49514877184 and of the three
-#   runs before 49502961980 (49211204217, 49388860553, 49495346017).
+# ui-workspace entered on 49502961980 (failed pass 2 of two, 49 s) and is out on two consecutive green pool runs:
+# OK n=3 in BOTH passes of 49514877184 (@4efa9edd2) and OK n=3 in BOTH passes of 49524454871 (@cdcf9bb90).
 test/p2/ui-activity.test.ts	FAILED 1 of 2 passes in 49514877184 at 58s, PASSED pass 2
 test/p2/ui-transcript-stability.test.ts	FAILED 1 of 2 passes in 49514877184 at 28s, PASSED pass 1
 # ^ Both first entered on 49514877184 @4efa9edd2: ui-activity failed pass 1 (n=p=12 f=1, "shows a step's images as thumbnails
