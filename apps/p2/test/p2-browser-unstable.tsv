@@ -9,7 +9,8 @@
 #   run 48998363822 @ 0d0c7ebd6 (bootstrap): 221 OK / 28 FAIL
 #   run 49004739882 @ b98ed9cd4 (gating):    219 OK / 30 FAIL
 # Four of these failed in the second run and passed in the first; two passed in the second and failed in the first.
-test/p2/history.test.ts	FAILED in 49004739882 at 44s, PASSED in 48998363822
+# history is out on two consecutive green pool runs: OK n=6 in BOTH passes of 49524454871 (@cdcf9bb90) and OK n=6 in
+# BOTH passes of 49532340227 (@1859138fa).
 # server-name is out on two consecutive green pool runs: OK n=4 in BOTH passes of 49388860553 (@30b1231be) and OK
 # n=4 in BOTH passes of 49495346017 (@cc507efce), and OK n=4 in both passes of 49211204217 (@e6ea7520e) before them.
 test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
@@ -19,7 +20,8 @@ test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 # answer, and a chip tap during that reading stops only the speech. It also died in its `before` hook, 3 of 5 attempts, on
 # `EBUSY ... DevToolsActivePort`, which is Chromium writing that file while the harness read it. Both are fixed in the file
 # and in browser.ts, and it then ran 8 of 8 green on this host; the lane judges it from here.
-test/p2/ui-haptics.test.ts	PASSED in 49004739882, FAILED in 48998363822 at 11s
+# ui-haptics is out on two consecutive green pool runs: OK n=1 in BOTH passes of 49524454871 (@cdcf9bb90) and OK n=1
+# in BOTH passes of 49532340227 (@1859138fa); its linux known-failing row is deleted on the same measurement.
 # ui-inline-artifacts is out on two consecutive green pool runs: OK n=6 in BOTH passes of 49388860553 (@30b1231be) and
 # OK n=6 in BOTH passes of 49495346017 (@cc507efce); its linux known-failing row was deleted on the same measurement.
 test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a
@@ -32,19 +34,35 @@ test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147
 # ^ Two lanes, one file, one reason: it fails on a different member each run. The non-browser row has been quarantined since
 #   31fd1ad1e; this lane's linux row said f=1 and the file passed, so the row is gone and the file is named here instead of
 #   being called fixed. `dev.test.ts` in the non-browser baseline is untouched.
-test/p2/loopback-join.test.ts	FAILED one of two passes in 49148094900 at a52be17f3 (n=p=1 f=1, 42102ms, "in Chromium: the owner stays owner; fresh profiles join read-only and read/write"), passed the other (n=2). Before 39394cc4a it failed both passes on a 32 s wait for '.composer textarea', which is in no product file; the composer fix left this oscillation behind.
+# loopback-join is out on two consecutive green pool runs: OK n=2 in BOTH passes of 49524454871 (@cdcf9bb90) and OK
+# n=2 in BOTH passes of 49532340227 (@1859138fa).
 # ^ Quarantined rather than recorded as f=1: the same code answered differently twice, so neither answer is evidence. It
 #   leaves this list on two consecutive green pool runs, by name, and not before.
 # terminal-reconnect RE-ENTERS 2026-12-15: it left at b3bbe9324 on two green pool runs, then failed pass 1 of two in
 # 49502961980 @b3bbe9324 (n=p=0 f=1, 52s, "a dropped terminal socket is replaced and typing reaches the shell again")
 # and passed both passes of 49514877184 @4efa9edd2 (OK n=1 each). One green pool run since the failure, not two.
-test/p2/terminal-reconnect.test.ts	FAILED 1 of 2 passes in 49502961980 at 52s, PASSED both passes of 49514877184
+# terminal-reconnect is out again on two consecutive green pool runs after its re-entry: OK n=1 in BOTH passes of
+# 49514877184 (@4efa9edd2) and OK n=1 in BOTH passes of 49532340227 (@1859138fa).
 # ui-workspace entered on 49502961980 (failed pass 2 of two, 49 s) and is out on two consecutive green pool runs:
 # OK n=3 in BOTH passes of 49514877184 (@4efa9edd2) and OK n=3 in BOTH passes of 49524454871 (@cdcf9bb90).
-test/p2/ui-activity.test.ts	FAILED 1 of 2 passes in 49514877184 at 58s, PASSED pass 2
-test/p2/ui-transcript-stability.test.ts	FAILED 1 of 2 passes in 49514877184 at 28s, PASSED pass 1
+# ui-activity is out on two consecutive green pool runs: OK n=13 in BOTH passes of 49524454871 (@cdcf9bb90) and OK
+# n=13 in BOTH passes of 49532340227 (@1859138fa).
+# ui-transcript-stability is out on two consecutive green pool runs: OK n=2 s=1 in BOTH passes of 49524454871
+# (@cdcf9bb90) and OK n=2 s=1 in BOTH passes of 49532340227 (@1859138fa).
 # ^ Both first entered on 49514877184 @4efa9edd2: ui-activity failed pass 1 (n=p=12 f=1, "shows a step's images as thumbnails
 #   in its collapsed row: the last four (two on phones), +N, outside its name") and passed n=13 in pass 2; it was OK
 #   n=13 in both passes of all four pool runs before that. ui-transcript-stability failed pass 2 (n=p=1 f=1 s=1, "a
 #   run going Working... -> wheel -> words -> wheel -> answer shifts nothing") and passed n=2 s=1 in pass 1; it was OK
 #   n=2 s=1 in both passes of all four pool runs before that.
+# ui-sidebar RE-ENTERS 2026-12-15: failed pass 2 of two in 49532340227 @1859138fa (n=p=12 f=1 s=0, 36s, "chooses
+# the new session's project on the new-session screen: it starts at its default place and joins it", Error:
+# net::ERR_ABORTED) and passed pass 1 (OK n=13). That run predates the 011a9e381 retry in browser.ts open(); the
+# linux pool reproduced the same abort the win32 row records, so the retry is judged on the next lane.
+test/p2/ui-sidebar.test.ts	FAILED pass 2 of two in 49532340227 at 36s (net::ERR_ABORTED), PASSED pass 1
+# ui-workspace RE-ENTERS 2026-12-15: left at 1859138fa on two green pool runs, then failed pass 1 of two in
+# 49532340227 @1859138fa (n=p=2 f=1 s=0, 44s, "uses the canonical phone tree, previews, comment editor and Back;
+# keeps unsent review drafts after reload": 36s wait on '.test-add' not hit-testable) and passed pass 2 (OK n=3).
+test/p2/ui-workspace.test.ts	FAILED pass 1 of two in 49532340227 at 44s, PASSED pass 2 (n=3)
+# ui-mobile-fixes ENTERS 2026-12-15: failed pass 1 of two in 49532340227 @1859138fa (n=p=13 f=1 s=0, 46s, "keeps
+# the reader's scroll position after sending review comments from the workspace") and passed pass 2 (OK n=14).
+test/p2/ui-mobile-fixes.test.ts	FAILED pass 1 of two in 49532340227 at 46s, PASSED pass 2 (n=14)

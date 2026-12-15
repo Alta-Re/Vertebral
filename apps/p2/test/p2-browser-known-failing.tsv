@@ -219,10 +219,14 @@ test/p2/codemode.test.ts	FAIL f=1		os=linux
 #   win32 row keeps f=5: four of those are path-shaped (.endsWith("/workspace") and a Windows temp cwd), not this.
 test/p2/ui-drawer.test.ts	FAIL f=1		os=linux
 test/p2/ui-gestures-reload.test.ts	FAIL f=2		os=linux
-test/p2/ui-haptics.test.ts	FAIL f=1		os=linux
 #   ui-inline-artifacts (linux)        row DELETED: OK n=6 in BOTH passes of two consecutive green pool runs -
 #                                      49388860553 (@30b1231be) and 49495346017 (@cc507efce) - and it leaves
 #                                      p2-browser-unstable.tsv on the same measurement.
+#   ui-haptics (linux)                  row DELETED: OK n=1 in BOTH passes of two consecutive green pool runs -
+#                                      49524454871 (@cdcf9bb90) and 49532340227 (@1859138fa) - and it leaves
+#                                      p2-browser-unstable.tsv on the same measurement. No fix was made in the
+#                                      file: the failure that wrote the row did not reproduce under the lane's
+#                                      bound in those four passes; it is back in the gate from the next lane.
 #   ui-sidebar (linux)                  row DELETED: run 49495346017 (@cc507efce) reported it OK n=13 in BOTH passes on
 #                                      linux (252 files: 239 OK, 6 FAIL, 3 SKIP - 5 known-failing, 0 regressions,
 #                                      1 fixed). Paid by cc507efce: the linux lane's headless Chromium reports
