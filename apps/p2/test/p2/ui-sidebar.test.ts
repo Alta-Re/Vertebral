@@ -77,7 +77,17 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		sessions = await holdWith(owner, Sessions, {}, ...SESSIONS_OWNER);
 		settings = await holdWith(owner, SidebarSettings, {});
 		projects = await holdWith(owner, Projects, {});
-		browser = await Browser.start();
+		// A desktop browser has a hovering fine pointer; headless Chromium on the linux CI runner has no pointing device and
+		// reports `(hover: hover)` false, which leaves the row's action `display: none` (the stylesheet shows it only inside
+		// `@media (hover: hover) and (not (pointer: coarse))`) and its box all zeros, so the hover assertions below could
+		// never pass on linux. Measured on Windows by forcing the values with `--blink-settings=primaryHoverType=0,
+		// availableHoverTypes=0,primaryPointerType=0,availablePointerTypes=0`: the long-name test failed with exactly the
+		// linux lane's `the name overlaps the age or the action by 242.203125px`, and with 2/2/4/4 it passes as a desktop
+		// host does. This launches the file's browser with 2/2/4/4 (a no-op on Windows, a desktop pointer on linux);
+		// `Emulation.setTouchEmulationEnabled` still flips it to coarse for the touch case and back when disabled.
+		browser = await Browser.start([
+			"--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+		]);
 		await browser.signIn(fixture.owner);
 	});
 	after(async () => {
@@ -396,12 +406,23 @@ describe("sidebar rollups", { skip: !browserTests }, () => {
 		const other = await create("Other", folder("other"));
 		const long = await create(title, folder("long"));
 		await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${other.id}`);
+		// The desktop contract below needs the hover media; the file's Browser.start flags give it on every lane, and this
+		// names the missing precondition if a future Chromium ever ignores them instead of blaming a pixel overlap.
+		assert.equal(
+			await browser.evaluate(`matchMedia('(hover: hover) and (not (pointer: coarse))').matches`),
+			true,
+			"this browser reports no hovering fine pointer",
+		);
 		const row = `${itemTitled(title)}?.querySelector('.nav-row')`;
 		await browser.wait(`Boolean(${row})`);
-		/** The row's name, age and action boxes (left to right), whether the name is cut, and what shows. */
+		/**
+		 * The row's name, age and action boxes (left to right), whether the name is cut, and what shows. An action that is not
+		 * laid out (display: none on a browser without a hovering pointer) has a zero rect, and a zero left is no left edge:
+		 * it is left out rather than measured against the name.
+		 */
 		const layout = () =>
 			browser.evaluate<{ cut: boolean; gap: number; action: string; age: string }>(
-				`(() => { const r = ${row}, t = r.querySelector('.nav-label'), a = r.querySelector('.item-action'), d = r.querySelector('.nav-details'); return { cut: t.scrollWidth > t.clientWidth && getComputedStyle(t).textOverflow === 'ellipsis', gap: Math.min(d.getBoundingClientRect().left, a.getBoundingClientRect().left) - t.getBoundingClientRect().right, action: getComputedStyle(a).opacity + ' ' + getComputedStyle(a).pointerEvents, age: getComputedStyle(d).visibility }; })()`,
+				`(() => { const r = ${row}, t = r.querySelector('.nav-label'), a = r.querySelector('.item-action'), d = r.querySelector('.nav-details'); const aLeft = a.getClientRects().length > 0 ? a.getBoundingClientRect().left : Infinity; return { cut: t.scrollWidth > t.clientWidth && getComputedStyle(t).textOverflow === 'ellipsis', gap: Math.min(d.getBoundingClientRect().left, aLeft) - t.getBoundingClientRect().right, action: getComputedStyle(a).opacity + ' ' + getComputedStyle(a).pointerEvents, age: getComputedStyle(d).visibility }; })()`,
 			);
 		// At rest: the age shows, the action is laid out but invisible and not hit; the name ends before both.
 		const rest = await layout();
