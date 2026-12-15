@@ -29,12 +29,14 @@ claim the names. Ten of the eleven have never been published; `@vertebral/cli` a
 cd C:/00_Workspace/02_Vertebral
 npm login                                   # interactive; needs the npm OTP
 node scripts/claim-npm-names.mjs --dry-run  # prints the plan, touches nothing
-node scripts/claim-npm-names.mjs            # publishes 0.0.0-stage under the `stage` tag
+node scripts/claim-npm-names.mjs            # publishes 0.0.1-stage.0 under the `stage` tag
 ```
 
-The placeholders are `0.0.0-stage` on the `stage` tag: `latest` and `next` are untouched, any name that already answers
-200 is skipped, and the script re-checks the registry afterwards instead of trusting npm's exit code. This is the same
-pattern `@vertebral/cli` already carries (`0.0.0-stage` sits beside `1.8.0`).
+The placeholders are `0.0.1-stage.0` on the `stage` tag (`0.0.0-stage` is refused by npm now: E403 "cannot publish
+using the version"): `latest` and `next` are untouched, any name that already answers 200 is skipped, and the script
+waits for the registry to list the name (npm returns 202 "being processed" and the registry answers 404 for a short
+while after) instead of trusting npm's exit code. `npm publish` only runs npm's browser-approval prompt when stdout is
+a TTY, so run the script in an interactive terminal; a piped run prints npm's error verbatim instead.
 
 Then, on npmjs.com, for **each of the eleven packages** — package → Settings → Trusted Publisher → GitHub Actions:
 
@@ -45,11 +47,11 @@ Then, on npmjs.com, for **each of the eleven packages** — package → Settings
 | Workflow filename      | `publish-npm.yml`|
 | Environment            | `npm-publish`    |
 
-Finally, in this order:
+Check the entry with `npm trust list @vertebral/<pkg>` (interactive terminal; approve the browser prompt). The
+`npm trust github` CLI of npm 11.13 answers E400 from this registry, so the web page is the working path.
 
-1. Delete the `NPM_TOKEN` repository secret (it should have no reader left).
-2. Remove the bootstrap branch in `publish-npm.yml` that reads it, and the warning that names it. A branch kept "just in
-   case" is how the previous secret ended up named after a typo.
+The one-time bootstrap is done: `NPM_TOKEN` and the workflow branch that read it were deleted, and every package
+has a trusted publisher, so the only auth `publish-npm.yml` can use is OIDC.
 
 ## Publishing a release
 

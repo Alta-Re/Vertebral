@@ -58,22 +58,12 @@ jobs:
           node --version
           npm --version
 
-      # Trusted publishing is the intended auth: nothing stored, and npm exchanges this job's OIDC
-      # token for a short-lived credential. npm can only attach a trusted publisher to a package
-      # that exists, which these ten names do not, so the first publish needs a token. NPM_TOKEN
-      # wins when it is set and should be deleted as soon as every package has a trusted publisher.
+      # Trusted publishing is the only auth: nothing stored, and npm exchanges this job's OIDC token for a
+      # short-lived credential. Every package has a trusted publisher attached for this workflow, so there is no
+      # token fallback; a missing publisher shows up as ENEEDAUTH at the first package.
       - name: Configure registry auth
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -n "${NPM_TOKEN}" ]; then
-            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "${RUNNER_TEMP}/.npmrc"
-            echo "NPM_CONFIG_USERCONFIG=${RUNNER_TEMP}/.npmrc" >> "${GITHUB_ENV}"
-            echo "AUTH_MODE=the NPM_TOKEN secret (bootstrap; delete it once trusted publishers are registered)" >> "${GITHUB_ENV}"
-            echo "::warning::Publishing with the NPM_TOKEN secret instead of trusted publishing."
-          else
-            echo "AUTH_MODE=OIDC trusted publishing (no stored token)" >> "${GITHUB_ENV}"
-          fi
+          echo "AUTH_MODE=OIDC trusted publishing (no stored token)" >> "${GITHUB_ENV}"
 
       - name: Install dependencies
         run: npm ci

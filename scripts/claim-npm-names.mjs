@@ -16,12 +16,12 @@
 // It is idempotent: a name that already answers 200 on the registry is skipped, so running it twice is harmless.
 // It never publishes a version of a package that exists, and it never publishes to `latest`.
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PLACEHOLDER_VERSION = "0.0.0-stage";
+const PLACEHOLDER_VERSION = "0.0.1-stage.0";
 const PLACEHOLDER_TAG = "stage";
 const WANTED = [
 	"pi-agent-core",
@@ -63,6 +63,18 @@ function placeholderManifest(name) {
 	};
 }
 
+if (!dryRun) {
+	// One preflight, so a 0-of-10 run is never the first evidence that the shell is not logged in. npm's own message
+	// goes to the operator verbatim; this script does not paraphrase an auth error.
+	const who = spawnSync("npm", ["whoami"], { encoding: "utf8", shell: process.platform === "win32" });
+	if (who.status !== 0) {
+		console.error("not logged in to npm - run `npm login` in this shell first. npm said:");
+		console.error((who.stderr || who.stdout || "(nothing)").trim().split("\n").map((l) => `  ${l}`).join("\n"));
+		process.exit(1);
+	}
+	console.log(`logged in as ${(who.stdout || "").trim()}.`);
+}
+
 const plan = [];
 for (const name of WANTED) {
 	const state = await registryState(`@vertebral/${name}`);
@@ -88,31 +100,65 @@ if (dryRun) {
 let failed = 0;
 for (const entry of missing) {
 	const dir = mkdtempSync(join(tmpdir(), "claim-npm-name-"));
+	let output = { stdout: "", stderr: "" };
 	try {
 		writeFileSync(join(dir, "package.json"), `${JSON.stringify(placeholderManifest(entry.name), null, 2)}\n`);
 		console.log(`  claim  @vertebral/${entry.name}@${PLACEHOLDER_VERSION} --tag ${PLACEHOLDER_TAG}`);
-		execFileSync("npm", ["publish", "--access", "public", "--tag", PLACEHOLDER_TAG], {
+		// stdin is inherited so npm can still prompt for a one-time password; stdout/stderr are captured so that a
+		// failure prints npm's own reason. The first version inherited all three, and a 0-of-10 run told the operator
+		// nothing about why - a verification script that hides the cause is worse than no script.
+		const args = ["publish", "--access", "public", "--tag", PLACEHOLDER_TAG];
+		if (process.env.NPM_OTP) args.push(`--otp=${process.env.NPM_OTP}`);
+		// npm's otplease() (lib/utils/auth.js) only runs the browser/OTP approval flow when BOTH stdin and stdout are
+		// a TTY; with stdout piped it throws EOTP and prints a URL instead of waiting for the approval. So in an
+		// interactive terminal (the operator's shell) npm inherits all three streams and can complete browser 2FA;
+		// when captured (CI, a redirect) output is piped so this script can still print npm's own error verbatim.
+		const interactive = process.stdout.isTTY === true && !process.env.CLAIM_NONINTERACTIVE;
+		if (interactive) {
+			const res = spawnSync("npm", args, { cwd: dir, stdio: "inherit", shell: process.platform === "win32" });
+			if (res.status !== 0) throw new Error(`npm exited ${res.status}`);
+			continue;
+		}
+		output = spawnSync("npm", args, {
 			cwd: dir,
-			stdio: "inherit",
-			// npm on Windows resolves through npm.cmd; shell:true keeps this working in cmd, PowerShell and bash.
+			encoding: "utf8",
+			stdio: ["inherit", "pipe", "pipe"],
 			shell: process.platform === "win32",
 		});
-	} catch {
+		if (output.stdout) process.stdout.write(output.stdout);
+		if (output.stderr) process.stderr.write(output.stderr);
+		if (output.status !== 0) throw new Error(`npm exited ${output.status}`);
+	} catch (error) {
 		failed++;
-		console.error(`  FAILED @vertebral/${entry.name} - the placeholder did not publish`);
+		console.error(`  FAILED @vertebral/${entry.name} - ${error.message}`);
+		const detail = `${output.stderr || ""}${output.stdout || ""}`.trim();
+		if (detail) console.error(detail.split("\n").map((line) => `    ${line}`).join("\n"));
+		else console.error("    npm printed nothing, which means it never ran: check `npm whoami` before retrying.");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
-// Verify against the registry rather than trusting the exit codes: a publish that reports success and leaves a 404 is
-// exactly the class of thing this project has been fixing.
+// Verify against the registry rather than trusting the exit codes - but wait for it. npm answers a publish with 202
+// ("being processed and may take a few minutes") and the registry keeps returning 404 for a short while after that;
+// probing once, immediately, reported a successful claim as "still absent" while all ten names had in fact landed.
+const WAIT_MS = Number(process.env.CLAIM_WAIT_MS || 180000);
+async function waitForPresent(name) {
+	const deadline = Date.now() + WAIT_MS;
+	let state = await registryState(`@vertebral/${name}`);
+	while (state !== "present" && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 5000));
+		state = await registryState(`@vertebral/${name}`);
+	}
+	return state;
+}
 const after = [];
-for (const entry of missing) after.push({ name: entry.name, state: await registryState(`@vertebral/${entry.name}`) });
+for (const entry of missing) after.push({ name: entry.name, state: await waitForPresent(entry.name) });
 const unclaimed = after.filter((entry) => entry.state !== "present");
 
-console.log(`\nclaimed ${after.length - unclaimed.length} of ${after.length}.`);
-for (const entry of unclaimed) console.error(`  still absent: @vertebral/${entry.name} (${entry.state})`);
+console.log(`
+claimed ${after.length - unclaimed.length} of ${after.length}.`);
+for (const entry of unclaimed) console.error(`  still absent: @vertebral/${entry.name} (${entry.state}) after ${Math.round(WAIT_MS / 1000)}s`);
 
 if (failed > 0 || unclaimed.length > 0) process.exit(1);
 console.log("Every name exists now. Attach a Trusted Publisher to each one, then delete the NPM_TOKEN secret.");

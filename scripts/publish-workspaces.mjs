@@ -124,6 +124,20 @@ if (listOnly) process.exit(0);
 for (const [index, name] of target.entries()) {
 	const pkg = packages.get(name);
 	console.log(`\n=== ${index + 1}/${target.length} ${name}@${pkg.version} ===`);
+	// Resume-safe: a mid-stack failure leaves the earlier packages published and npm forbids republishing an
+	// existing version (E403 "cannot publish over the previously published version"), so a plain re-run would
+	// wedge on package 1 forever. If the registry already lists this exact version, it is a completed step: skip it.
+	if (!dryRun) {
+		const escaped = name.replace("/", "%2f");
+		const res = await fetch(`https://registry.npmjs.org/${escaped}`);
+		if (res.ok) {
+			const meta = await res.json();
+			if (meta?.versions?.[pkg.version]) {
+				console.log(`${name}@${pkg.version} is already on the registry - skipping (resume).`);
+				continue;
+			}
+		}
+	}
 	const npmArgs = ["publish", "--access", "public", "--provenance", "--tag", tag];
 	if (dryRun) npmArgs.push("--dry-run");
 	try {
