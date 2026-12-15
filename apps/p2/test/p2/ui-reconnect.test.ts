@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import { BACKGROUND_CONTEXT } from "@p2/app/v1";
 import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
 import { Browser, browserTests, COMPOSER, composerText, setComposer } from "./browser.ts";
-import { clientHost, holdWith, http, type LocalOwner, localOwner, poll, until } from "./helpers.ts";
+import { clientHost, holdWith, http, type LocalOwner, localOwner, poll, rmRetrying, until } from "./helpers.ts";
 
 /**
  * Asks the supervisor for an explicit restart. POSIX delivers the signal it listens for; Windows cannot deliver a
@@ -206,7 +206,7 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 	after(async () => {
 		await browser?.close();
 		await stop();
-		if (root) rmSync(root, { recursive: true, force: true });
+		if (root) await rmRetrying(root);
 	});
 	it("re-holds state and owner controls after an explicit restart of the Node supervisor", async () => {
 		await restart(port, supervisor, owner.cookie);
@@ -216,14 +216,21 @@ export default defineFacet((host) => host.serve(Delay, (_params, self) => {
 			30_000,
 			"restarted backend ready",
 		);
+		// The success card dismisses itself five seconds after it appears (OwnerNotices.tsx: the success tone sets a 5 s
+		// timer), so it is waited for here, right after the restart that makes it, and not by the next case: when the
+		// recovery below took longer than that, the card was gone before the next case looked, and its wait timed out
+		// on linux in both passes of lane 49502961980 (test 2 30s, test 3 then failing on the counter test 2's reload
+		// would have reset).
+		await browser.wait(`document.querySelector('.owner-notice.success')?.textContent.includes('Restarted server')`);
 		await recovered("unsent supervisor draft");
 		assert.equal(await browser.evaluate<number>("window.reconnectOpens"), 2);
 	});
 	it("does not replay a real restart on page load, and remembers a refused reload dismissal", async () => {
-		await browser.wait(`document.querySelector('.owner-notice.success')?.textContent.includes('Restarted server')`);
-		const event = await browser.evaluate<{ noticeId: string; noticeTime: number }>(
+		// The event the card came from stays in the dev status after the card itself is gone.
+		const event = await browser.evaluate<{ noticeId: string; noticeTime: number; message?: string }>(
 			`fetch('/__p2_dev').then(r=>r.json())`,
 		);
+		assert.equal(event.message, "Restarted server");
 		assert(event.noticeId && event.noticeTime > 0);
 		await browser.open(`http://127.0.0.1:${port}/s/${id}`);
 		await browser.wait(`window.devNoticeReads>=2 && document.querySelector('${COMPOSER}') && !(${BAR_PENDING})`);
