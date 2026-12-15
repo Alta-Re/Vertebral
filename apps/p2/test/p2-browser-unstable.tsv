@@ -35,3 +35,18 @@ test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147
 test/p2/loopback-join.test.ts	FAILED one of two passes in 49148094900 at a52be17f3 (n=p=1 f=1, 42102ms, "in Chromium: the owner stays owner; fresh profiles join read-only and read/write"), passed the other (n=2). Before 39394cc4a it failed both passes on a 32 s wait for '.composer textarea', which is in no product file; the composer fix left this oscillation behind.
 # ^ Quarantined rather than recorded as f=1: the same code answered differently twice, so neither answer is evidence. It
 #   leaves this list on two consecutive green pool runs, by name, and not before.
+# terminal-reconnect RE-ENTERS 2026-12-15: it left at b3bbe9324 on two green pool runs, then failed pass 1 of two in
+# 49502961980 @b3bbe9324 (n=p=0 f=1, 52s, "a dropped terminal socket is replaced and typing reaches the shell again")
+# and passed both passes of 49514877184 @4efa9edd2 (OK n=1 each). One green pool run since the failure, not two.
+test/p2/terminal-reconnect.test.ts	FAILED 1 of 2 passes in 49502961980 at 52s, PASSED both passes of 49514877184
+test/p2/ui-workspace.test.ts	FAILED 1 of 2 passes in 49502961980 at 49s, PASSED both passes of 49514877184
+# ^ First entry: 49502961980 @b3bbe9324, pass 2 of two, n=p=2 f=1, "uses the canonical phone tree, previews, comment
+#   editor and Back; keeps unsent review drafts after reload". OK n=3 in both passes of 49514877184 and of the three
+#   runs before 49502961980 (49211204217, 49388860553, 49495346017).
+test/p2/ui-activity.test.ts	FAILED 1 of 2 passes in 49514877184 at 58s, PASSED pass 2
+test/p2/ui-transcript-stability.test.ts	FAILED 1 of 2 passes in 49514877184 at 28s, PASSED pass 1
+# ^ Both first entered on 49514877184 @4efa9edd2: ui-activity failed pass 1 (n=p=12 f=1, "shows a step's images as thumbnails
+#   in its collapsed row: the last four (two on phones), +N, outside its name") and passed n=13 in pass 2; it was OK
+#   n=13 in both passes of all four pool runs before that. ui-transcript-stability failed pass 2 (n=p=1 f=1 s=1, "a
+#   run going Working... -> wheel -> words -> wheel -> answer shifts nothing") and passed n=2 s=1 in pass 1; it was OK
+#   n=2 s=1 in both passes of all four pool runs before that.
