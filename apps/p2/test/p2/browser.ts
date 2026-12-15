@@ -179,9 +179,22 @@ export class Browser {
 		});
 	}
 	async open(url: string): Promise<void> {
-		const result = (await this.call("Page.navigate", { url })) as { loaderId?: string; errorText?: string };
-		if (result.errorText) throw new Error(result.errorText);
-		if (result.loaderId) await poll(() => this.loaded.has(result.loaderId!), 30_000, "new document loaded");
+		// A navigation can be superseded by a history step the page had queued: after a test's `history.back()` the app
+		// itself takes one more step back a few tens of milliseconds later (the drawer under a popped command menu),
+		// and Chromium answers the next test's `Page.navigate` with `net::ERR_ABORTED`. Measured on this host in two
+		// captured occurrences: a `history.go(-1)` from the bundle's navigation 43-45 ms after the test's back, in
+		// flight when the next `open` began; the trail showed a `historySameDocument` traversal superseding the
+		// `differentDocument` navigation. One retry after that traversal lands is the same navigation; a second abort,
+		// or any other error, is still an error.
+		for (let attempt = 0; ; attempt++) {
+			const result = (await this.call("Page.navigate", { url })) as { loaderId?: string; errorText?: string };
+			if (!result.errorText) {
+				if (result.loaderId) await poll(() => this.loaded.has(result.loaderId!), 30_000, "new document loaded");
+				return;
+			}
+			if (result.errorText !== "net::ERR_ABORTED" || attempt > 0) throw new Error(result.errorText);
+			await new Promise((wake) => setTimeout(wake, 100));
+		}
 	}
 	/**
 	 * Runs a browser-only component fixture (`test/fixtures/<name>`) in the open page, compiled like the web bundle
