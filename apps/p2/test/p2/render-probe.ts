@@ -81,6 +81,26 @@ export const RENDER_PROBE = `(() => {
 		probe.track = { key, downs: 0, moves: [], shrinks: 0, frames: 0 };
 		let top;
 		let height;
+		let last;
+		let lastRow;
+		// What the scroll looked like when the row was measured: carried on every move down so a failure names its state.
+		const stateOf = (row, scroller, now) => {
+			const messages = document.querySelector('.messages');
+			const style = messages ? getComputedStyle(messages) : undefined;
+			const transform = style && style.transform !== 'none' ? new DOMMatrixReadOnly(style.transform).m42 : 0;
+			return {
+				at: Math.round(performance.now()),
+				top: +now.toFixed(2),
+				row: row === lastRow,
+				scrollTop: scroller.scrollTop,
+				scrollHeight: scroller.scrollHeight,
+				paddingBottom: scroller.style.paddingBottom,
+				messages: messages ? messages.offsetHeight : -1,
+				transform: +transform.toFixed(2),
+				animations: messages ? messages.getAnimations().length : 0,
+				rows: document.querySelectorAll('[data-row]').length,
+			};
+		};
 		const frame = () => {
 			const track = probe.track;
 			if (!track || track.key !== key) return;
@@ -89,10 +109,13 @@ export const RENDER_PROBE = `(() => {
 			if (row && scroller) {
 				track.frames++;
 				const now = row.getBoundingClientRect().top;
+				const state = stateOf(row, scroller, now);
 				if (top !== undefined && now > top + 0.5) {
 					track.downs += now - top;
-					track.moves.push([Math.round(performance.now()), Math.round(now - top)]);
+					track.moves.push([Math.round(performance.now()), Math.round(now - top), last, state]);
 				}
+				last = state;
+				lastRow = row;
 				top = now;
 				// The laid-out height: a glide (use-chat-scroll.ts) draws the transcript lower for a moment, which the
 				// browser counts in scrollHeight.
@@ -153,7 +176,7 @@ export type ProbeReport = {
 	replaced: string[];
 	/** Rows the virtual list unmounted meanwhile (out of its range): mounted again, they are new elements. */
 	left: string[];
-	/** A watched row's moves down while the reader follows the bottom (px, and when), and the transcript shrinking. */
-	track?: { key: string; downs: number; moves: [number, number][]; shrinks: number; frames: number };
+	/** A watched row's moves down while the reader follows the bottom (px, and when), with the scroll state of the frame before and of the move. */
+	track?: { key: string; downs: number; moves: [number, number, ...unknown[]][]; shrinks: number; frames: number };
 	rows: string[];
 };
