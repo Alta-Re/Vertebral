@@ -33,7 +33,7 @@ import {
 	toToolDeclaration,
 } from "@vertebral/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@vertebral/pi-ai/utils/estimate";
-import { CodemodeSandbox } from "@vertebral/pi-codemode";
+import { CodemodeSandbox, loadQuickJSWasm } from "@vertebral/pi-codemode";
 import {
 	type Agent,
 	type AgentState,
@@ -69,6 +69,7 @@ import {
 import { createCodemodeExtension } from "@vertebral/pi-durable/codemode";
 import { NodeExecutionEnv } from "@vertebral/pi-durable/env/node";
 import { openNodeJsonlStorage } from "@vertebral/pi-durable/storage/jsonl/node";
+import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { convertToLlm } from "../messages.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
@@ -227,9 +228,22 @@ export async function openDurableHost(options: DurableHostOptions): Promise<Dura
 }
 
 async function openHost(options: DurableHostOptions, storage: StorageArg): Promise<DurableHost> {
-	const sandbox = new CodemodeSandbox({
-		memoryLimitBytes: options.codemodeMemoryLimitBytes ?? DEFAULT_CODEMODE_MEMORY_LIMIT_BYTES,
-	});
+	// Created on first use: loading the QuickJS wasm compiles it, which a session that never runs a script
+	// does not need. The wasm path and worker entry come from config so a compiled binary (Bun or bundled
+	// Node) loads the embedded copies instead of resolving `quickjs-wasi` from a node_modules directory
+	// that does not exist there (build-binaries smoke: `Failed to load QuickJS: Cannot find module
+	// 'quickjs-wasi/quickjs.wasm'`).
+	let sandbox: CodemodeSandbox | undefined;
+	const getSandbox = (): CodemodeSandbox => {
+		if (sandbox === undefined) {
+			sandbox = new CodemodeSandbox({
+				memoryLimitBytes: options.codemodeMemoryLimitBytes ?? DEFAULT_CODEMODE_MEMORY_LIMIT_BYTES,
+				wasm: loadQuickJSWasm(getQuickJSWasmPath()),
+				workerUrl: getCodemodeWorkerSpecifier(),
+			});
+		}
+		return sandbox;
+	};
 
 	const registry = createRegistry();
 	registry.install({
@@ -245,7 +259,7 @@ async function openHost(options: DurableHostOptions, storage: StorageArg): Promi
 		registry.install(
 			createCodemodeExtension({
 				get sandbox() {
-					return sandbox;
+					return getSandbox();
 				},
 				aliasesOf: (namespace) => namespaceAliasesByRegistry.get(registry)?.get(namespace),
 				parentScopedDetails: true,
@@ -588,7 +602,7 @@ async function openHost(options: DurableHostOptions, storage: StorageArg): Promi
 		close(): Promise<void> {
 			streamEventObserver = undefined;
 			closing ??= (async () => {
-				await sandbox.close().catch(() => {});
+				await sandbox?.close().catch(() => {});
 				await harness.close(BACKGROUND_CONTEXT);
 			})();
 			return closing;
