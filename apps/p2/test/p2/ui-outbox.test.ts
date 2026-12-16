@@ -119,8 +119,8 @@ describe("offline in the browser", { skip: !browserTests }, () => {
 				window.__glides = 0;
 				new MutationObserver((changes) => {
 					for (const change of changes) for (const node of change.addedNodes) if (node.classList?.contains("row")) record(node);
-					// The transcript glides up to make room instead of jumping (a transform animation on .messages).
-					const glide = document.querySelector(".messages")?.getAnimations().some((animation) => animation.effect?.getKeyframes().some((frame) => String(frame.transform).includes("translateY")));
+					// The transcript glides up to make room instead of jumping (a transform animation on .rows).
+					const glide = document.querySelector(".rows")?.getAnimations().some((animation) => animation.effect?.getKeyframes().some((frame) => String(frame.transform).includes("translateY")));
 					if (glide) window.__glides++;
 				}).observe(document.body, { childList: true, subtree: true });
 				for (const row of document.querySelectorAll(".row")) record(row);

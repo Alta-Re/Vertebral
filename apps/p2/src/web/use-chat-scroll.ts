@@ -55,20 +55,21 @@ const EDGE = 2;
 /** Whether the browser keeps the reader's place when content above them changes (CSS scroll anchoring). */
 const NATIVE_ANCHORING = typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
 
-/** The transcripts gliding (`TranscriptScroll.#glide`), by scroller: their messages, drawn lower for a moment. */
+/** The transcripts gliding (`TranscriptScroll.#glide`), by scroller: their `.messages` box, whose rows are drawn lower for a moment. */
 const gliding = new WeakMap<HTMLElement, HTMLElement>();
 
 /**
  * Where the content ends. The browser counts a gliding transcript, drawn lower, as content below the end: scrolled
  * there, the transcript would jump down at the next layout as the glide ends (the browser clamps the scroll position).
+ * The glide moves `.rows` (`#glide`), so the end is read from `.messages`' untransformed box: subtracting a live
+ * transform from a rect laid out under another frame's value can overshoot the true end by a pixel, and the clamp
+ * lands on it.
  */
 function contentHeight(element: HTMLElement): number {
 	const messages = gliding.get(element);
 	if (!messages) return element.scrollHeight;
-	const shift = new DOMMatrixReadOnly(getComputedStyle(messages).transform).m42;
 	const bottom =
 		messages.getBoundingClientRect().bottom -
-		shift -
 		element.getBoundingClientRect().top +
 		element.scrollTop +
 		Number.parseFloat(getComputedStyle(element).paddingBottom);
@@ -251,15 +252,17 @@ export class TranscriptScroll {
 
 	/**
 	 * New messages at the bottom push the transcript up by their height at once; this lets it glide there instead, as
-	 * chat apps do: the messages are drawn `height` lower and move up to their place (a transform: no layout, no
+	 * chat apps do: the rows are drawn `height` lower and move up to their place (a transform: no layout, no
 	 * scroll change), while the new rows fade in (`.row.arriving`). At most a viewport of it; none with reduced motion.
 	 */
 	#glide(height: number): void {
-		const messages = this.#list?.parentElement;
-		if (!messages || typeof messages.animate !== "function") return;
+		const rows = this.#list;
+		const messages = rows?.parentElement;
+		if (!rows || !messages || typeof rows.animate !== "function") return;
 		if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		const from = Math.min(height, this.#viewport || height);
-		const glide = messages.animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(0)" }], {
+		// `.rows` glides, not `.messages`: `contentHeight` reads the content end from `.messages`, which stays untransformed.
+		const glide = rows.animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(0)" }], {
 			duration: 320,
 			easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
 		});

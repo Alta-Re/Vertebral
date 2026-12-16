@@ -86,7 +86,8 @@ export const RENDER_PROBE = `(() => {
 		// What the scroll looked like when the row was measured: carried on every move down so a failure names its state.
 		const stateOf = (row, scroller, now) => {
 			const messages = document.querySelector('.messages');
-			const style = messages ? getComputedStyle(messages) : undefined;
+			const rows = document.querySelector('.rows');
+			const style = rows ? getComputedStyle(rows) : undefined;
 			const transform = style && style.transform !== 'none' ? new DOMMatrixReadOnly(style.transform).m42 : 0;
 			return {
 				at: Math.round(performance.now()),
@@ -97,7 +98,7 @@ export const RENDER_PROBE = `(() => {
 				paddingBottom: scroller.style.paddingBottom,
 				messages: messages ? messages.offsetHeight : -1,
 				transform: +transform.toFixed(2),
-				animations: messages ? messages.getAnimations().length : 0,
+				animations: rows ? rows.getAnimations().length : 0,
 				rows: document.querySelectorAll('[data-row]').length,
 			};
 		};

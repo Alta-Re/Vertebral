@@ -73,7 +73,7 @@ describe("haptics", { skip: !browserTests }, () => {
 		const middle =
 			"(r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(document.querySelector('.activity-ticker').getBoundingClientRect())";
 		await browser.wait(
-			`(c => document.elementFromPoint(c.x, c.y)?.closest('.activity-ticker'))(${middle}) && !document.querySelector('.messages').getAnimations().length`,
+			`(c => document.elementFromPoint(c.x, c.y)?.closest('.activity-ticker'))(${middle}) && !document.querySelector('.messages').getAnimations().length && !document.querySelector('.rows').getAnimations().length`,
 		);
 		const center = await browser.evaluate<{ x: number; y: number }>(middle);
 		for (let step = 0; step < 3; step++) {
