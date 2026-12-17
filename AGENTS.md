@@ -159,3 +159,7 @@ For release preparation, publishing, verification, or recovery, load and follow 
 ## User Override
 
 If the user's instructions conflict with any rule in this document, ask for explicit confirmation before overriding. Only then execute their instructions.
+
+## Model routing — dispatcher-only cheap lane (operator direction, 2026-12-17)
+
+The cheap lane (`opencode-go` / `deepseek-*`) is a dispatcher only: dispatch, poll progress, keep state, report. No authoring, root-causing, test triage, review or architecture work on it. Every substantive step goes to a NAMED frontier model (`openai-codex`, `pi-claude`, `antigravity`); reviews from a different model family than the author; never inherit a default route. Mechanically enforced by `~/.vertebral/agent/extensions/dispatcher-gate.ts` (blocks cheap-lane `edit`/`write`/`apply_patch`, heavy bash commands, and unrouted/cheap worker launches). Full policy: `C:/00_Workspace/AGENTS.md`.
