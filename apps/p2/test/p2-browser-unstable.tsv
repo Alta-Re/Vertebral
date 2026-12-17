@@ -110,3 +110,23 @@ test/p2/history.test.ts	FAILED pass 1 of two in 49985703529 at 45s (timed out wa
 # diagnosed: a 1px downward move and scrollTop -1 as the glide animation ends (animations 1 -> 0) while scrollHeight
 # shrinks 41px (4618 -> 4577). Re-enters; it leaves on two consecutive green pool runs, by name.
 test/p2/ui-transcript-stability.test.ts	FAILED pass 1 of two in 49985703529 at 29s (hello there: jumped down 1px at the glide's end), PASSED pass 2 (OK n=2 s=1, 33s)
+# terminal-reconnect RE-ENTERS 2026-12-17: retired at 79687a88d on two green pool runs (49985703529, 49993509882),
+# then FAILED pass 1 of two in 49999426932 @e47402e92 (n=p=0 f=1 s=0, 45s, "a dropped terminal socket is replaced and
+# typing reaches the shell again": Error: timed out waiting for [...document.querySelectorAll('.terminal-row')].some(
+# row => row.textContent.includes('reconnected-42'))) and PASSED pass 2 (OK n=1 s=0, 16s). Re-enters; it leaves on
+# two consecutive green pool runs, by name.
+test/p2/terminal-reconnect.test.ts	FAILED pass 1 of two in 49999426932 @e47402e92 at 45s (timed out waiting for reconnected-42), PASSED pass 2 (OK n=1, 16s)
+# ui-workspace RE-ENTERS 2026-12-17: left at a16e71f15 on two green pool runs (49541593822, 49902201682) and OK n=3 in
+# BOTH passes of 49993509882 (@7ab6ddb86, 9s/8s), then FAILED pass 1 of two in 49999426932 @e47402e92 (n=p=2 f=1 s=0,
+# 40s, "uses the canonical phone tree, previews, comment editor and Back; keeps unsent review drafts after reload":
+# Error: timed out waiting for document.querySelector('.review-bar')?.textContent.includes('1 comment')) and PASSED
+# pass 2 (OK n=3 s=0, 13s). Re-enters; it leaves on two consecutive green pool runs, by name.
+test/p2/ui-workspace.test.ts	FAILED pass 1 of two in 49999426932 @e47402e92 at 40s (timed out waiting for .review-bar textContent '1 comment'), PASSED pass 2 (OK n=3, 13s)
+# ui-activity RE-ENTERS 2026-12-17: first seen in 49514877184 @4efa9edd2 (FAILED pass 1 n=p=12 f=1 at 58s, PASSED
+# pass 2 n=13 at 58s), retired on two consecutive green pool runs (49524454871 @cdcf9bb90, 49532340227 @1859138fa),
+# and OK n=13 s=0 in BOTH passes of 49993509882 (@7ab6ddb86, 47s/47s); then FAILED BOTH passes of 49999426932
+# @e47402e92 (n=p=12 f=1 s=0, 58s and 59s, "shows a step's images as thumbnails in its collapsed row: the last four
+# (two on phones), +N, outside its name": AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal).
+# Pre-existing intermittent failure, not caused by e47402e92. Re-enters; it leaves on two consecutive green pool runs,
+# by name.
+test/p2/ui-activity.test.ts	FAILED both passes of 49999426932 @e47402e92 at 58s/59s (AssertionError deep-equal on thumbnails), PASSED both passes of 49993509882 @7ab6ddb86 (OK n=13, 47s/47s)
