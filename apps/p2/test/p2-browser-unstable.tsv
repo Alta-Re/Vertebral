@@ -54,15 +54,17 @@ test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147
 #   n=13 in both passes of all four pool runs before that. ui-transcript-stability failed pass 2 (n=p=1 f=1 s=1, "a
 #   run going Working... -> wheel -> words -> wheel -> answer shifts nothing") and passed n=2 s=1 in pass 1; it was OK
 #   n=2 s=1 in both passes of all four pool runs before that.
-# ui-sidebar RE-ENTERS 2026-12-15: failed pass 2 of two in 49532340227 @1859138fa (n=p=12 f=1 s=0, 36s, "chooses
-# the new session's project on the new-session screen: it starts at its default place and joins it", Error:
-# net::ERR_ABORTED) and passed pass 1 (OK n=13). That run predates the 011a9e381 retry in browser.ts open(); the
-# linux pool reproduced the same abort the win32 row records, so the retry is judged on the next lane.
-test/p2/ui-sidebar.test.ts	FAILED pass 2 of two in 49532340227 at 36s (net::ERR_ABORTED), PASSED pass 1
-# ui-workspace RE-ENTERS 2026-12-15: left at 1859138fa on two green pool runs, then failed pass 1 of two in
-# 49532340227 @1859138fa (n=p=2 f=1 s=0, 44s, "uses the canonical phone tree, previews, comment editor and Back;
-# keeps unsent review drafts after reload": 36s wait on '.test-add' not hit-testable) and passed pass 2 (OK n=3).
-test/p2/ui-workspace.test.ts	FAILED pass 1 of two in 49532340227 at 44s, PASSED pass 2 (n=3)
+# ui-sidebar is out on two consecutive green pool runs after that re-entry: OK n=13 in BOTH passes of 49541593822
+# (@48acc8f07, the first lane after the 011a9e381 retry in browser.ts open()) and OK n=13 in BOTH passes of
+# 49902201682 (@deb550516).
+# ui-workspace is out on two consecutive green pool runs after that re-entry: OK n=3 in BOTH passes of 49541593822
+# (@48acc8f07) and OK n=3 in BOTH passes of 49902201682 (@deb550516).
 # ui-mobile-fixes ENTERS 2026-12-15: failed pass 1 of two in 49532340227 @1859138fa (n=p=13 f=1 s=0, 46s, "keeps
 # the reader's scroll position after sending review comments from the workspace") and passed pass 2 (OK n=14).
 test/p2/ui-mobile-fixes.test.ts	FAILED pass 1 of two in 49532340227 at 46s, PASSED pass 2 (n=14)
+# ui-haptics RE-ENTERS 2026-12-16: left at 48acc8f07 on two green pool runs (49524454871, 49532340227), was OK n=1
+# in both passes of 49863339540 (@2670809bf, a lane that failed on ui-transcript-stability only), then failed pass 1 of
+# two in 49902201682 @deb550516 (n=p=0 f=1 s=0, 16s, "taps on send and ticks as the wheel turns, by itself and by the
+# reader": AssertionError [ERR_ASSERTION]: ["impact:LIGHT","selectionStart","selectionChanged"]) and passed pass 2
+# (OK n=1). One green pool run since the failure, not two; the linux known-failing row stays deleted.
+test/p2/ui-haptics.test.ts	FAILED pass 1 of two in 49902201682 at 16s (["impact:LIGHT","selectionStart","selectionChanged"]), PASSED pass 2 (n=1)
