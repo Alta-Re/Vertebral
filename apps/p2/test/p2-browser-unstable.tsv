@@ -82,6 +82,8 @@ test/p2/loopback-join.test.ts	FAILED both passes in 49967507556 at 40s/41s (time
 #   resolve in 220 ms and adds test/p2/browser-open.test.ts for it. The lane of 49977530435 @bbffaef3c (the first
 #   green pool run since the re-entry) was OK n=2 in BOTH passes (21s / 24s) but ran BEFORE that fix, so the row
 #   stays until two consecutive green pool runs on the fixed code show it OK by name.
+#   First green pool run on the fixed code: OK n=2 s=0 in BOTH passes of 49985703529 @0bbd4ff7f (17s / 18s), with
+#   test/p2/browser-open.test.ts OK n=1 in both passes (5s / 5s). One green pool run on the fixed code, not two.
 # terminal-reconnect RE-ENTERS 2026-12-17: out on two green pool runs (49514877184, 49532340227) and OK n=1 in BOTH
 # passes of 49902201682 (@deb550516); then FAILED pass 2 of two in 49967507556 @a16e71f15 (n=p=0 f=1 s=0, 45s) and
 # pass 1 of two in 49977530435 @bbffaef3c (n=p=0 f=1 s=0, 50s), both "a dropped terminal socket is replaced and
@@ -89,3 +91,20 @@ test/p2/loopback-join.test.ts	FAILED both passes in 49967507556 at 40s/41s (time
 # row => row.textContent.includes('reconnected-42')), and passed the other pass of each (17s / 20s, OK n=1). The same
 # code answered differently, so the file is named here instead of being tallied.
 test/p2/terminal-reconnect.test.ts	FAILED pass 2 of two in 49967507556 at 45s and pass 1 of two in 49977530435 at 50s (timed out waiting for reconnected-42), PASSED pass 1 of 49967507556 (17s) and pass 2 of 49977530435 (20s)
+# ^ one green pool run since the re-entry: OK n=1 in BOTH passes of 49985703529 @0bbd4ff7f (16s / 15s). Two needed.
+# history RE-ENTERS 2026-12-17: out on two green pool runs (49524454871, 49532340227) and OK n=6 in BOTH passes of
+# 49902201682 (@deb550516), 49967507556 (@a16e71f15) and 49977530435 (@bbffaef3c); then FAILED pass 1 of two in
+# 49985703529 @0bbd4ff7f (n=p=5 f=1 s=0, 45s, "a gap's row loads its entries once shown and on a tap, styled as the
+# top edge": Error: timed out waiting for document.querySelector('button.history-edge.earlier.loading')?.disabled===true)
+# and PASSED pass 2 (OK n=6, 13s). The same code answered differently, so the file is named here instead of tallied.
+test/p2/history.test.ts	FAILED pass 1 of two in 49985703529 at 45s (timed out waiting for button.history-edge.earlier.loading disabled===true), PASSED pass 2 (OK n=6, 13s)
+# ui-transcript-stability RE-ENTERS 2026-12-17: fixed by deb550516 and OK n=2 s=1 in BOTH passes of three consecutive
+# pool runs - 49902201682 (43s/45s), 49967507556 (34s/36s), 49977530435 (38s/38s) - then FAILED pass 1 of two in
+# 49985703529 @0bbd4ff7f (n=p=1 f=1 s=1, 29s, "a run going Working... -> wheel -> words -> wheel -> answer shifts
+# nothing": AssertionError hello there: jumped down [[6751,1,{"at":6734,"top":451.8,"row":true,"scrollTop":3786,
+# "scrollHeight":4618,"paddingBottom":"127px","messages":4450,"transform":0,"animations":1,"rows":18},
+# {"at":6751,"top":452.8,"row":true,"scrollTop":3785,"scrollHeight":4577,"paddingBottom":"127px",
+# "messages":4450,"transform":0,"animations":0,"rows":18}]]) and PASSED pass 2 (OK n=2 s=1, 33s). Measured, not
+# diagnosed: a 1px downward move and scrollTop -1 as the glide animation ends (animations 1 -> 0) while scrollHeight
+# shrinks 41px (4618 -> 4577). Re-enters; it leaves on two consecutive green pool runs, by name.
+test/p2/ui-transcript-stability.test.ts	FAILED pass 1 of two in 49985703529 at 29s (hello there: jumped down 1px at the glide's end), PASSED pass 2 (OK n=2 s=1, 33s)
