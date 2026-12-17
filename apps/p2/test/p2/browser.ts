@@ -31,6 +31,9 @@ export class Browser {
 	readonly socket: WebSocket;
 	private id = 0;
 	private loaded = new Set<string>();
+	private lastLoaded = "";
+	private documentLoads = 0;
+	private mainFrame = "";
 	private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 	private constructor(process: ChildProcess, profile: string, socket: WebSocket) {
 		this.process = process;
@@ -42,14 +45,18 @@ export class Browser {
 				result?: unknown;
 				error?: { message: string };
 				method?: string;
-				params?: { name?: string; loaderId?: string };
+				params?: { name?: string; loaderId?: string; frameId?: string };
 			};
 			if (
 				message.method === "Page.lifecycleEvent" &&
 				message.params?.name === "DOMContentLoaded" &&
-				message.params.loaderId
-			)
+				message.params.loaderId &&
+				message.params.frameId === this.mainFrame
+			) {
 				this.loaded.add(message.params.loaderId);
+				this.lastLoaded = message.params.loaderId;
+				this.documentLoads++;
+			}
 			if (!message.id) return;
 			const request = this.pending.get(message.id);
 			this.pending.delete(message.id);
@@ -108,6 +115,8 @@ export class Browser {
 		});
 		const browser = new Browser(process, profile, socket);
 		await browser.call("Page.enable");
+		const tree = (await browser.call("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
+		browser.mainFrame = tree.frameTree.frame.id;
 		await browser.call("Page.setLifecycleEventsEnabled", { enabled: true });
 		return browser;
 	}
@@ -187,9 +196,21 @@ export class Browser {
 		// `differentDocument` navigation. One retry after that traversal lands is the same navigation; a second abort,
 		// or any other error, is still an error.
 		for (let attempt = 0; ; attempt++) {
+			const seen = this.documentLoads;
 			const result = (await this.call("Page.navigate", { url })) as { loaderId?: string; errorText?: string };
 			if (!result.errorText) {
-				if (result.loaderId) await poll(() => this.loaded.has(result.loaderId!), 30_000, "new document loaded");
+				if (result.loaderId) {
+					// A document that navigates itself away before it finishes loading may never report DOMContentLoaded for
+					// the loaderId Page.navigate returned: the /owner sign-in page's claim calls location.replace("/") once its
+					// POST answers. Measured with a streaming page that replaces itself: this poll ran its 30 s and threw.
+					// A later main-frame document's DOMContentLoaded is that navigation having completed.
+					const loaderId = result.loaderId;
+					await poll(
+						() => this.loaded.has(loaderId) || (this.documentLoads > seen && this.lastLoaded !== loaderId),
+						30_000,
+						`new document loaded: ${url}`,
+					);
+				}
 				return;
 			}
 			if (result.errorText !== "net::ERR_ABORTED" || attempt > 0) throw new Error(result.errorText);
