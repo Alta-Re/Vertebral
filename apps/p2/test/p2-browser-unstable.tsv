@@ -68,3 +68,12 @@ test/p2/ui-mobile-fixes.test.ts	FAILED pass 1 of two in 49532340227 at 46s, PASS
 # reader": AssertionError [ERR_ASSERTION]: ["impact:LIGHT","selectionStart","selectionChanged"]) and passed pass 2
 # (OK n=1). One green pool run since the failure, not two; the linux known-failing row stays deleted.
 test/p2/ui-haptics.test.ts	FAILED pass 1 of two in 49902201682 at 16s (["impact:LIGHT","selectionStart","selectionChanged"]), PASSED pass 2 (n=1)
+# loopback-join RE-ENTERS 2026-12-17: out on two green pool runs (49524454871, 49532340227), OK n=2 in BOTH passes of
+# 49541593822 (@48acc8f07), 49863339540 (@2670809bf) and 49902201682 (@deb550516); then FAILED BOTH passes of
+# 49967507556 @a16e71f15 (n=p=1 f=1 s=0, 40s and 41s, "in Chromium: the owner stays owner; fresh profiles join read-only
+# and read/write": Error: timed out waiting for new document loaded) on the same product code - a16e71f15 changed only
+# this TSV. It had already failed pass 2 of two in scheduled lane 49831684702 @48acc8f07 (FLAKY f=1, 41s, same member and
+# error). Nondeterminism is quarantine, not a count and not 'fixed'. Suspect, not measured: an open() whose document
+# navigates itself away (the /owner sign-in page's claim does location.replace("/") after its fetch) before
+# DOMContentLoaded is reported for the loaderId Page.navigate returned.
+test/p2/loopback-join.test.ts	FAILED both passes in 49967507556 at 40s/41s (timed out waiting for new document loaded), PASSED both passes in 49902201682 (n=2)
