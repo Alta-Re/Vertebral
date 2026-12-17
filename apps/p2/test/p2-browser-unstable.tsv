@@ -13,7 +13,7 @@
 # BOTH passes of 49532340227 (@1859138fa).
 # server-name is out on two consecutive green pool runs: OK n=4 in BOTH passes of 49388860553 (@30b1231be) and OK
 # n=4 in BOTH passes of 49495346017 (@cc507efce), and OK n=4 in both passes of 49211204217 (@e6ea7520e) before them.
-test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
+test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s (job 150729642938: ChordError: p2.login-service native #1: closed in after hook + 2 failing tests), PASSED in 48998363822
 # voice-ui was here and is out, by a fix rather than by agreement: it failed one pass of two in the 251-file pool at
 # 49097567323 on "sends what it hears and reads the answer aloud", and then failed the same test as the only file running on
 # this host, 2 of 3 attempts, at 35.7 s waiting for the orb to go - because coming back to a conversation re-reads its
@@ -24,16 +24,16 @@ test/p2/ui-sheets.test.ts	FAILED in 49004739882 at 43s, PASSED in 48998363822
 # in BOTH passes of 49532340227 (@1859138fa); its linux known-failing row is deleted on the same measurement.
 # ui-inline-artifacts is out on two consecutive green pool runs: OK n=6 in BOTH passes of 49388860553 (@30b1231be) and
 # OK n=6 in BOTH passes of 49495346017 (@cc507efce); its linux known-failing row was deleted on the same measurement.
-test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a
+test/p2/ui-command-menu.test.ts	PASSED in 49060212343 at 59504a429, FAILED in 49064204309 at 8c440998a (job 150922607415: "filters and ranks as the reader types, hides empty groups and updates the count")
 # ^ identical product code in both runs: 8c440998a changed only p2-browser-known-failing.tsv and COVERAGE.md, so the file's
 #   own verdict moved under a different pool composition (FAIL 1 of 2 passes... measured f=1 with the describe failing).
 #   Its terminal test also skips for the missing pi-env daemon, same gap as ui-command-menu-workspace.
 # terminal-reconnect is out on two consecutive green pool runs: OK n=1 in BOTH passes of 49388860553 (@30b1231be) and
 # OK n=1 in BOTH passes of 49495346017 (@cc507efce), and OK n=1 in both passes of 49211204217 (@e6ea7520e) before them.
 test/p2/dev.test.ts	recorded f=1 on linux and PASSED in 49090782291 at a149e0147; quarantined in the non-browser lane since 31fd1ad1e for the same churn
-# ^ Two lanes, one file, one reason: it fails on a different member each run. The non-browser row has been quarantined since
-#   31fd1ad1e; this lane's linux row said f=1 and the file passed, so the row is gone and the file is named here instead of
-#   being called fixed. `dev.test.ts` in the non-browser baseline is untouched.
+# ^ The browser-lane failure symptom is unknown from the available evidence. The non-browser record names the same
+#   failing test across runs, on manual/CLI reload during streaming. This lane's linux row said f=1 and the file passed,
+#   so the row is gone and the file is named here instead of being called fixed. The non-browser baseline is untouched.
 # loopback-join is out on two consecutive green pool runs: OK n=2 in BOTH passes of 49524454871 (@cdcf9bb90) and OK
 # n=2 in BOTH passes of 49532340227 (@1859138fa).
 # ^ Quarantined rather than recorded as f=1: the same code answered differently twice, so neither answer is evidence. It

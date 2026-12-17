@@ -215,13 +215,13 @@ const runFile = (file) =>
 			const isPath = (name) =>
 				name === file || /^(test|src|plugins)[\\/]/.test(name) || /\.[cm]?[jt]sx?$/.test(name);
 			const names = named.filter((name) => !isPath(name)).sort();
-			const status = timedOut ? "HANG" : code === 0 ? "OK" : "FAIL";
 			const countedFail = count("fail");
 			// Counts and names come from the same output but not from the same line, and they can disagree: a file killed at
 			// the bound, or one that threw before any test ran, prints "ℹ fail 0" while naming failures, or names nothing
 			// at all. A non-empty name set therefore implies at least that many failures, and a failing file with no counted
 			// and no named failure did not fail a test - it died outside the reporter, which gets its own verdict.
 			const fail = Math.max(countedFail, names.length);
+			const status = timedOut ? "HANG" : code === 0 && fail === 0 ? "OK" : "FAIL";
 			// One verdict per file, because a file in two sections is a file nobody can act on. Precedence is structural:
 			//   HANG              killed at the wall bound (no verdict from the code at all)
 			//   AT_BOUND          every failure it named took at least the per-test bound, so the bound produced the verdict

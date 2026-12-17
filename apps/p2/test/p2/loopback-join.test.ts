@@ -101,11 +101,17 @@ describe("share links on loopback", () => {
 		{ skip: !browserTests, timeout: 120_000 },
 		async () => {
 			const origin = `http://127.0.0.1:${fixture.server.port}`;
-			const owner = await Browser.start();
-			const viewer = await Browser.start();
-			const writer = await Browser.start();
+			const browsers: Browser[] = [];
+			let closed: PromiseSettledResult<void>[];
 			const ownerUi = `document.querySelector('${COMPOSER}') && !document.querySelector('nav[aria-label="Shared session"]') && !document.querySelector('.offline')`;
 			try {
+				const owner = await Browser.start();
+				browsers.push(owner);
+				const viewer = await Browser.start();
+				browsers.push(viewer);
+				const writer = await Browser.start();
+				browsers.push(writer);
+
 				// The owner's browser opens a sign-in link on the host, as the server prints at startup.
 				const { token } = JSON.parse(
 					(await http(fixture.server.port, "/owner-token", { headers: { Cookie: fixture.owner.cookie } })).body,
@@ -158,10 +164,10 @@ describe("share links on loopback", () => {
 				await owner.wait(ownerUi);
 				assert.equal(await owner.evaluate<number>(`fetch('/owner/check').then((r)=>r.status)`), 200);
 			} finally {
-				await owner.close();
-				await viewer.close();
-				await writer.close();
+				closed = await Promise.allSettled(browsers.map((browser) => browser.close()));
 			}
+			const failures = closed.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+			if (failures.length) throw new AggregateError(failures, "Chromium teardown failed");
 		},
 	);
 });

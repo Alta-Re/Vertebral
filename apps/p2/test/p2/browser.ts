@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,31 +31,63 @@ export class Browser {
 	readonly socket: WebSocket;
 	private id = 0;
 	private loaded = new Set<string>();
-	private lastLoaded = "";
-	private documentLoads = 0;
 	private mainFrame = "";
+	private committedLoader = "";
+	private navigationOrder = 0;
+	private requestedReplacement?: { url: string; loaderId: string; order: number };
+	private replacements = new Map<string, { loaderId: string; order: number }>();
 	private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 	private constructor(process: ChildProcess, profile: string, socket: WebSocket) {
 		this.process = process;
 		this.profile = profile;
 		this.socket = socket;
+		const rejectPending = (error: Error) => {
+			for (const request of this.pending.values()) request.reject(error);
+			this.pending.clear();
+		};
+		socket.on("error", rejectPending);
+		socket.on("close", () => rejectPending(new Error("Chromium DevTools socket closed")));
 		socket.on("message", (raw) => {
 			const message = JSON.parse(raw.toString()) as {
 				id?: number;
 				result?: unknown;
 				error?: { message: string };
 				method?: string;
-				params?: { name?: string; loaderId?: string; frameId?: string };
+				params?: {
+					name?: string;
+					loaderId?: string;
+					frameId?: string;
+					frame?: { id: string; loaderId: string };
+					url?: string;
+					reason?: string;
+					disposition?: string;
+				};
 			};
-			if (
-				message.method === "Page.lifecycleEvent" &&
-				message.params?.name === "DOMContentLoaded" &&
-				message.params.loaderId &&
-				message.params.frameId === this.mainFrame
-			) {
-				this.loaded.add(message.params.loaderId);
-				this.lastLoaded = message.params.loaderId;
-				this.documentLoads++;
+			const { method, params } = message;
+			if (method === "Page.frameNavigated" && params?.frame?.id === this.mainFrame) {
+				this.committedLoader = params.frame.loaderId;
+				this.requestedReplacement = undefined;
+			} else if (params?.frameId === this.mainFrame) {
+				if (method === "Page.frameRequestedNavigation") {
+					// Match a request from the committed document to the loader that actually starts it.
+					const replacing = ["scriptInitiated", "metaTagRefresh", "httpHeaderRefresh"].includes(
+						params.reason ?? "",
+					);
+					this.requestedReplacement =
+						replacing && params.url && params.disposition === "currentTab"
+							? { url: params.url, loaderId: this.committedLoader, order: ++this.navigationOrder }
+							: undefined;
+				} else if (method === "Page.frameStartedNavigating") {
+					const request = this.requestedReplacement;
+					this.requestedReplacement = undefined;
+					if (params.loaderId && request && request.loaderId !== params.loaderId && request.url === params.url) {
+						this.replacements.set(params.loaderId, { loaderId: request.loaderId, order: request.order });
+					}
+				} else if (method === "Page.frameClearedScheduledNavigation") {
+					this.requestedReplacement = undefined;
+				} else if (method === "Page.lifecycleEvent" && params.name === "DOMContentLoaded" && params.loaderId) {
+					this.loaded.add(params.loaderId);
+				}
 			}
 			if (!message.id) return;
 			const request = this.pending.get(message.id);
@@ -115,17 +147,27 @@ export class Browser {
 		});
 		const browser = new Browser(process, profile, socket);
 		await browser.call("Page.enable");
-		const tree = (await browser.call("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
+		const tree = (await browser.call("Page.getFrameTree")) as {
+			frameTree: { frame: { id: string; loaderId: string } };
+		};
 		browser.mainFrame = tree.frameTree.frame.id;
+		browser.committedLoader = tree.frameTree.frame.loaderId;
 		await browser.call("Page.setLifecycleEventsEnabled", { enabled: true });
 		return browser;
 	}
 	/** Sends a DevTools command to the page, or to an attached target's flat session (`evaluateInFrame`). */
 	call(method: string, params: object = {}, sessionId?: string): Promise<unknown> {
 		return new Promise((resolve, reject) => {
+			if (this.socket.readyState !== WebSocket.OPEN) {
+				reject(new Error("Chromium DevTools socket closed"));
+				return;
+			}
 			const id = ++this.id;
+			const message = JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) });
 			this.pending.set(id, { resolve, reject });
-			this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+			this.socket.send(message, (error) => {
+				if (error && this.pending.delete(id)) reject(error);
+			});
 		});
 	}
 	/**
@@ -137,7 +179,7 @@ export class Browser {
 			targetInfos: { targetId: string; type: string; url: string }[];
 		};
 		const target = targetInfos.find((info) => info.type === "iframe" && info.url.includes(url));
-		if (!target) throw new Error(`No frame target for ${url}`);
+		if (!target) throw new Error(`No frame target for ${url.split(/[?#]/, 1)[0]}`);
 		const { sessionId } = (await this.call("Target.attachToTarget", {
 			targetId: target.targetId,
 			flatten: true,
@@ -195,20 +237,31 @@ export class Browser {
 		// flight when the next `open` began; the trail showed a `historySameDocument` traversal superseding the
 		// `differentDocument` navigation. One retry after that traversal lands is the same navigation; a second abort,
 		// or any other error, is still an error.
+		const label = url.split(/[?#]/, 1)[0];
 		for (let attempt = 0; ; attempt++) {
-			const seen = this.documentLoads;
+			const issued = this.navigationOrder;
 			const result = (await this.call("Page.navigate", { url })) as { loaderId?: string; errorText?: string };
 			if (!result.errorText) {
 				if (result.loaderId) {
-					// A document that navigates itself away before it finishes loading may never report DOMContentLoaded for
-					// the loaderId Page.navigate returned: the /owner sign-in page's claim calls location.replace("/") once its
-					// POST answers. Measured with a streaming page that replaces itself: this poll ran its 30 s and threw.
-					// A later main-frame document's DOMContentLoaded is that navigation having completed.
+					// /owner can replace itself before DOMContentLoaded. Follow only replacements initiated by
+					// this document or its successors, so a late event or a separate navigation cannot satisfy the wait.
 					const loaderId = result.loaderId;
 					await poll(
-						() => this.loaded.has(loaderId) || (this.documentLoads > seen && this.lastLoaded !== loaderId),
+						() => {
+							if (this.socket.readyState !== WebSocket.OPEN) throw new Error("Chromium DevTools socket closed");
+							if (this.loaded.has(loaderId)) return true;
+							if (!this.loaded.has(this.committedLoader)) return false;
+							let before = Infinity;
+							let replacement = this.replacements.get(this.committedLoader);
+							while (replacement && replacement.order > issued && replacement.order < before) {
+								if (replacement.loaderId === loaderId) return true;
+								before = replacement.order;
+								replacement = this.replacements.get(replacement.loaderId);
+							}
+							return false;
+						},
 						30_000,
-						`new document loaded: ${url}`,
+						`new document loaded: ${label}`,
 					);
 				}
 				return;
@@ -272,16 +325,40 @@ export class Browser {
 		await this.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
 	}
 	async close(): Promise<void> {
-		await this.call("Browser.close").catch(() => {});
-		this.socket.close();
+		void this.call("Browser.close").catch(() => {});
 		// Browser.close acknowledges before Chromium (or its Docker wrapper) finishes flushing the profile.
 		const exited = () => this.process.exitCode !== null || this.process.signalCode !== null;
 		try {
 			await poll(exited, 5000, "Chromium shutdown");
 		} catch {
 			this.process.kill("SIGTERM");
-			await poll(exited, 5000, "Chromium termination");
+			try {
+				await poll(exited, 5000, "Chromium termination");
+			} catch {
+				const pid = this.process.pid;
+				if (process.platform === "win32" && pid !== undefined && !exited()) {
+					// Node's Windows signals both terminate one process. Force the Chrome process tree down.
+					await new Promise<void>((resolve) => {
+						execFile(
+							"taskkill.exe",
+							["/PID", String(pid), "/T", "/F"],
+							{ timeout: 5000, windowsHide: true },
+							() => resolve(),
+						);
+					});
+				}
+				if (!exited()) this.process.kill("SIGKILL");
+				await poll(exited, 5000, "Chromium forced shutdown");
+			}
+		} finally {
+			this.socket.terminate();
 		}
-		rmSync(this.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		try {
+			rmSync(this.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		} catch (error) {
+			// Windows may hold profile files briefly after Chrome exits.
+			const { code } = error as NodeJS.ErrnoException;
+			if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw error;
+		}
 	}
 }

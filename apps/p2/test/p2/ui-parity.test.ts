@@ -1,173 +1,58 @@
 // Browser regressions for the reported Pi Mobile port failures. Only isolated fake-provider fixtures are used.
 
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@p2/app/v1";
-import { WebSocket } from "ws";
 import { CHAT_PARTICIPANT, Chat } from "../../plugins/chat/contract.ts";
 import { Devices } from "../../plugins/devices/contract.ts";
 import { SESSIONS_OWNER, Sessions } from "../../plugins/sessions/contract.ts";
-import { browserTests, COMPOSER, setComposer } from "./browser.ts";
-import { type Fixture, holdWith, http, poll, startFixture, until } from "./helpers.ts";
-
-const termux = process.env.PREFIX !== undefined;
-const chromium =
-	process.env.CHROMIUM_BIN ?? (termux ? `${process.env.PREFIX}/lib/chromium/chrome` : "/usr/bin/chromium");
-
-class Browser {
-	private socket: WebSocket;
-	private next = 0;
-	private loaded = new Set<string>();
-	private failures: string[] = [];
-	private pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-	constructor(socket: WebSocket) {
-		this.socket = socket;
-		socket.on("message", (raw) => {
-			const message = JSON.parse(raw.toString()) as {
-				id?: number;
-				result?: unknown;
-				error?: { message: string };
-				method?: string;
-				params?: {
-					loaderId?: string;
-					name?: string;
-					errorText?: string;
-					blockedReason?: string;
-				};
-			};
-			if (
-				message.method === "Page.lifecycleEvent" &&
-				message.params?.name === "DOMContentLoaded" &&
-				message.params.loaderId
-			)
-				this.loaded.add(message.params.loaderId);
-			if (message.method === "Network.loadingFailed")
-				this.failures.push(message.params?.errorText ?? message.params?.blockedReason ?? "network failure");
-			if (!message.id) return;
-			const request = this.pending.get(message.id);
-			this.pending.delete(message.id);
-			if (message.error) request?.reject(new Error(message.error.message));
-			else request?.resolve(message.result);
-		});
-	}
-	call(method: string, params: object = {}): Promise<unknown> {
-		return new Promise((resolve, reject) => {
-			const id = ++this.next;
-			this.pending.set(id, { resolve, reject });
-			this.socket.send(JSON.stringify({ id, method, params }));
-		});
-	}
-	async evaluate<T>(expression: string): Promise<T> {
-		const result = (await this.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })) as {
-			result: { value: T };
-			exceptionDetails?: unknown;
-		};
-		if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
-		return result.result.value;
-	}
-	async wait(expression: string): Promise<void> {
-		await poll(() => this.evaluate<boolean>(expression), 30_000, expression);
-	}
-	async open(url: string): Promise<void> {
-		const navigation = (await this.call("Page.navigate", { url })) as { loaderId?: string; errorText?: string };
-		assert(!navigation.errorText, "browser navigation failed");
-		// Do not let the old document's still-connected DOM satisfy readiness during a reload.
-		if (navigation.loaderId) await poll(() => this.loaded.has(navigation.loaderId!), 30_000, "new document loaded");
-		try {
-			await this.wait(`Boolean(document.querySelector('${COMPOSER}') && !document.querySelector('.offline'))`);
-		} catch (error) {
-			const state = await this.evaluate(
-				'({ ready: document.readyState, editors: document.querySelectorAll(".draft-editor").length, offline: Boolean(document.querySelector(".offline")), title: document.querySelector("h1")?.textContent, hero: document.querySelector(".hero")?.className, dialogs: document.querySelectorAll("[role=dialog]").length, rootChildren: document.querySelector("#root")?.childElementCount })',
-			);
-			throw new Error(
-				`browser readiness failed: ${JSON.stringify(state)}; ${[...new Set(this.failures)].join("; ")}`,
-				{
-					cause: error,
-				},
-			);
-		}
-	}
-	async phone(): Promise<void> {
-		await this.call("Emulation.setDeviceMetricsOverride", {
-			width: 390,
-			height: 844,
-			deviceScaleFactor: 1,
-			mobile: true,
-		});
-	}
-	async close(): Promise<void> {
-		await this.call("Browser.close");
-		this.socket.close();
-	}
-}
+import { Browser, browserTests, COMPOSER, setComposer } from "./browser.ts";
+import { type Fixture, holdWith, http, startFixture, until } from "./helpers.ts";
 
 describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 	let fixture: Fixture;
 	let browser: Browser;
-	let process: ChildProcess;
-	let profile: string;
+	const failures = new Set<string>();
+
+	async function open(url: string): Promise<void> {
+		await browser.open(url);
+		try {
+			await browser.wait(`Boolean(document.querySelector('${COMPOSER}') && !document.querySelector('.offline'))`);
+		} catch (error) {
+			const state = await browser.evaluate(
+				'({ ready: document.readyState, editors: document.querySelectorAll(".draft-editor").length, offline: Boolean(document.querySelector(".offline")), title: document.querySelector("h1")?.textContent, hero: document.querySelector(".hero")?.className, dialogs: document.querySelectorAll("[role=dialog]").length, rootChildren: document.querySelector("#root")?.childElementCount })',
+			);
+			throw new Error(`browser readiness failed: ${JSON.stringify(state)}; ${[...failures].join("; ")}`, {
+				cause: error,
+			});
+		}
+	}
+
 	before(async () => {
 		fixture = await startFixture({ web: true });
 		writeFileSync(join(fixture.workspace, "visible.txt"), "Workspace listing regression\n");
-		profile = mkdtempSync(join(tmpdir(), "p2-chromium-"));
-		process = spawn(
-			chromium,
-			[
-				// Termux's Chromium needs its subprocess path; elsewhere (CHROMIUM_BIN may be a wrapper) it must not be set.
-				...(termux ? [`--browser-subprocess-path=${chromium}`] : []),
-				"--headless=new",
-				"--no-sandbox",
-				"--no-zygote",
-				"--disable-gpu",
-				"--disable-dev-shm-usage",
-				"--remote-debugging-address=127.0.0.1",
-				"--remote-debugging-port=0",
-				`--user-data-dir=${profile}`,
-				"about:blank",
-			],
-			{ stdio: "ignore" },
-		);
-		await poll(() => existsSync(join(profile, "DevToolsActivePort")), 20_000, "Chromium debugging port");
-		const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
-		const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as {
-			type: string;
-			webSocketDebuggerUrl: string;
-		}[];
-		// Google Chrome also lists its component extensions' background pages; drive the tab.
-		const page = pages.find((target) => target.type === "page") ?? pages[0]!;
-		const socket = new WebSocket(page.webSocketDebuggerUrl);
-		await new Promise<void>((resolve, reject) => {
-			socket.once("open", resolve);
-			socket.once("error", reject);
+		browser = await Browser.start();
+		browser.socket.on("message", (raw) => {
+			const { method, params } = JSON.parse(raw.toString()) as {
+				method?: string;
+				params?: { errorText?: string; blockedReason?: string };
+			};
+			if (method === "Network.loadingFailed")
+				failures.add(params?.errorText ?? params?.blockedReason ?? "network failure");
 		});
-		browser = new Browser(socket);
-		await browser.call("Page.enable");
 		await browser.call("Network.enable");
-		await browser.call("Page.setLifecycleEventsEnabled", { enabled: true });
-		await browser.phone();
-		// The local owner's session, as a sign-in link opened on the host gives it.
-		const [name, value] = fixture.owner.cookie.split("=", 2) as [string, string];
-		await browser.call("Network.setCookie", {
-			name,
-			value,
-			url: `http://127.0.0.1:${fixture.server.port}/`,
-			httpOnly: true,
-			sameSite: "Lax",
-		});
+		await browser.metrics(390, 844);
+		await browser.signIn({ port: fixture.server.port, cookie: fixture.owner.cookie });
 	});
 	after(async () => {
 		await browser?.close().catch(() => {});
-		process?.kill("SIGTERM");
 		await fixture?.close();
-		if (profile) rmSync(profile, { recursive: true, force: true });
 	});
 
 	it("opens Providers in the viewport after closing the translated phone drawer", async () => {
-		await browser.open(`http://127.0.0.1:${fixture.server.port}/new`);
+		await open(`http://127.0.0.1:${fixture.server.port}/new`);
 		await browser.evaluate('document.querySelector("button[aria-label=Sessions]").click()');
 		await browser.evaluate('document.querySelector(".drawer-foot .settings-open").click()');
 		await browser.wait(
@@ -189,7 +74,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 	});
 
 	it("opens Devices and offers a private one-time token to the localhost owner", async () => {
-		await browser.open(`http://127.0.0.1:${fixture.server.port}/new`);
+		await open(`http://127.0.0.1:${fixture.server.port}/new`);
 		await browser.evaluate('document.querySelector("button[aria-label=Sessions]").click()');
 		await browser.evaluate('document.querySelector(".drawer-foot .settings-open").click()');
 		await browser.wait(
@@ -209,7 +94,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 	});
 
 	it("has only the folder cwd button on New session, and applies a directory-picker selection", async () => {
-		await browser.open(`http://127.0.0.1:${fixture.server.port}/new`);
+		await open(`http://127.0.0.1:${fixture.server.port}/new`);
 		assert.equal(await browser.evaluate<number>('document.querySelectorAll(".hero .cwd-pick").length'), 1);
 		assert.equal(await browser.evaluate<number>('document.querySelectorAll(".hero input").length'), 0);
 		// Delay only this disposable browser's transport so the loading interaction is deterministic.
@@ -285,7 +170,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 				deviceScaleFactor: 1,
 				mobile: width === 390,
 			});
-			await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
+			await open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
 			// DOMContentLoaded/composer readiness is not transcript hydration, especially under suite load.
 			await browser.wait(readyTranscript);
 			await browser.wait(atBottom);
@@ -317,7 +202,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 			await browser.call("Emulation.setTouchEmulationEnabled", { enabled: false });
 			if (width === 390) {
 				// A fresh document ends Chromium's synthetic touch scroll sequence before exercising a mouse wheel.
-				await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
+				await open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
 				await browser.wait(readyTranscript);
 				await browser.wait(atBottom);
 				before.top = await browser.evaluate<number>('document.querySelector(".scroller").scrollTop');
@@ -375,7 +260,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 			);
 			await browser.wait(atBottom);
 		}
-		await browser.phone();
+		await browser.metrics(390, 844);
 	});
 
 	it("loads workspace files when opened immediately after the chat attaches, including after reload", async () => {
@@ -386,7 +271,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 			BACKGROUND_CONTEXT,
 		);
 		for (let attempt = 0; attempt < 2; attempt++) {
-			await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
+			await open(`http://127.0.0.1:${fixture.server.port}/s/${session.id}`);
 			await browser.wait(`Boolean(document.querySelector('button[aria-label="Workspace files and changes"]'))`);
 			await browser.evaluate(`document.querySelector('button[aria-label="Workspace files and changes"]').click()`);
 			await browser.wait(
@@ -405,7 +290,7 @@ describe("Pi Mobile UI regressions", { skip: !browserTests }, () => {
 	it("redeems a fragment owner link, removes the token and signs out all devices from the Devices sheet", async () => {
 		const { token } = await fixture.browser().hold(Devices, {}, BACKGROUND_CONTEXT).token(BACKGROUND_CONTEXT);
 		const origin = `http://127.0.0.1:${fixture.server.port}`;
-		await browser.open(`${origin}/owner#${token}`);
+		await open(`${origin}/owner#${token}`);
 		// Home: the app at `/`, which opens the Familiar's session.
 		assert(
 			await browser.evaluate<boolean>(
