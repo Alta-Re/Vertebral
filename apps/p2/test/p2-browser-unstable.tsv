@@ -77,3 +77,15 @@ test/p2/ui-haptics.test.ts	FAILED pass 1 of two in 49902201682 at 16s (["impact:
 # navigates itself away (the /owner sign-in page's claim does location.replace("/") after its fetch) before
 # DOMContentLoaded is reported for the loaderId Page.navigate returned.
 test/p2/loopback-join.test.ts	FAILED both passes in 49967507556 at 40s/41s (timed out waiting for new document loaded), PASSED both passes in 49902201682 (n=2)
+# ^ the suspect was then measured and fixed: a streaming page that replaces itself before DOMContentLoaded made
+#   open() throw "timed out waiting for new document loaded" at 30029 ms; ab417c768 (2026-12-17 04:55Z) makes it
+#   resolve in 220 ms and adds test/p2/browser-open.test.ts for it. The lane of 49977530435 @bbffaef3c (the first
+#   green pool run since the re-entry) was OK n=2 in BOTH passes (21s / 24s) but ran BEFORE that fix, so the row
+#   stays until two consecutive green pool runs on the fixed code show it OK by name.
+# terminal-reconnect RE-ENTERS 2026-12-17: out on two green pool runs (49514877184, 49532340227) and OK n=1 in BOTH
+# passes of 49902201682 (@deb550516); then FAILED pass 2 of two in 49967507556 @a16e71f15 (n=p=0 f=1 s=0, 45s) and
+# pass 1 of two in 49977530435 @bbffaef3c (n=p=0 f=1 s=0, 50s), both "a dropped terminal socket is replaced and
+# typing reaches the shell again": Error: timed out waiting for [...document.querySelectorAll('.terminal-row')].some(
+# row => row.textContent.includes('reconnected-42')), and passed the other pass of each (17s / 20s, OK n=1). The same
+# code answered differently, so the file is named here instead of being tallied.
+test/p2/terminal-reconnect.test.ts	FAILED pass 2 of two in 49967507556 at 45s and pass 1 of two in 49977530435 at 50s (timed out waiting for reconnected-42), PASSED pass 1 of 49967507556 (17s) and pass 2 of 49977530435 (20s)
