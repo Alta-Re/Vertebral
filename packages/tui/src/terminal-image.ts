@@ -56,6 +56,7 @@ function probeTmuxHyperlinks(): boolean {
 	try {
 		const termfeatures = execSync("tmux display-message -p '#{client_termfeatures}'", {
 			encoding: "utf8",
+			windowsHide: true,
 			timeout: 250,
 			stdio: ["ignore", "pipe", "ignore"],
 		});

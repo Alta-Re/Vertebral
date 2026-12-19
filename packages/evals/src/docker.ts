@@ -22,6 +22,7 @@ type DockerContext = {
 
 function execute(command: string, args: readonly string[], capture = false): { status: number; stdout: string } {
 	const result = spawnSync(command, args, {
+		windowsHide: true,
 		cwd: packageRoot,
 		stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
 		encoding: "utf8",

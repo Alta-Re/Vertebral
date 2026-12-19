@@ -80,6 +80,7 @@ export async function connectTerminalHost(directory: string, app: string): Promi
 			],
 			{
 				detached: true,
+				windowsHide: true,
 				// The preload keeps a bounded, redacted snapshot, including main.ts parse/startup failures.
 				stdio: ["ignore", "ignore", "ignore"],
 			},

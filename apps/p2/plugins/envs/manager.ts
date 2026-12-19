@@ -183,7 +183,9 @@ export class EnvManager {
 		if ((await this.publicKey(name)) === undefined) {
 			await mkdir(join(this.directory, "ssh", "keys"), { recursive: true, mode: 0o700 });
 			await rm(path, { force: true });
-			await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `p2-${name}`, "-f", path]);
+			await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `p2-${name}`, "-f", path], {
+				windowsHide: true,
+			});
 			await chmod(path, 0o600);
 		}
 		await this.adoptKey(name, path);
@@ -207,7 +209,9 @@ export class EnvManager {
 			let publicKey: string;
 			try {
 				// An empty passphrase: a protected key fails here instead of when a session connects.
-				publicKey = (await run("ssh-keygen", ["-y", "-P", "", "-f", temporary])).stdout.trim();
+				publicKey = (
+					await run("ssh-keygen", ["-y", "-P", "", "-f", temporary], { windowsHide: true })
+				).stdout.trim();
 			} catch {
 				throw new Error("The key is protected by a passphrase or is not a valid private key");
 			}

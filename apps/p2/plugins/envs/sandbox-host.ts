@@ -85,6 +85,7 @@ function runOnHost(
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(target.ssh ?? "ssh", [...sshArguments(target), command], {
+			windowsHide: true,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		const out: Buffer[] = [];

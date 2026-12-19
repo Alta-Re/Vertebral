@@ -8,7 +8,7 @@
 // (`base-child.ts`), which answers the bundle and exits: esbuild's JS API and the reads of every input file leave tens
 // of MiB of garbage the server's heap and allocator would keep for good.
 
-import { fork } from "node:child_process";
+import { type ForkOptions, fork, type SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,13 +60,16 @@ export async function buildBase(
 		prefix,
 		resolution: { conditions, ...(resolution.tsconfig === undefined ? {} : { tsconfig: resolution.tsconfig }) },
 	};
-	const child = fork(childEntry(), [], {
+	// Node forwards fork options to spawn, but ForkOptions does not include windowsHide.
+	const options: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
+		windowsHide: true,
 		// The child loads Chord and esbuild as this process does (its conditions); it needs none of this process's other
 		// flags (a test runner's, an inspector's, a worker's memory limits).
 		execArgv: [...own.map((condition) => `--conditions=${condition}`), "--disable-warning=ExperimentalWarning"],
 		serialization: "advanced",
 		stdio: ["ignore", "inherit", "inherit", "ipc"],
-	});
+	};
+	const child = fork(childEntry(), [], options);
 	return new Promise<BaseBundle>((resolve, reject) => {
 		let answered = false;
 		child.once("message", (message: BaseAnswer) => {

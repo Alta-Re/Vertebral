@@ -4,7 +4,7 @@
 // are queued, never lost; control messages, the link's close and the exit are told as they happen. Its link is closed
 // at its exit, before the exit is told (decision "A worker's exit is published after its link's work ended").
 
-import { type ChildProcess, fork } from "node:child_process";
+import { type ChildProcess, fork, type ForkOptions as NodeForkOptions, type SpawnOptions } from "node:child_process";
 import type { Link } from "../../link/index.ts";
 import { ipcLink } from "../../link/index.ts";
 import { controlOf, envelope, type FromWorker, type ToWorker } from "./control.ts";
@@ -50,13 +50,16 @@ export class WorkerProcess {
 	#stderr = "";
 
 	constructor(options: ForkOptions, events: ProcessEvents) {
-		const child = fork(options.entry, [], {
+		// Node forwards fork options to spawn, but ForkOptions does not include windowsHide.
+		const launch: NodeForkOptions & Pick<SpawnOptions, "windowsHide"> = {
+			windowsHide: true,
 			env: { ...process.env, ...options.env },
 			execArgv: [...(options.execArgv ?? [])],
 			detached: true,
 			serialization: "advanced",
 			stdio: ["ignore", "pipe", "pipe", "ipc"],
-		});
+		};
+		const child = fork(options.entry, [], launch);
 		this.#child = child;
 		this.pid = child.pid ?? -1;
 		for (const stream of ["stdout", "stderr"] as const) {

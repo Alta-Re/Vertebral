@@ -22,7 +22,10 @@ export function spawnProcess(
 ): ChildProcessByStdio<null, Readable, Readable>;
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess;
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
-	return process.platform === "win32" ? crossSpawn(command, args, options) : nodeSpawn(command, args, options);
+	const launchOptions = { ...options, windowsHide: true };
+	return process.platform === "win32"
+		? crossSpawn(command, args, launchOptions)
+		: nodeSpawn(command, args, launchOptions);
 }
 
 export function spawnProcessSync(
@@ -30,9 +33,10 @@ export function spawnProcessSync(
 	args: string[],
 	options: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
+	const launchOptions = { ...options, windowsHide: true };
 	return process.platform === "win32"
-		? crossSpawn.sync(command, args, options)
-		: nodeSpawnSync(command, args, options);
+		? crossSpawn.sync(command, args, launchOptions)
+		: nodeSpawnSync(command, args, launchOptions);
 }
 
 /**

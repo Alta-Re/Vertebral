@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: Workers, bundle builds, plugin installs, and browser launch helpers no longer open console windows.
+
 ## [1.7.0] - 2026-11-27
 
 ### Breaking Changes

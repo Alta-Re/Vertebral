@@ -175,6 +175,7 @@ export function createGrepToolDefinition(
 						args.push("--", pattern, isDirectory ? "." : searchPath);
 
 						const child = spawn(rgPath, args, {
+							windowsHide: true,
 							cwd: isDirectory ? searchPath : undefined,
 							stdio: ["ignore", "pipe", "pipe"],
 						});

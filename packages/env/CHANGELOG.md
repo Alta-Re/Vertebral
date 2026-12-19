@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: Environment daemons and SSH helpers no longer open console windows.
+
 ## [1.7.0] - 2026-11-27
 
 ### Fixed

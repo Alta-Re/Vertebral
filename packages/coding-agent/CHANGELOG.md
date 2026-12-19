@@ -6,6 +6,8 @@
 
 - The durable host passes the compiled-in QuickJS wasm path and codemode worker entry to its sandbox, so `pi` binaries built by `build-binaries.yml` no longer fail the codemode smoke test with `Script sandbox failed: Failed to load QuickJS: Cannot find module 'quickjs-wasi/quickjs.wasm'`. The sandbox is created on the first script rather than at host open.
 
+- Windows: Background commands started by the harness no longer open console windows.
+
 ### Changed
 
 - All twelve workspace packages now publish under the `@vertebral` scope. The previous version line declared runtime dependencies on `@earendil-works/*` at versions that upstream never published, so a published CLI could not be installed by anyone; the 1.8.x numbering was also inherited from upstream and overstated what this is, so the line restarts at 0.1.0. Released history below is left as written at the time.

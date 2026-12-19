@@ -127,6 +127,7 @@ export function isCommandConfigValue(config: string): boolean {
 function executeWithDefaultShell(command: string): string | undefined {
 	try {
 		const output = execSync(command, {
+			windowsHide: true,
 			encoding: "utf-8",
 			shell: process.env.SHELL,
 			timeout: 10000,

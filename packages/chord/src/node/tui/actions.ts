@@ -206,7 +206,7 @@ export function openerCommand(url: string, platform: NodeJS.Platform = process.p
 async function platformOpener(url: string): Promise<void> {
 	const [command, args] = openerCommand(url);
 	// The root as its directory: no opener needs the launcher's (a WSL path too long for explorer.exe, pi #11592).
-	spawn(command, args, { stdio: "ignore", detached: true, cwd: "/", shell: false })
+	spawn(command, args, { stdio: "ignore", detached: true, cwd: "/", shell: false, windowsHide: true })
 		.on("error", () => {})
 		.unref();
 }

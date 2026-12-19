@@ -134,7 +134,10 @@ function runSsh(
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const args = options.args ?? sshArguments(target);
-		const child = spawn(target.ssh ?? "ssh", [...args, command], { stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn(target.ssh ?? "ssh", [...args, command], {
+			stdio: ["pipe", "pipe", "pipe"],
+			windowsHide: true,
+		});
 		const timeoutMs = options.timeoutMs ?? SSH_TIMEOUT_MS;
 		const timer = setTimeout(() => {
 			child.kill();
@@ -195,7 +198,7 @@ export async function scanHostKey(target: SshTarget): Promise<{ lines: string[];
 			: [];
 		if (lines.length === 0) throw new Error(`No host key received from ${target.host}`);
 		const fingerprints = await new Promise<string[]>((resolve, reject) => {
-			const child = spawn("ssh-keygen", ["-lf", scanned], { stdio: ["ignore", "pipe", "pipe"] });
+			const child = spawn("ssh-keygen", ["-lf", scanned], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 			let output = "";
 			child.stdout.on("data", (chunk: Buffer) => {
 				output += chunk.toString("utf8");

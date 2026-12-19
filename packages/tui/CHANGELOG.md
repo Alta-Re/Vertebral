@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: File completion and terminal capability probes no longer open console windows.
+
 ## [1.7.0] - 2026-11-27
 
 ### Added

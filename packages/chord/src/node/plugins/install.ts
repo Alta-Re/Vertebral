@@ -197,6 +197,7 @@ async function run(
 ): Promise<string> {
 	context.abortSignal?.throwIfAborted();
 	const child = spawn(command, args, {
+		windowsHide: true,
 		cwd,
 		stdio: ["ignore", "pipe", "pipe"],
 		signal: context.abortSignal,
