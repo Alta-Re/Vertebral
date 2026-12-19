@@ -62,6 +62,7 @@ function assertPackagesAreRegisteredWithNpm() {
 		const result = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["view", packageName, "version", "--json"], {
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "pipe"],
+			shell: process.platform === "win32",
 		});
 
 		if (result.status === 0 && result.stdout.trim()) {
@@ -106,7 +107,7 @@ async function pinAndBuildWithNewestModelCatalog() {
 		hydrateModelCatalogBytes(root, pin.bytes);
 		console.log("$ npm run build:offline");
 		const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-		result = spawnSync(npm, ["run", "build:offline"], { stdio: "inherit" });
+		result = spawnSync(npm, ["run", "build:offline"], { stdio: "inherit", shell: process.platform === "win32" });
 	} finally {
 		if (result?.status !== 0) writeFileSync(MODEL_CATALOG_PIN, committedPin);
 	}
@@ -142,6 +143,9 @@ function compareVersions(a, b) {
 }
 
 function shellQuote(value) {
+	if (process.platform === "win32") {
+		return `"${value.replace(/"/g, '\\"')}"`;
+	}
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -315,7 +319,7 @@ if (process.env.PI_RELEASE_SKIP_TESTS === "1") {
 	console.log("Skipping tests (PI_RELEASE_SKIP_TESTS=1)\n");
 } else {
 	console.log("Running tests...");
-	run("./test.sh");
+	run(process.platform === "win32" ? "bash ./test.sh" : "./test.sh");
 	console.log();
 }
 
