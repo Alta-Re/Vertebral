@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import type { ProviderContext } from "../catalog/define.ts";
+import { zaiCodingPlanModels } from "../catalog/providers/zai.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 import { TEST_ZAI_CODING_CN_VISION_MODEL } from "./model-fixtures.ts";
 
@@ -27,28 +29,55 @@ it("exposes a vision-capable GLM model on the China Coding Plan catalog", () => 
 });
 
 it("uses API-equivalent reference costs for Coding Plan models", () => {
-	expect(getBuiltinModel("zai", "glm-5.2").cost).toEqual({
-		input: 1.4,
-		output: 4.4,
-		cacheRead: 0.26,
-		cacheWrite: 0,
-	});
 	for (const provider of ["zai", "zai-coding-cn"] as const) {
-		expect(getBuiltinModel(provider, "glm-5.3").cost).toEqual({
-			input: 1.4,
-			output: 4.4,
-			cacheRead: 0.26,
-			cacheWrite: 0,
-		});
+		for (const modelId of ["glm-5.3", "glm-5.4"] as const) {
+			expect(getBuiltinModel(provider, modelId).cost).toEqual({
+				input: 1.4,
+				output: 4.4,
+				cacheRead: 0.26,
+				cacheWrite: 0,
+			});
+		}
 	}
 });
 
 it("keeps zero costs for Coding Plan models without a matching API price", () => {
 	const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-	// The China Coding Plan no longer lists any `-highspeed` variant, so the previous
-	// `for (provider of ["zai", "zai-coding-cn"])` loop cannot be kept as written. The
-	// zero-cost rule stays covered on both high-speed models that still exist.
-	expect(getBuiltinModel("zai", "glm-5.2-highspeed").cost).toEqual(zeroCost);
-	expect(getBuiltinModel("zai", "glm-5.3-highspeed").cost).toEqual(zeroCost);
+	// Neither `zai` nor `zai-coding-cn` currently lists any `-highspeed` variant in the live
+	// catalog, so exercise the fallback rule directly through `zaiCodingPlanModels`.
+	const ctx: ProviderContext = {
+		providerId: "zai",
+		sources: {
+			modelsDev: {
+				zai: { models: {} },
+				"zai-coding-plan": {
+					models: {
+						"glm-unpriced-highspeed": {
+							id: "glm-unpriced-highspeed",
+							type: "chat",
+							name: "GLM Unpriced Highspeed",
+							modalities: { input: ["text"], output: ["text"] },
+							capabilities: {
+								tools: { supported: true },
+								reasoning: { supported: true },
+							},
+							limit: { context: 131072, output: 16384 },
+							api: {
+								"openai-completions": { base_url: "https://api.z.ai/api/coding/paas/v4" },
+							},
+						},
+					},
+				},
+			},
+		} as unknown as ProviderContext["sources"],
+		strict: false,
+		providerModels: () => [],
+		modelsDevSource: () => undefined,
+		recordModelsDevSource: () => {},
+	};
+
+	const models = zaiCodingPlanModels(ctx, "zai-coding-plan", "https://api.z.ai/api/coding/paas/v4");
+	expect(models).toHaveLength(1);
+	expect(models[0]?.cost).toEqual(zeroCost);
 });
