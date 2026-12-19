@@ -100,3 +100,9 @@ cd packages/coding-agent && PI_OFFLINE=1 npx vitest --run
 ## 6. License and upstream provenance
 
 This repository is a fork of `github.com/earendil-works/pi` pinned at `2126569de40d5595dd3f41f7af126001f04c1de0`. The upstream MIT license and copyright notice (`LICENSE`, Copyright (c) 2026 Earendil Inc.) are preserved unmodified. See `UPSTREAM_PIN.md` for consume-only package rules and update policy.
+
+## 7. Local harness extension patches
+
+The four third-party harness extensions are not part of this repository. Antigravity Bridge, Claude Bridge, and NotebookLM are installed locally under `~/.vertebral/agent/npm/node_modules`; Durable Subagents is under `~/.vertebral/agent/vendor/pi-durable-subagents`.
+
+The [Windows console-hiding patch series](../patches/harness-windows-hide/README.md) explains how to apply and verify the two repo-owned diffs; the installed packages, their settings, and the other vendor patches remain local-only. `apply-harness-patches.mjs` defaults to `~/.vertebral/agent`, ignores `PI_CODING_AGENT_DIR` and `VERTEBRAL_CODING_AGENT_DIR`, and accepts `--agent-dir <dir>` for a different harness root.

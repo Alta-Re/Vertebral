@@ -1,0 +1,215 @@
+diff --git a/dist/cli/drill/index.js b/dist/cli/drill/index.js
+index 0d36e90..2389e45 100644
+--- a/dist/cli/drill/index.js
++++ b/dist/cli/drill/index.js
+@@ -71,7 +71,7 @@ export async function drill(args, inherited = process.env, write = console.log)
+         DSA_ORCHESTRATOR_LOG: join(root, "orchestrator.log") };
+     const entry = sibling("../main");
+     const cli = (argv) => new Promise((resolve, reject) => {
+-        const child = spawn(process.execPath, [entry, ...argv], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
++        const child = spawn(process.execPath, [entry, ...argv], { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+         let out = "", err = "";
+         child.stdout.on("data", d => { out += d; });
+         child.stderr.on("data", d => { err += d; });
+diff --git a/dist/cli/restart.js b/dist/cli/restart.js
+index 651e8f2..90e112e 100644
+--- a/dist/cli/restart.js
++++ b/dist/cli/restart.js
+@@ -28,7 +28,7 @@ export function cliInitiator(env) {
+     let parent = "";
+     try {
+         parent = process.platform === "linux" ? readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").replace(/\0/g, " ").trim()
+-            : process.platform === "darwin" ? execFileSync(PS, ["-o", "command=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 1000, maxBuffer: 64 * 1024 }).trim()
++            : process.platform === "darwin" ? execFileSync(PS, ["-o", "command=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 1000, maxBuffer: 64 * 1024, windowsHide: true }).trim()
+                 : process.platform === "win32" ? winCommandLineSync(process.ppid) : "";
+     }
+     catch { /* Parent may have exited or /proc may be unavailable. */ }
+diff --git a/dist/cli/service.js b/dist/cli/service.js
+index 15d0963..bdd1520 100644
+--- a/dist/cli/service.js
++++ b/dist/cli/service.js
+@@ -39,7 +39,7 @@ export function serviceFiles(home, dsa, entry, platform = process.platform, node
+ /** P1: Invoke the platform service manager, surfacing the exact failed command and execFile metadata. */
+ export async function runServiceCommand(command, args) {
+     try {
+-        await promisify(execFile)(command, args, { timeout: 10_000 });
++        await promisify(execFile)(command, args, { timeout: 10_000, windowsHide: true });
+     }
+     catch (error) {
+         const e = error;
+diff --git a/dist/cli/smoke.js b/dist/cli/smoke.js
+index c787158..38b7241 100644
+--- a/dist/cli/smoke.js
++++ b/dist/cli/smoke.js
+@@ -73,7 +73,7 @@ export async function smoke(env = process.env, tty = Boolean(process.stdin.isTTY
+         });
+         await check("pi-version", async () => {
+             const target = execTarget(env.DSA_PI_BIN ?? "pi", ["--version"], { env });
+-            const { stdout } = await promisify(execFile)(target.command, target.args, { env: { ...env, HOME: root, PI_CODING_AGENT_DIR: join(root, "agent"), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" }, cwd: root, timeout: 10_000, maxBuffer: 64 * 1024, ...(target.verbatim ? { windowsVerbatimArguments: true } : {}) });
++            const { stdout } = await promisify(execFile)(target.command, target.args, { env: { ...env, HOME: root, PI_CODING_AGENT_DIR: join(root, "agent"), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" }, cwd: root, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true, ...(target.verbatim ? { windowsVerbatimArguments: true } : {}) });
+             if (!stdout.trim())
+                 throw new Error("pi returned no version");
+             return stdout.trim();
+@@ -100,7 +100,7 @@ async function probe(env, root) {
+     const extension = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "../agent/extension.ts" : "../agent/extension.js", import.meta.url));
+     const target = execTarget(env.DSA_PI_BIN ?? "pi", ["--mode", "rpc", "--no-session", "--no-extensions", "-e", extension], { env });
+     const child = spawn(target.command, target.args, {
+-        cwd: root, stdio: ["pipe", "ignore", "pipe"], ...(target.verbatim ? { windowsVerbatimArguments: true } : {}), env: { ...env, DSA_PROBE: report, HOME: root, PI_CODING_AGENT_DIR: join(root, "agent"), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" }
++        cwd: root, stdio: ["pipe", "ignore", "pipe"], windowsHide: true, ...(target.verbatim ? { windowsVerbatimArguments: true } : {}), env: { ...env, DSA_PROBE: report, HOME: root, PI_CODING_AGENT_DIR: join(root, "agent"), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" }
+     });
+     let stderr = "", failed;
+     child.stderr.on("data", chunk => { stderr += chunk; });
+diff --git a/dist/compat/agents.js b/dist/compat/agents.js
+index fbcc1c6..911146f 100644
+--- a/dist/compat/agents.js
++++ b/dist/compat/agents.js
+@@ -107,7 +107,7 @@ export function globalNpmRoot(options = {}) {
+     let root = null;
+     const ask = () => {
+         const { command, args, verbatim } = npmCommand(npm, node, env, platform);
+-        return execFileSync(command, args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], env, ...(verbatim ? { windowsVerbatimArguments: true } : {}) });
++        return execFileSync(command, args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], env, windowsHide: true, ...(verbatim ? { windowsVerbatimArguments: true } : {}) });
+     };
+     try {
+         root = (options.run ?? ask)().trim() || null;
+diff --git a/dist/orchestrator/executor/effects/prepare.js b/dist/orchestrator/executor/effects/prepare.js
+index b7c0378..7483c58 100644
+--- a/dist/orchestrator/executor/effects/prepare.js
++++ b/dist/orchestrator/executor/effects/prepare.js
+@@ -11,7 +11,7 @@ import { JT, isEntry } from "../../../types.js";
+ import { forkEntry } from "../../origin.js";
+ import { checkKey, inside, keyBranch, keyDir, sameWorktree } from "./worktree-path.js";
+ const exec = promisify(execFile);
+-const git = async (cwd, ...args) => (await exec("git", process.platform === "win32" ? ["-c", "core.longpaths=true", ...args] : args, { cwd, timeout: 30000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
++const git = async (cwd, ...args) => (await exec("git", process.platform === "win32" ? ["-c", "core.longpaths=true", ...args] : args, { cwd, timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true })).stdout.trim();
+ const records = (t, type) => t.journal.entries().filter(e => e.type === type && e.call === t.callId);
+ /** P15, A5: Publish one stable attention item for a retained or conflicting effect. */
+ export async function attention(t, kind, text) {
+diff --git a/dist/orchestrator/executor/memory.js b/dist/orchestrator/executor/memory.js
+index 78513e5..21eb6a5 100644
+--- a/dist/orchestrator/executor/memory.js
++++ b/dist/orchestrator/executor/memory.js
+@@ -12,7 +12,7 @@ export async function availableMemory() {
+         return Number(match[1]) / 1024;
+     }
+     if (process.platform === "darwin") {
+-        const { stdout } = await promisify(execFile)("vm_stat", [], { timeout: 2000 });
++        const { stdout } = await promisify(execFile)("vm_stat", [], { timeout: 2000, windowsHide: true });
+         const page = Number(/page size of (\d+) bytes/.exec(stdout)?.[1]);
+         const pages = ["free", "inactive", "speculative"].reduce((n, name) => n + Number(new RegExp(`Pages ${name}:\\s+(\\d+)`).exec(stdout)?.[1] ?? 0), 0);
+         if (!(page > 0))
+diff --git a/dist/platform/cmdline.js b/dist/platform/cmdline.js
+index 5a08a1c..62870cc 100644
+--- a/dist/platform/cmdline.js
++++ b/dist/platform/cmdline.js
+@@ -10,7 +10,7 @@ export async function commandLine(pid, signal) {
+         if (process.platform === "linux")
+             return (await readFile(`/proc/${pid}/cmdline`, { encoding: "utf8", signal })).replace(/\0/g, " ").trimEnd().slice(0, 200);
+         if (process.platform === "darwin")
+-            return (await exec(PS, ["-o", "command=", "-p", String(pid)], { signal, timeout: 450, maxBuffer: 1024 * 1024 })).stdout.trim().slice(0, 200);
++            return (await exec(PS, ["-o", "command=", "-p", String(pid)], { signal, timeout: 450, maxBuffer: 1024 * 1024, windowsHide: true })).stdout.trim().slice(0, 200);
+         if (process.platform === "win32")
+             return winCommandLine(pid, signal);
+     }
+diff --git a/dist/platform/command.js b/dist/platform/command.js
+index c73b217..1cf8e9a 100644
+--- a/dist/platform/command.js
++++ b/dist/platform/command.js
+@@ -198,7 +198,7 @@ export async function spawnCommand(spec) {
+         const wrapped = spec.limits && process.platform === "linux"
+             ? wrapLinuxScope(spec.exec ?? `cmd-${Date.now()}`, "/bin/sh", baseArgs, spec.limits, probeKernelLimits({ platform: "linux", env: spec.env, kind: "command" }))
+             : { command: "/bin/sh", args: baseArgs };
+-        const child = spawn(wrapped.command, wrapped.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", fd, fd] });
++        const child = spawn(wrapped.command, wrapped.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
+         const exited = new Promise(resolve => { child.once("exit", () => resolve()); child.once("error", () => resolve()); });
+         await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+         child.unref();
+diff --git a/dist/platform/containment.js b/dist/platform/containment.js
+index e1b37b5..d88c1b9 100644
+--- a/dist/platform/containment.js
++++ b/dist/platform/containment.js
+@@ -28,7 +28,7 @@ export class Containment {
+     async spawn(spec) {
+         const child = spawn(spec.command, spec.args, { cwd: spec.cwd, shell: spec.shell,
+             ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+-            env: { ...process.env, ...spec.env, DSA_EXEC: spec.exec }, stdio: "pipe" });
++            env: { ...process.env, ...spec.env, DSA_EXEC: spec.exec }, stdio: "pipe", windowsHide: true });
+         // Buffer output immediately: Node drains child pipes on exit, even while
+         // identity capture is pending and the caller has not received the streams.
+         const stdout = child.stdout.pipe(new PassThrough());
+diff --git a/dist/platform/launch.js b/dist/platform/launch.js
+index 6eaf8be..964fdd7 100644
+--- a/dist/platform/launch.js
++++ b/dist/platform/launch.js
+@@ -245,7 +245,7 @@ const PROBE_TIMEOUT_MS = 3000;
+ export const runProbe = (command, args, { env, timeoutMs }) => new Promise(resolve => {
+     let child;
+     try {
+-        child = spawn(command, args, { env, stdio: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
++        child = spawn(command, args, { env, stdio: "ignore", timeout: timeoutMs, killSignal: "SIGKILL", windowsHide: true });
+     }
+     catch {
+         resolve(false);
+diff --git a/dist/platform/limits.js b/dist/platform/limits.js
+index 0223cd0..b93cb54 100644
+--- a/dist/platform/limits.js
++++ b/dist/platform/limits.js
+@@ -180,11 +180,11 @@ export async function checkLinuxScopeOom(unit, env = process.env) {
+     if (!systemctl)
+         return false;
+     try {
+-        const { stdout } = await exec(systemctl, ["--user", "show", "-p", "Result", "-p", "ActiveState", unit], { env, timeout: 1500 });
++        const { stdout } = await exec(systemctl, ["--user", "show", "-p", "Result", "-p", "ActiveState", unit], { env, timeout: 1500, windowsHide: true });
+         const result = /^Result=(.*)$/m.exec(stdout)?.[1]?.trim();
+         const active = /^ActiveState=(.*)$/m.exec(stdout)?.[1]?.trim();
+         if (active === "failed" || result === "oom-kill") {
+-            await exec(systemctl, ["--user", "reset-failed", unit], { env, timeout: 1500 }).catch(() => { });
++            await exec(systemctl, ["--user", "reset-failed", unit], { env, timeout: 1500, windowsHide: true }).catch(() => { });
+         }
+         return result === "oom-kill";
+     }
+diff --git a/dist/platform/proctable.js b/dist/platform/proctable.js
+index dcc2543..fb81349 100644
+--- a/dist/platform/proctable.js
++++ b/dist/platform/proctable.js
+@@ -50,7 +50,7 @@ export async function captureStart(pid) {
+     }
+     if (process.platform === "darwin") {
+         try {
+-            const { stdout } = await exec(PS, ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" }, timeout: 2000 });
++            const { stdout } = await exec(PS, ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" }, timeout: 2000, windowsHide: true });
+             return stdout.trim().replace(/\s+/g, " ");
+         }
+         catch (error) {
+@@ -86,5 +86,5 @@ export class ProcessTable {
+         // The whole table with environments is large; 2 s proved too short on loaded macOS machines.
+-        { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024 })).stdout);
++        { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })).stdout);
+         this.winRows = options.winRows ?? (() => winProcessRows());
+     }
+     /** Synchronous liveness for lease readers. Unlike execution tracking, hold tags are reread after each exec. Windows
+@@ -102,7 +102,7 @@ export class ProcessTable {
+         }
+         if (this.platform === "darwin") {
+             try {
+-                return this.mac(execFileSync(PS, ["-axEww", "-o", "pid=,ppid=,lstart=,time=,stat=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 1000, maxBuffer: 32 * 1024 * 1024 }), new Set([tag]))
++                return this.mac(execFileSync(PS, ["-axEww", "-o", "pid=,ppid=,lstart=,time=,stat=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 1000, maxBuffer: 32 * 1024 * 1024, windowsHide: true }), new Set([tag]))
+                     .filter(p => p.tag === tag);
+             }
+             catch {
+@@ -175,13 +175,13 @@ export class ProcessTable {
+             return this.ps();
+         if (this.platform !== "linux")
+             throw new Error(`C2 capability unavailable: ${this.platform}`);
+-        this.ticks ??= exec("getconf", ["CLK_TCK"], { timeout: 2000 }).then(({ stdout }) => {
++        this.ticks ??= exec("getconf", ["CLK_TCK"], { timeout: 2000, windowsHide: true }).then(({ stdout }) => {
+             const value = Number(stdout.trim());
+             if (!(value > 0))
+                 throw new Error("C2: invalid CLK_TCK");
+             return value;
+         });
+-        this.pageSize ??= exec("getconf", ["PAGESIZE"], { timeout: 2000 }).then(({ stdout }) => {
++        this.pageSize ??= exec("getconf", ["PAGESIZE"], { timeout: 2000, windowsHide: true }).then(({ stdout }) => {
+             const value = Number(stdout.trim());
+             return value > 0 ? value : 4096;
+         }).catch(() => 4096);

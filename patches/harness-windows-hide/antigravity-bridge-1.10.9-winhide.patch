@@ -1,0 +1,105 @@
+diff --git a/extensions/index.ts b/extensions/index.ts
+index 4a83b88..9d5b4a9 100644
+--- a/extensions/index.ts
++++ b/extensions/index.ts
+@@ -1551,7 +1551,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
+ 						ui?.notify(`no file-open handler for ${process.platform}; the file is at ${artifact.absolutePath}`, "warning");
+ 						return;
+ 					}
+-					spawn(openCmd.cmd, [artifact.absolutePath], { detached: true, stdio: "ignore", shell: false }).unref();
++					spawn(openCmd.cmd, [artifact.absolutePath], { detached: true, stdio: "ignore", shell: false, windowsHide: true }).unref();
+ 					ui?.notify(`opened ${artifact.name}`, "info");
+ 					return;
+ 				}
+@@ -1581,7 +1581,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
+ 							ui.notify(`no file-open handler for ${process.platform}.`, "warning");
+ 							continue;
+ 						}
+-						spawn(openCmd.cmd, [action.artifact.absolutePath], { detached: true, stdio: "ignore", shell: false }).unref();
++						spawn(openCmd.cmd, [action.artifact.absolutePath], { detached: true, stdio: "ignore", shell: false, windowsHide: true }).unref();
+ 					}
+ 					break;
+ 				}
+diff --git a/src/agy-version.ts b/src/agy-version.ts
+index faaab19..86fcb8e 100644
+--- a/src/agy-version.ts
++++ b/src/agy-version.ts
+@@ -99,7 +99,7 @@ export function checkAgyCliVersion(binary: string = "agy"): Promise<AgyVersionCh
+ 		};
+ 		let proc: ReturnType<typeof spawn>;
+ 		try {
+-			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false });
++			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
+ 		} catch {
+ 			finish({ status: "unavailable", raw: "" });
+ 			return;
+@@ -230,6 +230,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
+ 			proc = spawn(binary, ["--gemini_dir", tmp, "--version"], {
+ 				stdio: ["ignore", "pipe", "pipe"],
+ 				shell: false,
++				windowsHide: true,
+ 				env: opts.env ? { ...process.env, ...opts.env } : process.env,
+ 			});
+ 		} catch {
+diff --git a/src/ask-tool.ts b/src/ask-tool.ts
+index ad92c79..0d5ca05 100644
+--- a/src/ask-tool.ts
++++ b/src/ask-tool.ts
+@@ -249,6 +249,7 @@ async function runAgyProcess(o: {
+ 				stdio: ["ignore", "pipe", "pipe"],
+ 				shell: false,
+ 				detached: true,
++				windowsHide: true,
+ 			});
+ 			proc.stdout?.setEncoding("utf8");
+ 			proc.stderr?.setEncoding("utf8");
+diff --git a/src/diff-render.ts b/src/diff-render.ts
+index dea57f8..7869c73 100644
+--- a/src/diff-render.ts
++++ b/src/diff-render.ts
+@@ -36,6 +36,7 @@ export function createExecGitOps(): GitOps {
+ 				cwd,
+ 				encoding: "utf-8",
+ 				stdio: ["ignore", "pipe", "ignore"],
++				windowsHide: true,
+ 			});
+ 		} catch {
+ 			return null;
+diff --git a/src/models.ts b/src/models.ts
+index 1794e42..b519bc7 100644
+--- a/src/models.ts
++++ b/src/models.ts
+@@ -140,6 +140,7 @@ export async function spawnAgyRaw(
+ 			const proc = spawn(binary, args, {
+ 				stdio: ["ignore", "pipe", "ignore"],
+ 				shell: false,
++				windowsHide: true,
+ 			});
+ 			proc.stdout?.setEncoding("utf8");
+ 			let out = "";
+diff --git a/src/patch-cleanup.ts b/src/patch-cleanup.ts
+index 78354d0..e0ab861 100644
+--- a/src/patch-cleanup.ts
++++ b/src/patch-cleanup.ts
+@@ -284,7 +284,7 @@ function candidateFromResolve(): string | null {
+ /** Candidate from `npm root -g`. */
+ function candidateFromNpmGlobal(): string | null {
+ 	try {
+-		const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
++		const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+ 		return path.join(root, PACKAGE_NAME);
+ 	} catch {
+ 		return null;
+diff --git a/src/tasks.ts b/src/tasks.ts
+index 20a2a21..f1886eb 100644
+--- a/src/tasks.ts
++++ b/src/tasks.ts
+@@ -120,7 +120,7 @@ async function defaultSpawnRaw(
+ 	capBytes: number,
+ ): Promise<string> {
+ 	return new Promise<string>((resolve, reject) => {
+-		const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
++		const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+ 		let out = "";
+ 		let settled = false;
+ 		const done = (fn: () => void) => {
