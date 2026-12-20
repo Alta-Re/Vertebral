@@ -52,20 +52,21 @@ const QWEN_PROVIDERS = {
 };
 
 const TEXT_MODELS = [
-	"MiniMax-M2.5",
 	"deepseek-v4-pro",
-	"glm-5",
 	"glm-5.1",
 	"glm-5.2",
-	"kimi-k2.5",
+	"glm-5.3",
+	"glm-5.4",
 	"kimi-k2.6",
 	"kimi-k2.7-code",
+	"kimi-k3.1-pro",
 	"qwen3.6-flash",
 	"qwen3.6-plus",
 	"qwen3.7-max",
 	"qwen3.7-plus",
 	"qwen3.8-flash",
 	"qwen3.8-max",
+	"qwen4-max",
 ];
 
 const INDIVIDUAL_TEXT_MODELS = [
@@ -88,18 +89,20 @@ const IMAGE_MODELS = ["qwen-image-2.0", "qwen-image-2.0-pro", "wan2.7-image", "w
 
 const QWEN_THINKING_MODELS = [
 	"deepseek-v4-pro",
-	"glm-5",
 	"glm-5.1",
 	"glm-5.2",
-	"kimi-k2.5",
+	"glm-5.3",
+	"glm-5.4",
 	"kimi-k2.6",
 	"kimi-k2.7-code",
+	"kimi-k3.1-pro",
 	"qwen3.6-flash",
 	"qwen3.6-plus",
 	"qwen3.7-max",
 	"qwen3.7-plus",
 	"qwen3.8-flash",
 	"qwen3.8-max",
+	"qwen4-max",
 ] as const;
 
 type QwenTokenPlanProvider =
@@ -117,10 +120,10 @@ const QWEN_THINKING_MODEL_CASES: QwenTokenPlanModelCase[] = [
 	...INDIVIDUAL_TEXT_MODELS.map((modelId) => ({ provider: "qwen-token-plan-individual-cn" as const, modelId })),
 ];
 
-const QWEN_REASONING_EFFORT_MODELS = ["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"] as const;
+const QWEN_REASONING_EFFORT_MODELS = ["deepseek-v4-pro", "glm-5.1", "glm-5.2", "glm-5.3", "glm-5.4"] as const;
 const QWEN38_MODELS = ["qwen3.8-flash", "qwen3.8-max"] as const;
 
-const QWEN_LOW_EFFORT_MODELS = new Set(["glm-5.3", "deepseek-v4-flash-0731", "deepseek-v4-pro-0813"]);
+const QWEN_LOW_EFFORT_MODELS = new Set(["glm-5.3", "glm-5.4", "deepseek-v4-flash-0731", "deepseek-v4-pro-0813"]);
 
 const QWEN_REASONING_EFFORT_MODEL_CASES: QwenTokenPlanModelCase[] = [
 	...(["qwen-token-plan", "qwen-token-plan-cn"] as const).flatMap((provider) =>
