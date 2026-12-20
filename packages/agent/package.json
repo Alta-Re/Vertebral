@@ -1,6 +1,6 @@
 {
 	"name": "@vertebral/pi-agent-core",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"publishConfig": {
 		"access": "public"
 	},
@@ -26,8 +26,8 @@
 		"prepublishOnly": "npm run build"
 	},
 	"dependencies": {
-		"@vertebral/pi-ai": "0.1.0",
-		"@vertebral/pi-schema": "0.1.0"
+		"@vertebral/pi-ai": "0.1.1",
+		"@vertebral/pi-schema": "0.1.1"
 	},
 	"keywords": [
 		"ai",
