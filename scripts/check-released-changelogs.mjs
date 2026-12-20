@@ -16,7 +16,7 @@ import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 const RELEASED_HEADING = /^## \[\d+\.\d+\.\d+\]/m;
 
-const tag = git(["tag", "--list", "v*.*.*", "--sort=-v:refname"]).split("\n")[0];
+const tag = git(["tag", "--list", "v*.*.*", "--sort=-creatordate"]).split("\n")[0];
 if (!tag) {
 	console.error("No release tag found. Fetch the newest one: git fetch --depth=1 origin refs/tags/<tag>:refs/tags/<tag>");
 	process.exit(1);

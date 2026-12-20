@@ -127,12 +127,11 @@ describe("shareSession", () => {
 		} as never);
 
 		expect(getProvider).not.toHaveBeenCalled();
-		expect(childProcessMocks.spawn).toHaveBeenCalledWith("gh", [
-			"gist",
-			"create",
-			"--public=false",
-			expect.any(String),
-		]);
+		expect(childProcessMocks.spawn).toHaveBeenCalledWith(
+			"gh",
+			["gist", "create", "--public=false", expect.any(String)],
+			expect.objectContaining({ windowsHide: true }),
+		);
 		expect(statuses[0]).toContain("https://pi.dev/session/#forced-gist");
 	});
 
