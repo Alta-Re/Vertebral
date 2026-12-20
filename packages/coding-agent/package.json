@@ -1,6 +1,6 @@
 {
 	"name": "@vertebral/cli",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"publishConfig": {
 		"access": "public"
 	},
@@ -45,13 +45,13 @@
 		"prepublishOnly": "npm run clean && npm run build"
 	},
 	"dependencies": {
-		"@vertebral/chord": "0.1.1",
-		"@vertebral/pi-agent-core": "0.1.1",
-		"@vertebral/pi-ai": "0.1.1",
-		"@vertebral/pi-codemode": "0.1.1",
-		"@vertebral/pi-durable": "0.1.1",
-		"@vertebral/pi-mcp": "0.1.1",
-		"@vertebral/pi-tui": "0.1.1",
+		"@vertebral/chord": "0.1.2",
+		"@vertebral/pi-agent-core": "0.1.2",
+		"@vertebral/pi-ai": "0.1.2",
+		"@vertebral/pi-codemode": "0.1.2",
+		"@vertebral/pi-durable": "0.1.2",
+		"@vertebral/pi-mcp": "0.1.2",
+		"@vertebral/pi-tui": "0.1.2",
 		"@silvia-odwyer/photon-node": "0.3.4",
 		"brace-expansion": "5.0.12",
 		"chalk": "6.0.0",
