@@ -1,9 +1,9 @@
 diff --git a/dist/compat/durable-session.js b/dist/compat/durable-session.js
 new file mode 100644
-index 0000000..6674740
+index 0000000..d027b44
 --- /dev/null
 +++ b/dist/compat/durable-session.js
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,406 @@
 +import { CT } from "../types.js";
 +
 +const COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
@@ -135,15 +135,39 @@ index 0000000..6674740
 +                let summary = u ? messageText(u.content) : (typeof v.data?.summary === "string" ? v.data.summary : "");
 +                if (summary.startsWith(COMPACTION_SUMMARY_PREFIX) && summary.endsWith(COMPACTION_SUMMARY_SUFFIX))
 +                    summary = summary.slice(COMPACTION_SUMMARY_PREFIX.length, -COMPACTION_SUMMARY_SUFFIX.length);
-+                const head = Number(v.head);
-+                entries.push({
-+                    type: "compaction",
-+                    id,
-+                    summary,
-+                    firstKeptEntryId: Number.isSafeInteger(head) ? `durable-${head}` : id,
-+                    tokensBefore: Number(v.data?.tokensBefore ?? 0),
-+                    ...(ts ? { timestamp: ts } : {}),
-+                });
++                const hasHead = v.head !== undefined && v.head !== null && Number.isSafeInteger(Number(v.head)) && Number(v.head) > 0;
++                if (hasHead) {
++                    entries.push({
++                        type: "compaction",
++                        id,
++                        summary,
++                        firstKeptEntryId: `durable-${Number(v.head)}`,
++                        tokensBefore: Number(v.data?.tokensBefore ?? 0),
++                        ...(ts ? { timestamp: ts } : {}),
++                    });
++                }
++                else if (u) {
++                    const mTs = typeof u.timestamp === "number" && Number.isFinite(u.timestamp) ? new Date(u.timestamp).toISOString() : ts;
++                    entries.push({
++                        type: "message",
++                        id,
++                        ...(mTs ? { timestamp: mTs } : {}),
++                        message: u,
++                    });
++                }
++                else {
++                    entries.push({
++                        type: "message",
++                        id,
++                        ...(ts ? { timestamp: ts } : {}),
++                        message: {
++                            role: "compactionSummary",
++                            summary,
++                            tokensBefore: Number(v.data?.tokensBefore ?? 0),
++                            timestamp: typeof v.data?.timestamp === "number" && Number.isFinite(v.data.timestamp) ? v.data.timestamp : 0,
++                        },
++                    });
++                }
 +                continue;
 +            }
 +            if (kind === "pi.reset") {
@@ -190,15 +214,25 @@ index 0000000..6674740
 +                    continue;
 +                }
 +                if (d.role === "compactionSummary") {
-+                    const head = Number(v.head);
-+                    entries.push({
-+                        type: "compaction",
-+                        id,
-+                        summary: typeof d.summary === "string" ? d.summary : "",
-+                        firstKeptEntryId: Number.isSafeInteger(head) ? `durable-${head}` : id,
-+                        tokensBefore: Number(d.tokensBefore ?? 0),
-+                        ...(ts ? { timestamp: ts } : {}),
-+                    });
++                    const hasHead = v.head !== undefined && v.head !== null && Number.isSafeInteger(Number(v.head)) && Number(v.head) > 0;
++                    if (hasHead) {
++                        entries.push({
++                            type: "compaction",
++                            id,
++                            summary: typeof d.summary === "string" ? d.summary : "",
++                            firstKeptEntryId: `durable-${Number(v.head)}`,
++                            tokensBefore: Number(d.tokensBefore ?? 0),
++                            ...(ts ? { timestamp: ts } : {}),
++                        });
++                    }
++                    else {
++                        entries.push({
++                            type: "message",
++                            id,
++                            ...(ts ? { timestamp: ts } : {}),
++                            message: d,
++                        });
++                    }
 +                    continue;
 +                }
 +                if (d.role === "bashExecution" && !d.excludeFromContext) {
@@ -231,7 +265,7 @@ index 0000000..6674740
 +                });
 +                continue;
 +            }
-+            if ((kind === "pi.user" || kind === "pi.assistant" || kind === "pi.tool-result") && Array.isArray(v.model)) {
++            if ((kind === "pi.user" || kind === "pi.assistant" || kind === "pi.tool-result" || kind === "coding-agent.legacy-message") && Array.isArray(v.model)) {
 +                let pushed = 0;
 +                for (let i = 0; i < v.model.length; i++) {
 +                    const m = v.model[i];
@@ -799,7 +833,7 @@ index d91465e..197cc24 100644
  export function receiptId(entry) {
      const rid = entry.message?.details?.rid ?? (entry.type === "custom_message" ? entry.details?.rid : undefined) ??
 diff --git a/dist/orchestrator/origin.js b/dist/orchestrator/origin.js
-index 1e56178..9dc7657 100644
+index 1e56178..5eacd69 100644
 --- a/dist/orchestrator/origin.js
 +++ b/dist/orchestrator/origin.js
 @@ -7,6 +7,8 @@
@@ -811,7 +845,26 @@ index 1e56178..9dc7657 100644
  /** The dsa receipt marker: an entry whose custom type (in its message or at its own level) names the dsa protocol. */
  const receipt = (e) => String(e.message?.customType ?? e.customType ?? '').startsWith('dsa-');
  /** The 1.2 pin rule (uncompacted branches keep it byte for byte): message and model_change entries that are not
-@@ -37,12 +39,31 @@ export function effectiveBranch(branch) {
+@@ -20,10 +22,15 @@ export const FORK_ENTRY_TYPES = new Set(['message', 'model_change', 'custom_mess
+ /** Whether prepareFork copies a pinned origin entry into the child session. */
+ export const forkEntry = (e) => FORK_ENTRY_TYPES.has(e.type) && !receipt(e);
+ /** FC1: the entries of a root-to-leaf branch that the fork pins, in branch order. */
+-export function effectiveBranch(branch) {
++export function effectiveBranch(branch, options) {
+     const latest = branch.findLastIndex(e => e.type === 'compaction');
+-    if (latest < 0)
+-        return branch.filter(plain);
++    if (latest < 0) {
++        if (!options?.preserveEdits)
++            return branch.filter(plain);
++        const kept = branch.filter(e => plain(e) || (e.type === 'context_edit' && !receipt(e)));
++        const ids = new Set(kept.filter(e => e.type !== 'context_edit').map(e => e.id));
++        return kept.filter(e => e.type !== 'context_edit' || ids.has(e.targetId));
++    }
+     const compaction = branch[latest];
+     const first = branch.findIndex((e, i) => i < latest && e.id === compaction.firstKeptEntryId);
+     const kept = first < 0 ? [] : branch.slice(first, latest).filter(e => contextual(e) && !(e.type === 'message' && e.message?.role === 'system'));
+@@ -37,12 +44,31 @@ export function effectiveBranch(branch) {
  }
  /** P33, FC1: Capture the selected branch's effective context before admission and exclude extension receipts. */
  export async function pinOrigin(origin) {
@@ -846,6 +899,13 @@ index 1e56178..9dc7657 100644
      const branch = [], seen = new Set();
      while (id) {
          if (seen.has(id))
+@@ -54,5 +80,5 @@ export async function pinOrigin(origin) {
+         branch.unshift(entry);
+         id = entry.parentId ?? undefined;
+     }
+-    return [header, ...effectiveBranch(branch)].map(e => JSON.stringify(e)).join('\n') + '\n';
++    return [header, ...effectiveBranch(branch, loc ? { preserveEdits: true } : undefined)].map(e => JSON.stringify(e)).join('\n') + '\n';
+ }
 diff --git a/dist/ui/session.js b/dist/ui/session.js
 index 4a9e2c5..c30190c 100644
 --- a/dist/ui/session.js

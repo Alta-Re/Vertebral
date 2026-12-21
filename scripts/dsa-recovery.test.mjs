@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { convertToLlm } from "../packages/coding-agent/src/core/messages.ts";
+import { buildSessionContext, parseSessionEntries } from "../packages/coding-agent/src/core/session-manager.ts";
 import { RECOVERY_PATCHES, TARGET_PACKAGE } from "./apply-dsa-recovery-patches.mjs";
 
 const applicatorScript = fileURLToPath(new URL("./apply-dsa-recovery-patches.mjs", import.meta.url));
@@ -211,10 +213,10 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 	const pkg = await ensurePatchedVendor();
 	const { readSessionState, evidence, forgetSession } = await importPatched("dist/orchestrator/executor/session.js");
 	const { SessionTail } = await importPatched("dist/ui/session.js");
-	const { pinOrigin } = await importPatched("dist/orchestrator/origin.js");
+	const { pinOrigin, effectiveBranch } = await importPatched("dist/orchestrator/origin.js");
 	const { configProblem, orchestratorSettings } = await importPatched("dist/orchestrator/config.js");
 	const { workerProfileEnv } = await importPatched("dist/orchestrator/executor/index.js");
-	const { prepareWorktree, cleanWorktree } = await importPatched("dist/orchestrator/executor/effects/prepare.js");
+	const { prepareWorktree, cleanWorktree, prepareFork } = await importPatched("dist/orchestrator/executor/effects/prepare.js");
 	const { Containment } = await importPatched("dist/platform/containment.js");
 	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
 	const { runProbe } = await importPatched("dist/platform/launch.js");
@@ -398,7 +400,133 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 	await assert.rejects(() => pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:999" }), /Missing origin branch entry/);
 	forgetSession(compactedSession);
 
-	// Plain flat upstream session still works identically AND rejects an unresolvable explicit leafId.
+	// Helper: materialize pinned origin through real prepareFork() and reconstruct the child's LLM context via Vertebral's buildSessionContext + convertToLlm.
+	const reconstructForkedContext = async (pinnedText, tag) => {
+		const pinnedPath = join(home, `pinned-${tag}.jsonl`);
+		const childPath = join(home, `forked-${tag}.jsonl`);
+		await writeFile(pinnedPath, pinnedText, "utf8");
+		const fj = await openJournal(join(home, `fork-${tag}.journal.jsonl`));
+		try {
+			await prepareFork(
+				{
+					wid: "01MA6FRK000000000000000001",
+					key: tag,
+					gen: 1,
+					callId: `01MA6FRK000000000000000001@1/${tag}@1`,
+					spec: { context: "fork" },
+					originSession: pinnedPath,
+					journal: fj,
+				},
+				home,
+				childPath,
+			);
+		} finally {
+			await fj.close();
+		}
+		const childText = await readFile(childPath, "utf8");
+		const parsed = parseSessionEntries(childText).filter((e) => e.type !== "session");
+		const ctx = buildSessionContext(parsed);
+		const llmMessages = convertToLlm(ctx.messages);
+		const msgText = (m) => {
+			if (typeof m.content === "string") return m.content;
+			if (Array.isArray(m.content)) return m.content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("");
+			if (typeof m.summary === "string") return m.summary;
+			return "";
+		};
+		return {
+			childText,
+			entries: parsed,
+			messages: ctx.messages,
+			llmMessages,
+			llmTexts: llmMessages.map(msgText),
+		};
+	};
+
+	// P1 regression (uncompacted durable context_edit): native omit and replace edits on an UNCOMPACTED durable branch
+	// must survive pinOrigin -> prepareFork and take effect in the reconstructed context without changing flat-session behavior.
+	const uncompactedEditDir = join(home, "durable-uncompacted-edits");
+	await mkdir(uncompactedEditDir, { recursive: true });
+	const uncompactedEditSession = join(home, "uncompacted-edits-session.jsonl");
+	await writeFile(
+		uncompactedEditSession,
+		[
+			JSON.stringify({ type: "session", version: 3, id: "s-edit", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st-edit", active: 1, branches: [1], directory: uncompactedEditDir } }),
+			JSON.stringify({ type: "custom", id: "ue1", parentId: null, timestamp: "2026-12-21T00:00:01.000Z", customType: CT.exec, data: { exec: execId } }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	await writeFile(
+		join(uncompactedEditDir, "main.jsonl"),
+		[
+			JSON.stringify({ format: 1, type: "commit", seq: 1, writes: [{ type: "conversation", value: { id: 1 } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 2, writes: [{ type: "entry", value: { id: 1, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "secret-omitted-message", timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 3, writes: [{ type: "entry", value: { id: 2, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "original-reply-to-replace" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 4, writes: [{ type: "entry", value: { id: 3, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "kept-uncompacted-followup", timestamp: Date.parse("2026-12-21T00:00:04.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 5, writes: [{ type: "entry", value: { id: 4, conversationId: 1, kind: "coding-agent.context-edit", edits: [{ action: "omit", target: 1 }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 5, conversationId: 1, kind: "coding-agent.context-edit", edits: [{ action: "replace", target: 2, messages: [{ role: "assistant", content: [{ type: "text", text: "redacted-replacement-reply" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:05.000Z") }] }] } }] }),
+			// Inapplicable edit targeting a non-existent entry must not be carried into the pinned fork.
+			JSON.stringify({ format: 1, type: "commit", seq: 7, writes: [{ type: "entry", value: { id: 6, conversationId: 1, kind: "coding-agent.context-edit", edits: [{ action: "omit", target: 999 }] } }] }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+
+	// Fork pinned directly at the omit marker (durable:st-edit:4): reconstructed context must NOT contain the omitted message.
+	const pinnedAtOmit = await pinOrigin({ sessionFile: uncompactedEditSession, leafId: "durable:st-edit:4" });
+	const ctxAtOmit = await reconstructForkedContext(pinnedAtOmit, "uncompacted-omit");
+	assert.equal(ctxAtOmit.llmTexts.some((t) => t.includes("secret-omitted-message")), false, "fork pinned at uncompacted omit marker must not restore omitted message");
+	assert.ok(ctxAtOmit.llmTexts.some((t) => t.includes("original-reply-to-replace")), "non-omitted reply must remain in context");
+	assert.ok(ctxAtOmit.llmTexts.some((t) => t.includes("kept-uncompacted-followup")), "later unomitted turn must remain in context");
+
+	// Fork at latest leaf (including omit + replace + inapplicable edit): omitted gone, replaced applied, inapplicable edit dropped.
+	const pinnedAllEdits = await pinOrigin({ sessionFile: uncompactedEditSession });
+	assert.doesNotMatch(pinnedAllEdits, /durable-999/, "inapplicable context_edit targeting absent entry must be dropped");
+	const ctxAllEdits = await reconstructForkedContext(pinnedAllEdits, "uncompacted-all-edits");
+	assert.equal(ctxAllEdits.llmTexts.some((t) => t.includes("secret-omitted-message")), false, "omitted message must stay absent from reconstructed context");
+	assert.equal(ctxAllEdits.llmTexts.some((t) => t.includes("original-reply-to-replace")), false, "replaced message original text must not appear in reconstructed context");
+	assert.ok(ctxAllEdits.llmTexts.some((t) => t.includes("redacted-replacement-reply")), "replacement text must appear in reconstructed context");
+	assert.ok(ctxAllEdits.llmTexts.some((t) => t.includes("kept-uncompacted-followup")), "unmodified turn must remain in reconstructed context");
+	forgetSession(uncompactedEditSession);
+
+	// P1 regression (imported headless compactionSummary): importer writes compactionSummary without a native `head`
+	// alongside preceding legacy messages (`coding-agent.legacy-message`). Projecting it as a message contribution
+	// preserves all preceding messages, the summary contribution, and following messages in reconstructed context.
+	const importedDir = join(home, "durable-imported-summary");
+	await mkdir(importedDir, { recursive: true });
+	const importedSession = join(home, "imported-summary-session.jsonl");
+	await writeFile(
+		importedSession,
+		[
+			JSON.stringify({ type: "session", version: 3, id: "s-imp", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st-imp", active: 1, branches: [1], directory: importedDir } }),
+			JSON.stringify({ type: "custom", id: "im1", parentId: null, timestamp: "2026-12-21T00:00:01.000Z", customType: CT.exec, data: { exec: execId } }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	await writeFile(
+		join(importedDir, "main.jsonl"),
+		[
+			JSON.stringify({ format: 1, type: "commit", seq: 1, writes: [{ type: "conversation", value: { id: 1 } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 2, writes: [{ type: "entry", value: { id: 1, conversationId: 1, kind: "coding-agent.legacy-message", model: [{ role: "user", content: "legacy-preceding-user", timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 3, writes: [{ type: "entry", value: { id: 2, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "preceding-assistant-turn" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
+			// Exact shape produced by packages/coding-agent/src/core/durable/host.ts openRoot() importer: no `head`.
+			JSON.stringify({ format: 1, type: "commit", seq: 4, writes: [{ type: "entry", value: { id: 3, conversationId: 1, kind: "coding-agent.custom", data: { role: "compactionSummary", summary: "imported-legacy-summary", tokensBefore: 4200, timestamp: Date.parse("2026-12-21T00:00:04.000Z") }, model: [{ role: "user", content: [{ type: "text", text: `${compactionPrefix}imported-legacy-summary${compactionSuffix}` }], timestamp: Date.parse("2026-12-21T00:00:04.000Z") }] } }] }),
+			// Headless pi.compaction (no `head`) must likewise project as a message contribution, not a self-pointing cutoff.
+			JSON.stringify({ format: 1, type: "commit", seq: 5, writes: [{ type: "entry", value: { id: 4, conversationId: 1, kind: "pi.compaction", model: [{ role: "user", content: `${compactionPrefix}headless-pi-summary${compactionSuffix}`, timestamp: Date.parse("2026-12-21T00:00:05.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 5, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "following-user-turn", timestamp: Date.parse("2026-12-21T00:00:06.000Z") }] } }] }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	const pinnedImported = await pinOrigin({ sessionFile: importedSession });
+	assert.doesNotMatch(pinnedImported, /"type":"compaction"/, "headless summaries must not emit a compaction cutoff marker");
+	const ctxImported = await reconstructForkedContext(pinnedImported, "imported-headless-summary");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("legacy-preceding-user")), "preceding legacy user message must not be truncated");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("preceding-assistant-turn")), "preceding assistant message must not be truncated");
+	assert.ok(ctxImported.messages.some((m) => m.role === "compactionSummary" && m.summary === "imported-legacy-summary"), "imported compactionSummary must survive as message contribution");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("imported-legacy-summary")), "imported summary text must appear in reconstructed LLM context");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("headless-pi-summary")), "headless pi.compaction summary must appear in reconstructed LLM context");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("following-user-turn")), "following message must remain in reconstructed LLM context");
+	forgetSession(importedSession);
+
+	// Plain flat upstream session still works identically (including uncompacted 1.2 pin rule dropping context_edit) AND rejects an unresolvable explicit leafId.
 	const flatSession = join(home, "flat-session.jsonl");
 	await writeFile(
 		flatSession,
@@ -406,12 +534,23 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 			JSON.stringify({ type: "session", version: 3, id: "f1", timestamp: "2026-12-21T00:00:00.000Z" }),
 			JSON.stringify({ type: "custom", id: "c1", parentId: null, customType: CT.exec, data: { exec: execId } }),
 			JSON.stringify({ type: "message", id: "m1", parentId: "c1", message: { role: "assistant", content: [{ type: "text", text: "flat answer" }], stopReason: "stop" } }),
+			JSON.stringify({ type: "context_edit", id: "fe1", parentId: "m1", targetId: "m1", replacement: null }),
 		].join("\n") + "\n",
 		"utf8",
 	);
 	const flatState = await readSessionState(flatSession);
 	assert.equal(evidence(flatState.entries, execId).text, "flat answer");
-	assert.match(await pinOrigin({ sessionFile: flatSession, leafId: "m1" }), /flat answer/);
+	const pinnedFlat = await pinOrigin({ sessionFile: flatSession, leafId: "fe1" });
+	assert.match(pinnedFlat, /flat answer/);
+	assert.doesNotMatch(pinnedFlat, /"type":"context_edit"/, "uncompacted flat session must preserve upstream 1.2 pin rule unchanged");
+	assert.equal(
+		effectiveBranch([
+			{ type: "message", id: "m1", message: { role: "user", content: "hi" } },
+			{ type: "context_edit", id: "fe1", targetId: "m1", replacement: null },
+		]).some((e) => e.type === "context_edit"),
+		false,
+		"direct effectiveBranch() without durable option must keep 1.2 behavior unchanged",
+	);
 	await assert.rejects(() => pinOrigin({ sessionFile: flatSession, leafId: "missing-flat-leaf" }), /Missing origin branch entry/);
 	forgetSession(flatSession);
 
@@ -1594,6 +1733,200 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await naExec.shutdown();
 		await naJournal.close();
 		await naOrch.close();
+	}
+
+	// Case G3 (P0 regression): inactive orphan stop/retry race with slot release and stop-intent commit paused independently.
+	// Subcase A: stop() arrives while orphan's slot release is committing; slot release finishes and retry removes orphan from
+	// tracking before stop-intent commits -> stop() MUST still seal `stopped` and release the writer lock via the shared path.
+	{
+		const raceHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-stop-orphan-race-a-"));
+		t.after(() => rm(raceHome, { recursive: true, force: true }));
+		const raceRepo = join(raceHome, "repo");
+		await mkdir(raceRepo, { recursive: true });
+		const raceWid = "01MA6RCE000000000000000001";
+		const raceCall = `${raceWid}@1/k@1`;
+		const raceOrphan = `${raceCall}#1.1`;
+		const raceOrch = await openJournal(orchLedger(raceHome));
+		await raceOrch.append("created", { rid: "rrce1", wid: raceWid, origin: "main:s1" });
+		await raceOrch.append("hold", { pool: "memory", slot: 0, exec: raceOrphan });
+		await raceOrch.append("writer-hold", { root: raceRepo, call: raceCall });
+		const raceJournal = await openJournal(journalPath(raceHome, raceWid));
+		await raceJournal.append("wf-created", { rid: "rrce1", origin: "main:s1", cwd: raceRepo, revision: 1 });
+		await raceJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fprce1" });
+
+		let releaseEntered;
+		const releasePaused = new Promise((r) => { releaseEntered = r; });
+		let allowRelease;
+		const waitRelease = new Promise((r) => { allowRelease = r; });
+		const origOrchAppend = raceOrch.append.bind(raceOrch);
+		raceOrch.append = async (type, payload) => {
+			if (type === "release" && payload?.exec === raceOrphan) {
+				releaseEntered();
+				await waitRelease;
+			}
+			return origOrchAppend(type, payload);
+		};
+
+		let stopIntentEntered;
+		const stopIntentPaused = new Promise((r) => { stopIntentEntered = r; });
+		let allowStopIntent;
+		const waitStopIntent = new Promise((r) => { allowStopIntent = r; });
+		const origJournalAppend = raceJournal.append.bind(raceJournal);
+		raceJournal.append = async (type, payload) => {
+			if (type === "stop-intent" && payload?.call === raceCall) {
+				stopIntentEntered();
+				await waitStopIntent;
+			}
+			return origJournalAppend(type, payload);
+		};
+
+		let raceFail = true;
+		const raceExec = createExecutor(
+			{ home: raceHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: raceOrch },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) { if (execId === raceOrphan && raceFail) throw new Error("Fence timeout: race orphan"); },
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(() => raceExec.shutdown());
+		await raceExec.recover(raceWid, raceJournal, { batch: true });
+		await raceExec.finishRecovery();
+
+		// Let orphan retry fence raceOrphan and pause right while slot release is committing.
+		raceFail = false;
+		await releasePaused;
+		assert.ok(raceJournal.entries().some((e) => e.type === "fenced" && e.exec === raceOrphan), "orphan fence must be committed before release");
+		assert.equal(foldLedger(emptyLedger(), raceOrch.entries()).writers.get(raceRepo)?.call, raceCall);
+
+		// Call stop() while slot release is still paused, then unpause slot release so retry removes orphan BEFORE stop-intent commits.
+		const stopPromise = raceExec.stop({ wid: raceWid, callId: raceCall });
+		await new Promise((r) => setTimeout(r, 20));
+		allowRelease();
+		await stopIntentPaused;
+		// Let retryOrphans() finish removing raceOrphan from orphanFailing while stop-intent is still paused.
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(raceJournal.entries().some((e) => e.type === "stop-intent" && e.call === raceCall), false, "stop-intent must still be paused");
+		assert.equal(raceJournal.entries().some((e) => e.type === "sealed" && e.call === raceCall), false, "call must not seal before stop-intent commits");
+		assert.equal(foldLedger(emptyLedger(), raceOrch.entries()).writers.get(raceRepo)?.call, raceCall, "writer lock must still be held before seal");
+
+		// Now commit stop-intent: stop() must seal `stopped` via the shared path and release the writer lock.
+		allowStopIntent();
+		await stopPromise;
+		assert.ok(raceJournal.entries().some((e) => e.type === "stop-intent" && e.call === raceCall));
+		assert.equal(raceJournal.entries().find((e) => e.type === "sealed" && e.call === raceCall)?.result?.status, "stopped", "stop() must seal inactive orphan after late stop-intent commit");
+		assert.ok(raceJournal.entries().some((e) => e.type === "exec" && e.exec === `${raceCall}#1.2`));
+		assert.ok(raceJournal.entries().some((e) => e.type === "fenced" && e.exec === `${raceCall}#1.2`));
+		assert.equal(holdings(foldLedger(emptyLedger(), raceOrch.entries())).filter((h) => h.exec === raceOrphan).length, 0);
+		assert.equal(foldLedger(emptyLedger(), raceOrch.entries()).writers.has(raceRepo), false, "writer lock must be released once sealed stopped");
+
+		await raceExec.shutdown();
+		await raceJournal.close();
+		await raceOrch.close();
+	}
+
+	// Subcase B (reverse interleaving): stop-intent commits while orphan fence is in flight and slot release is paused independently ->
+	// stop() returns without premature sealing, and once slot release commits the orphan retry seals `stopped` and releases the writer lock.
+	{
+		const race2Home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-stop-orphan-race-b-"));
+		t.after(() => rm(race2Home, { recursive: true, force: true }));
+		const race2Repo = join(race2Home, "repo");
+		await mkdir(race2Repo, { recursive: true });
+		const race2Wid = "01MA6RCB000000000000000002";
+		const race2Call = `${race2Wid}@1/k@1`;
+		const race2Orphan = `${race2Call}#1.1`;
+		const race2Orch = await openJournal(orchLedger(race2Home));
+		await race2Orch.append("created", { rid: "rrce2", wid: race2Wid, origin: "main:s1" });
+		await race2Orch.append("hold", { pool: "memory", slot: 0, exec: race2Orphan });
+		await race2Orch.append("writer-hold", { root: race2Repo, call: race2Call });
+		const race2Journal = await openJournal(journalPath(race2Home, race2Wid));
+		await race2Journal.append("wf-created", { rid: "rrce2", origin: "main:s1", cwd: race2Repo, revision: 1 });
+		await race2Journal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fprce2" });
+
+		let fence2Entered;
+		const fence2Paused = new Promise((r) => { fence2Entered = r; });
+		let allowFence2;
+		const waitFence2 = new Promise((r) => { allowFence2 = r; });
+
+		let release2Entered;
+		const release2Paused = new Promise((r) => { release2Entered = r; });
+		let allowRelease2;
+		const waitRelease2 = new Promise((r) => { allowRelease2 = r; });
+		const origOrch2Append = race2Orch.append.bind(race2Orch);
+		race2Orch.append = async (type, payload) => {
+			if (type === "release" && payload?.exec === race2Orphan) {
+				release2Entered();
+				await waitRelease2;
+			}
+			return origOrch2Append(type, payload);
+		};
+
+		let intent2Entered;
+		const intent2Paused = new Promise((r) => { intent2Entered = r; });
+		let allowIntent2;
+		const waitIntent2 = new Promise((r) => { allowIntent2 = r; });
+		const origJournal2Append = race2Journal.append.bind(race2Journal);
+		race2Journal.append = async (type, payload) => {
+			if (type === "stop-intent" && payload?.call === race2Call) {
+				intent2Entered();
+				await waitIntent2;
+			}
+			return origJournal2Append(type, payload);
+		};
+
+		let fence2Attempts = 0;
+		const race2Exec = createExecutor(
+			{ home: race2Home, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: race2Orch },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) {
+						if (execId === race2Orphan) {
+							fence2Attempts++;
+							if (fence2Attempts === 1) throw new Error("Fence timeout: initial recovery");
+							if (fence2Attempts === 2) {
+								fence2Entered();
+								await waitFence2;
+							}
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(() => race2Exec.shutdown());
+		await race2Exec.recover(race2Wid, race2Journal, { batch: true });
+		await race2Exec.finishRecovery();
+
+		await fence2Paused;
+		const stop2Promise = race2Exec.stop({ wid: race2Wid, callId: race2Call });
+		await intent2Paused;
+		allowIntent2();
+		await stop2Promise;
+		assert.ok(race2Journal.entries().some((e) => e.type === "stop-intent" && e.call === race2Call));
+		assert.equal(race2Journal.entries().some((e) => e.type === "sealed" && e.call === race2Call), false, "must not seal while orphan fence is still in flight");
+		assert.equal(foldLedger(emptyLedger(), race2Orch.entries()).writers.get(race2Repo)?.call, race2Call);
+
+		allowFence2();
+		await release2Paused;
+		assert.equal(race2Journal.entries().some((e) => e.type === "sealed" && e.call === race2Call), false, "must not seal before slot release completes");
+		assert.equal(foldLedger(emptyLedger(), race2Orch.entries()).writers.get(race2Repo)?.call, race2Call);
+
+		allowRelease2();
+		await waitUntil(
+			() => race2Journal.entries().some((e) => e.type === "sealed" && e.call === race2Call && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), race2Orch.entries()).writers.has(race2Repo),
+			3000,
+			15,
+			"orphan retry to seal stopped and release writer lock after slot release unpauses",
+		);
+		assert.equal(holdings(foldLedger(emptyLedger(), race2Orch.entries())).filter((h) => h.exec === race2Orphan).length, 0);
+
+		await race2Exec.shutdown();
+		await race2Journal.close();
+		await race2Orch.close();
 	}
 
 	await wfJournal.close();
