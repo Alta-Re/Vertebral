@@ -1,6 +1,6 @@
 {
 	"name": "@vertebral/pi-durable",
-	"version": "0.1.2",
+	"version": "0.1.3",
 	"publishConfig": {
 		"access": "public"
 	},
@@ -167,11 +167,11 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@vertebral/chord": "0.1.2",
-		"@vertebral/pi-ai": "0.1.2",
-		"@vertebral/pi-codemode": "0.1.2",
-		"@vertebral/pi-schema": "0.1.2",
-		"@vertebral/pi-telemetry": "0.1.2",
+		"@vertebral/chord": "0.1.3",
+		"@vertebral/pi-ai": "0.1.3",
+		"@vertebral/pi-codemode": "0.1.3",
+		"@vertebral/pi-schema": "0.1.3",
+		"@vertebral/pi-telemetry": "0.1.3",
 		"@silvia-odwyer/photon": "0.3.3",
 		"diff": "8.0.4"
 	},

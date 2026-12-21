@@ -1,6 +1,6 @@
 {
 	"name": "@vertebral/pi-env",
-	"version": "0.1.2",
+	"version": "0.1.3",
 	"publishConfig": {
 		"access": "public"
 	},
@@ -48,8 +48,8 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@vertebral/chord": "0.1.2",
-		"@vertebral/pi-durable": "0.1.2"
+		"@vertebral/chord": "0.1.3",
+		"@vertebral/pi-durable": "0.1.3"
 	},
 	"devDependencies": {
 		"vitest": "4.1.12"
