@@ -1,58 +1,88 @@
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 62023d3..48359a9 100644
+index ace4e3f..63b3149 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -335,14 +335,46 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -337,17 +337,70 @@ export default function createExecutor(ledgers, options = {}) {
+     let queue = Promise.resolve(), closed = false;
+     let suspending;
      let sweeping;
++    let orphanSweeping;
      // F1: execs whose fence failed in this process; they are retried only by the sweep.
      const failing = new Set();
 +    // Orphaned holds (with or without an open workflow journal) whose fence failed and must be retried by sweep.
 +    const orphanFailing = new Map();
++    const callFailingFence = (callId) => {
++        for (const id of failing)
++            if (callOf(id) === callId)
++                return id;
++        for (const id of orphanFailing.keys())
++            if (callOf(id) === callId)
++                return id;
++        return undefined;
++    };
      // F2: a sweep error is transient: report it and retry at the next K1; it never blocks dispatch.
      /** The sweep state of settled journals not decoded (recover with `settled`). */
      const seeds = new WeakMap();
++    const retryOrphans = () => {
++        if (orphanSweeping || !orphanFailing.size || closed)
++            return;
++        orphanSweeping = (async () => {
++            for (const [exec, info] of [...orphanFailing]) {
++                if (closed)
++                    break;
++                const j = info?.journal;
++                if (j && j.closed)
++                    continue;
++                try {
++                    if (j)
++                        await fenceAgent(containment, j, exec, tracked(j, exec));
++                    else
++                        await containment.fence(exec, []);
++                    if (j) {
++                        await serial(async () => {
++                            if (j.closed)
++                                return;
++                            if (!has(j, JT.fenced, exec))
++                                await j.append(JT.fenced, { exec, orphan: true });
++                            await resolveFenceAttention(j, exec);
++                        });
++                    }
++                    await release(exec);
++                    failing.delete(exec);
++                    orphanFailing.delete(exec);
++                    if (info?.call)
++                        active.get(info.call)?.wake();
++                    wake();
++                }
++                catch (error) {
++                    console.error(`durable-subagents: orphan fence retry of ${exec} failed: ${String(error)}`);
++                }
++            }
++        })()
++            .catch(error => console.error(`durable-subagents: orphan sweep failed, retrying in K1: ${String(error)}`))
++            .finally(() => { orphanSweeping = undefined; });
++    };
      const sweep = () => {
          if (!sweeping)
--            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
--                // A sweep's own failure never schedules another sweep: the interval is its retry.
--                failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
-+            sweeping = (async () => {
-+                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
-+                    // A sweep's own failure never schedules another sweep: the interval is its retry.
-+                    failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) });
-+                for (const [exec, info] of [...orphanFailing]) {
-+                    if (closed)
-+                        break;
-+                    const j = info?.journal;
-+                    if (j && j.closed)
-+                        continue;
-+                    try {
-+                        if (j)
-+                            await fenceAgent(containment, j, exec, tracked(j, exec));
-+                        else
-+                            await containment.fence(exec, []);
-+                        if (j) {
-+                            await serial(async () => {
-+                                if (j.closed)
-+                                    return;
-+                                if (!has(j, JT.fenced, exec))
-+                                    await j.append(JT.fenced, { exec, orphan: true });
-+                                await resolveFenceAttention(j, exec);
-+                            });
-+                        }
-+                        await release(exec);
-+                        failing.delete(exec);
-+                        orphanFailing.delete(exec);
-+                    }
-+                    catch (error) {
-+                        console.error(`durable-subagents: orphan fence retry of ${exec} failed: ${String(error)}`);
-+                    }
-+                }
-+            })()
+             sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
+                 // A sweep's own failure never schedules another sweep: the interval is its retry.
+                 failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
                  .catch(error => console.error(`durable-subagents: sweep failed, retrying in K1: ${String(error)}`)).finally(() => { sweeping = undefined; });
++        // Run orphan fence retries independently so a stalled or rejected ordinary observer scan never strands holds.
++        retryOrphans();
      };
      const sweepTimer = setInterval(sweep, options.sweepMs ?? 30000);
-@@ -386,6 +418,100 @@ export default function createExecutor(ledgers, options = {}) {
+     sweepTimer.unref();
+@@ -356,7 +409,7 @@ export default function createExecutor(ledgers, options = {}) {
+     // per fence failure that did not come from a sweep, so a probe that keeps failing is retried at the interval, as before.
+     let sweepSoon;
+     const sweepNow = () => {
+-        if (sweepSoon || sweeping || closed)
++        if (sweepSoon || closed || (sweeping && (!orphanFailing.size || orphanSweeping)))
+             return;
+         sweepSoon = setTimeout(() => { sweepSoon = undefined; if (!closed)
+             sweep(); }, 0);
+@@ -390,6 +443,100 @@ export default function createExecutor(ledgers, options = {}) {
              await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
          wake();
      }
@@ -153,7 +183,7 @@ index 62023d3..48359a9 100644
      function tracked(journal, exec) {
          return trackedState(journal, exec).rows;
      }
-@@ -921,13 +1047,13 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -926,13 +1073,13 @@ export default function createExecutor(ledgers, options = {}) {
      }
      const widOf = (exec) => exec.slice(0, exec.indexOf("@"));
      /** Whether `origin` has reached `maxWipPerOrigin` concurrently running (memory-holding) agent executions. */
@@ -169,11 +199,11 @@ index 62023d3..48359a9 100644
                  held++;
          return held >= limit;
      }
-@@ -1002,10 +1128,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1007,10 +1154,12 @@ export default function createExecutor(ledgers, options = {}) {
          const t = a.ticket;
          /** Local pool/slot admission (byte-for-byte identical to 1.7.0 when router, maxRunning & maxWipPerOrigin are absent). Called serially. */
          const admitLocal = async (blocked, tried) => {
-+            if (failing.has(exec))
++            if (failing.has(exec) || callFailingFence(t.callId))
 +                return;
              const maxRunning = settings().maxRunning;
 -            if (maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning)
@@ -184,7 +214,7 @@ index 62023d3..48359a9 100644
                  return;
              const decision = await decide(), pool = decision.pool;
              let models = decision.candidates;
-@@ -1044,8 +1172,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1049,8 +1198,10 @@ export default function createExecutor(ledgers, options = {}) {
                  // The model's own slots on its provider (when `providers.<p>.models[id]` exists) must have room too.
                  const mpool = provider !== undefined ? modelPool(provider, model.id) : "", mlimit = modelLimit(settings().providers, provider, model.id);
                  const mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -197,7 +227,7 @@ index 62023d3..48359a9 100644
                  if (providerFull || modelFull) {
                      if (provider) {
                          if (providerFull)
-@@ -1071,22 +1201,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1076,22 +1227,11 @@ export default function createExecutor(ledgers, options = {}) {
                  }
                  if (!admitted)
                      return;
@@ -224,7 +254,16 @@ index 62023d3..48359a9 100644
                      // After its next try, the first call admitted to a used-up provider is its probe: its first request
                      // either goes through (the provider is available again) or is refused, which uses no quota.
                      if (probe)
-@@ -1197,7 +1316,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1173,6 +1313,8 @@ export default function createExecutor(ledgers, options = {}) {
+             const phase1 = await serial(async () => {
+                 if (interrupted(a) || await workflowReached(t))
+                     return { kind: "stop" };
++                if (failing.has(exec) || callFailingFence(t.callId))
++                    return { kind: "wait" };
+                 if (writer && !await writerAdmit(a, writer))
+                     return { kind: "wait" };
+                 const routerCfg = settings().router;
+@@ -1202,7 +1344,7 @@ export default function createExecutor(ledgers, options = {}) {
                      routerRetry = undefined;
                  }
                  const maxRunning = settings().maxRunning;
@@ -233,11 +272,11 @@ index 62023d3..48359a9 100644
                      mine.blockedOn = new Set();
                      mine.tried = new Map();
                      mine.at = Date.now();
-@@ -1278,12 +1397,14 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1283,12 +1425,14 @@ export default function createExecutor(ledgers, options = {}) {
                      }
                      // route.action === "proceed"
                      try {
-+                        if (failing.has(exec))
++                        if (failing.has(exec) || callFailingFence(t.callId))
 +                            return { kind: "wait" };
                          if (writer && !await writerAdmit(a, writer))
                              return { kind: "wait" };
@@ -250,7 +289,7 @@ index 62023d3..48359a9 100644
                              return { kind: "wait" };
                          const model = route.model, provider = model.provider;
                          const holdSlots = liveRouterCfg.holdProviderSlots === true;
-@@ -1310,8 +1431,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1315,8 +1459,10 @@ export default function createExecutor(ledgers, options = {}) {
                              mpool = modelPool(provider, model.id);
                              mlimit = modelLimit(settings().providers, provider, model.id);
                              mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -263,7 +302,7 @@ index 62023d3..48359a9 100644
                              if (providerFull || modelFull) {
                                  if (providerFull)
                                      blocked.add(provider);
-@@ -1334,22 +1457,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1339,22 +1485,11 @@ export default function createExecutor(ledgers, options = {}) {
                          }
                          if (!admitted)
                              return { kind: "wait" };
@@ -290,7 +329,7 @@ index 62023d3..48359a9 100644
                              if (probe)
                                  await orch.append("provider-probe", { provider, exec });
                          }
-@@ -2384,7 +2496,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2389,7 +2524,7 @@ export default function createExecutor(ledgers, options = {}) {
                  unprepared = String(error);
              }
          if (unprepared !== undefined) {
@@ -299,16 +338,36 @@ index 62023d3..48359a9 100644
              if (!current(journal, t.callId))
                  await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
              await fence(journal, exec, { park: a });
-@@ -2575,7 +2687,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2579,8 +2714,27 @@ export default function createExecutor(ledgers, options = {}) {
+                     await release(exec);
                  }
              }
++            // Park the call until any failing orphan fence for this call has been fenced and released.
++            for (let blockedExec = callFailingFence(t.callId); blockedExec; blockedExec = callFailingFence(t.callId)) {
++                if (interrupted(a))
++                    throw shutdownError();
++                a.parking = blockedExec;
++                for (const fn of a.onPark)
++                    fn();
++                try {
++                    await new Promise(resolve => {
++                        const timer = setTimeout(resolve, config.k?.trackerMs ?? 1000);
++                        const wakeFn = () => { clearTimeout(timer); resolve(); };
++                        a.wake = wakeFn;
++                        waiters.add(wakeFn);
++                    });
++                }
++                finally {
++                    a.parking = undefined;
++                }
++            }
              const previous = exec;
 -            const epoch = previous ? Number(previous.split(".").at(-1)) + 1 : 1;
 +            const epoch = Math.max(previous ? Number(previous.split(".").at(-1)) + 1 : 1, nextExecEpoch(journal, t.callId));
              exec = `${t.callId}#1.${epoch}`;
              await serial(() => journal.append(JT.exec, { exec, call: t.callId }));
              if (interrupted(a)) {
-@@ -3254,6 +3366,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3260,6 +3414,7 @@ export default function createExecutor(ledgers, options = {}) {
              if (options.batch)
                  unfinished.push({ journal, calls: ended });
              else {
@@ -316,7 +375,7 @@ index 62023d3..48359a9 100644
                  await (await outbox).republishPending();
                  await finishCalls(journal, ended);
              }
-@@ -3262,6 +3375,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3268,6 +3423,7 @@ export default function createExecutor(ledgers, options = {}) {
          async finishRecovery() {
              const batch = unfinished.splice(0);
              await serial(() => resolveWorktrees());
@@ -324,3 +383,12 @@ index 62023d3..48359a9 100644
              const sender = await outbox;
              await sender.republishPending();
              // E2: republication may restore envelopes of sealed calls, also of calls skipped as complete; the seal resolves them.
+@@ -3433,7 +3589,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 for (const a of commands)
+                     a.wake();
+                 await Promise.allSettled(commands.map(a => a.promise));
+-                await sweeping;
++                await Promise.allSettled([sweeping, orphanSweeping]);
+             }
+             finally {
+                 await queue;

@@ -42,19 +42,19 @@ index c0a092f..1170792 100644
      await containment.fence(exec, tracked, options);
  }
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 48359a9..1d8213d 100644
+index 63b3149..28b2321 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -343,7 +343,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -395,7 +395,7 @@ export default function createExecutor(ledgers, options = {}) {
+     };
      const sweep = () => {
          if (!sweeping)
-             sweeping = (async () => {
--                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
-+                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
-                     // A sweep's own failure never schedules another sweep: the interval is its retry.
-                     failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) });
-                 for (const [exec, info] of [...orphanFailing]) {
-@@ -557,7 +557,11 @@ export default function createExecutor(ledgers, options = {}) {
+-            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
++            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
+                 // A sweep's own failure never schedules another sweep: the interval is its retry.
+                 failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
+                 .catch(error => console.error(`durable-subagents: sweep failed, retrying in K1: ${String(error)}`)).finally(() => { sweeping = undefined; });
+@@ -582,7 +582,11 @@ export default function createExecutor(ledgers, options = {}) {
      }
      async function fenceSucceeded(journal, exec) {
          failing.delete(exec);
@@ -66,7 +66,7 @@ index 48359a9..1d8213d 100644
              if (!has(journal, JT.fenced, exec))
                  await journal.append(JT.fenced, { exec });
              await resolveFenceAttention(journal, exec);
-@@ -569,9 +573,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -594,9 +598,12 @@ export default function createExecutor(ledgers, options = {}) {
          if (!failing.has(exec))
              console.error(`durable-subagents: fence of ${exec} failed: ${String(error)}`);
          failing.add(exec);
@@ -81,7 +81,7 @@ index 48359a9..1d8213d 100644
              sweepNow();
      }
      async function parked(a, journal, exec) {
-@@ -601,13 +608,16 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -626,13 +633,16 @@ export default function createExecutor(ledgers, options = {}) {
      }
      /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
      async function swept(journal, exec, call, wasFenced) {
@@ -100,7 +100,7 @@ index 48359a9..1d8213d 100644
              return;
          await release(exec);
          const a = active.get(call);
-@@ -615,7 +625,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -640,7 +650,7 @@ export default function createExecutor(ledgers, options = {}) {
              a.wake();
              return;
          }

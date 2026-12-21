@@ -240,13 +240,22 @@ index bdd1520..4ccd5d3 100644
          ];
      }
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 51a1fbc..88380a7 100644
+index a86e262..c152edb 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
-@@ -599,6 +599,11 @@ export class Engine {
+@@ -614,8 +614,35 @@ export class Engine {
              await this.executor.forward(req, this.context(found.wf, found.entry));
          }
      }
++    addressedWid(req) {
++        const body = req?.body;
++        for (const address of [body?.to, body?.target, body?.wid, req?.cond?.epoch]) {
++            const wid = typeof address === 'string' ? address.split(/[@/]/)[0] : '';
++            if (wid && (this.store.workflows.has(wid) || this.store.quarantined.has(wid)))
++                return wid;
++        }
++        return undefined;
++    }
 +    quarantinedRejection(address) {
 +        const wid = typeof address === 'string' ? address.split(/[@/]/)[0] : '';
 +        const q = wid ? this.store.quarantined.get(wid) : undefined;
@@ -254,8 +263,23 @@ index 51a1fbc..88380a7 100644
 +    }
      async decide(req) {
          this.assertAuthority('decide');
++        try {
++            return await this.decideNow(req);
++        }
++        catch (error) {
++            const wid = this.addressedWid(req);
++            if (wid && await this.store.quarantine(wid, error)) {
++                const q = this.store.quarantined.get(wid);
++                return { action: 'reject', reason: `quarantined:${wid}: ${q?.reason ?? String(error)}` };
++            }
++            throw error;
++        }
++    }
++    async decideNow(req) {
          const body = req.body;
-@@ -654,6 +659,9 @@ export class Engine {
+         for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
+             const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
+@@ -669,6 +696,9 @@ export class Engine {
                  await this.startWorkflow(wf);
          }
          else if (req.kind === 'revise') {
@@ -265,7 +289,7 @@ index 51a1fbc..88380a7 100644
              const wf = this.store.workflows.get(req.body?.wid);
              if (!wf)
                  return { action: 'reject', reason: 'unknown-workflow' };
-@@ -668,6 +676,9 @@ export class Engine {
+@@ -683,6 +713,9 @@ export class Engine {
                  await this.startWorkflow(wf);
          }
          else if (req.kind === 'send') {
@@ -275,7 +299,7 @@ index 51a1fbc..88380a7 100644
              // A generation, model-choice or live forward that took this request is in the workflow it addresses (see findCall).
              const addressed = this.workflowOf(req.body?.to);
              const existing = addressed?.journal.entries().find(e => e.type === 'generation' && generationRids(e).includes(req.rid));
-@@ -759,6 +770,9 @@ export class Engine {
+@@ -774,6 +807,9 @@ export class Engine {
          }
          else if (req.kind === 'stop') {
              const target = req.body?.target;
@@ -285,7 +309,7 @@ index 51a1fbc..88380a7 100644
              const call = this.findCall(target), wf = call?.wf ?? this.store.workflows.get(target);
              if (!wf)
                  return { action: 'reject', reason: 'unknown-workflow' };
-@@ -787,6 +801,9 @@ export class Engine {
+@@ -802,6 +838,9 @@ export class Engine {
          }
          else if (req.kind === 'resume') {
              const { wid, origin } = req.body ?? {};
@@ -295,7 +319,7 @@ index 51a1fbc..88380a7 100644
              if (wid && !this.store.workflows.has(wid))
                  return { action: 'reject', reason: 'unknown-workflow' };
              // A resume releases held work in its scope (one workflow, one session's, or all) and continues parked workflows;
-@@ -923,8 +940,52 @@ export class Engine {
+@@ -938,8 +977,52 @@ export class Engine {
          if (this.ledgers.orch.entries().some(e => e.type === 'pruned' && e.rid === req.rid && e.wid === wid))
              return { action: 'apply' };
          const wf = this.store.workflows.get(wid);
@@ -349,11 +373,30 @@ index 51a1fbc..88380a7 100644
          const reason = this.unprunable(wf, cutoff) ?? await this.pruneWorkflow(req.rid, wf);
          return reason ? { action: 'reject', reason } : { action: 'apply' };
      }
+@@ -987,6 +1070,9 @@ export class Engine {
+         catch (error) {
+             return `event-log: ${error instanceof Error ? error.message : String(error)}`;
+         }
++        // If flush() lazily decoded this workflow's journal and quarantined it, abort unverified prune.
++        if (this.store.quarantined.has(wf.wid) || !this.store.workflows.has(wf.wid))
++            return `quarantined:${wf.wid}: ${this.store.quarantined.get(wf.wid)?.reason ?? 'journal corrupt'}`;
+         const wake = wf.wake && wf.journal.entries().findLast(e => e.type === 'wake-outcome');
+         const wakeReceipt = wake ? { wake: { to: wf.wake.to, state: wake.state, rev: wake.rev, ...(wake.generation !== undefined ? { generation: wake.generation } : {}), ...(wake.reason !== undefined ? { reason: wake.reason } : {}) } } : {};
+         await this.ledgers.orch.append('pruned', { rid, wid: wf.wid, endedAt: done.ts, bytes, status: String(done.status), ...identity, ...wakeReceipt });
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 6898ec7..62023d3 100644
+index 54355e2..ace4e3f 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -827,9 +827,25 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -61,7 +61,7 @@ import { RECOVERED, RECOVERY_VERSION, completeCalls } from "./recovered.js";
+ import { observeExecution } from "./observe.js";
+ import { availableMemory } from "./memory.js";
+ import { reached, sessionUsage, totalUsage } from "./usage.js";
+-import { indexSweep, seededSweep, recordFenceFailure, resolveFenceAttention, serialContainment, skipLostCandidate, sweepExecutions } from "./sweep.js";
++import { gateJobProcesses, indexSweep, seededSweep, recordFenceFailure, resolveFenceAttention, serialContainment, skipLostCandidate, sweepExecutions } from "./sweep.js";
+ import { gateRetired } from "./effects/gate.js";
+ import { worktreePath } from "./effects/prepare.js";
+ import { checkKey, keyDir } from "./effects/worktree-path.js";
+@@ -832,9 +832,25 @@ export default function createExecutor(ledgers, options = {}) {
          if (active.has(call))
              return false;
          const { wid } = address(call), rev = Number(/^.*@(\d+)\//.exec(call)?.[1]);
@@ -381,11 +424,11 @@ index 6898ec7..62023d3 100644
          if (!writerFenced(entries, call))
              return false;
          const revised = entries.findLastIndex(e => e.type === "revised");
-@@ -3293,6 +3309,23 @@ export default function createExecutor(ledgers, options = {}) {
-                 await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
+@@ -3314,6 +3330,43 @@ export default function createExecutor(ledgers, options = {}) {
              }
+             wake();
          },
-+        /** Fence all recorded executions of a quarantined workflow before pruning and releasing its holds. */
++        /** Fence all recorded agent executions and command attempts of a quarantined workflow before pruning and releasing its holds. */
 +        async retireQuarantined(wid) {
 +            const execs = new Set();
 +            for (const h of holdings())
@@ -398,9 +441,29 @@ index 6898ec7..62023d3 100644
 +                await containment.fence(exec, []);
 +                await release(exec);
 +            }
-+            const writerCalls = [...folded().writers.values()].map(w => w.call).filter(c => callWid(c) === wid);
-+            for (const call of new Set(writerCalls))
++            const writerCalls = [...new Set([...folded().writers.values()].map(w => w.call).filter(c => callWid(c) === wid))];
++            for (const call of writerCalls) {
++                const { wid: cWid, key, gen } = address(call);
++                const cDir = callDir(home, cWid, key, gen);
++                const attempts = new Set([1, 2]);
++                const entries = await readdir(cDir).catch(error => {
++                    if (error.code === "ENOENT")
++                        return [];
++                    throw error;
++                });
++                for (const name of entries) {
++                    const match = /^command-(\d+)$/.exec(name);
++                    if (match)
++                        attempts.add(Number(match[1]));
++                }
++                for (const n of [...attempts].sort((a, b) => a - b)) {
++                    const cmdId = commandId(call, n);
++                    const attemptDir = join(cDir, commandDirName(n));
++                    const known = gateJobProcesses(attemptDir, cmdId);
++                    await containment.fence(cmdId, known);
++                }
 +                await writerRelease(call);
++            }
 +        },
          busy: () => active.size > 0,
          exclusive: fn => serial(fn),

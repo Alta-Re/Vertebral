@@ -1,9 +1,13 @@
 diff --git a/dist/events/log.js b/dist/events/log.js
-index 2181329..2433ab8 100644
+index 2181329..14a6bc5 100644
 --- a/dist/events/log.js
 +++ b/dist/events/log.js
-@@ -24,7 +24,7 @@ import { closeSync, fstatSync, fsyncSync, openSync, readSync, writeSync } from "
- import { open, readdir, rename, rm } from "node:fs/promises";
+@@ -21,10 +21,10 @@
+ // Seq invariant: the highest seq any reader can have seen <= the last durable position + EVENT_SEQ_SKIP, so the start
+ // skip of the next open is past it.
+ import { closeSync, fstatSync, fsyncSync, openSync, readSync, writeSync } from "node:fs";
+-import { open, readdir, rename, rm } from "node:fs/promises";
++import { link, open, readdir, rename, rm } from "node:fs/promises";
  import { randomBytes } from "node:crypto";
  import { basename, dirname, join } from "node:path";
 -import { frameLine, syncDirectory, unframeLine } from "../kernel/journal.js";
@@ -70,7 +74,7 @@ index 2181329..2433ab8 100644
              }
              catch (error) {
                  if (!(error instanceof LogCorrupt))
-@@ -180,22 +199,29 @@ export class EventLog {
+@@ -180,22 +199,30 @@ export class EventLog {
              }
          }
          if (corrupt) {
@@ -83,7 +87,9 @@ index 2181329..2433ab8 100644
          if (!scan) {
 +            checkAuthority("open-create");
              const epoch = randomBytes(8).toString("hex"), text = frameLine(JSON.stringify({ k: "log", v: 1, epoch, dropped: 0 }));
-             await replace(path, async (file) => { await file.writeFile(text); });
+-            await replace(path, async (file) => { await file.writeFile(text); });
++            await createExclusive(path, text, () => checkAuthority("open-create-publish"));
++            checkAuthority("open-create-handle");
              const file = await open(path, "r+");
 -            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
 +            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }, authority), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
@@ -102,7 +108,7 @@ index 2181329..2433ab8 100644
                  await file.truncate(scan.end);
                  await file.sync();
              }
-@@ -204,7 +230,7 @@ export class EventLog {
+@@ -204,7 +231,7 @@ export class EventLog {
              await file.close().catch(() => { });
              throw error;
          }
@@ -111,7 +117,7 @@ index 2181329..2433ab8 100644
          // The pump retries a broken log's reopen every second: a failed start skip must not leak the handle.
          try {
              await log.write(frameLine(JSON.stringify({ k: "head", seq: log.head + EVENT_SEQ_SKIP })), log.head + EVENT_SEQ_SKIP);
-@@ -219,21 +245,24 @@ export class EventLog {
+@@ -219,21 +246,24 @@ export class EventLog {
      }
      serial(fn) {
          const run = this.queue.then(() => { if (this.failed)
@@ -139,14 +145,83 @@ index 2181329..2433ab8 100644
              }
              catch (cause) {
                  this.failed = cause;
-@@ -343,6 +372,7 @@ export class EventLog {
+@@ -343,7 +373,8 @@ export class EventLog {
                      throw error;
                  }
                  try {
+-                    await replacePath(temp, this.path);
 +                    this.assertAuthority("compact-replace");
-                     await replacePath(temp, this.path);
++                    await replacePath(temp, this.path, { beforeRename: () => this.assertAuthority("compact-replace") });
                  }
                  catch (error) {
+                     await rm(temp, { force: true });
+@@ -378,8 +409,56 @@ export class EventLog {
+     }
+     close() { return this.queue.then(() => this.file.close()).catch(() => { }); }
+ }
++/** Publish a brand-new event log exclusively without ever clobbering an existing file created by a successor. */
++async function createExclusive(path, text, beforePublish) {
++    const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`, file = await open(temp, "wx", 0o600);
++    try {
++        await file.writeFile(text);
++        await file.sync();
++    }
++    catch (error) {
++        await file.close().catch(() => { });
++        await rm(temp, { force: true });
++        throw error;
++    }
++    await file.close();
++    try {
++        beforePublish?.();
++        await link(temp, path);
++    }
++    catch (error) {
++        await rm(temp, { force: true });
++        if (error?.code === "EEXIST")
++            throw new JournalOwnershipError(`Event log already exists at ${path}; refusing to clobber successor`);
++        if (["ENOTSUP", "EXDEV", "ENOSYS"].includes(error?.code ?? "")) {
++            beforePublish?.();
++            let direct;
++            try {
++                direct = await open(path, "wx", 0o600);
++            }
++            catch (openErr) {
++                if (openErr?.code === "EEXIST")
++                    throw new JournalOwnershipError(`Event log already exists at ${path}; refusing to clobber successor`);
++                throw openErr;
++            }
++            try {
++                beforePublish?.();
++                await direct.writeFile(text);
++                await direct.sync();
++            }
++            finally {
++                await direct.close().catch(() => { });
++            }
++            await syncDirectory(dirname(path));
++            return;
++        }
++        throw error;
++    }
++    await rm(temp, { force: true });
++    await syncDirectory(dirname(path));
++}
+ /** Write a file by temp + fsync + rename + directory fsync (atomic replacement). */
+-async function replace(path, fill) {
++async function replace(path, fill, options) {
+     const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`, file = await open(temp, "wx", 0o600);
+     try {
+         await fill(file);
+@@ -392,7 +471,7 @@ async function replace(path, fill) {
+     }
+     await file.close();
+     try {
+-        await replacePath(temp, path);
++        await replacePath(temp, path, options);
+     }
+     catch (error) {
+         await rm(temp, { force: true });
 diff --git a/dist/events/pump.js b/dist/events/pump.js
 index 308c44a..9ad3ff2 100644
 --- a/dist/events/pump.js
@@ -182,6 +257,21 @@ index 308c44a..9ad3ff2 100644
          this.log = opened.log;
          if (opened.corrupt)
              console.error(`durable-subagents: ${opened.corrupt}; a new event log (epoch ${opened.log.epoch}) starts`);
+diff --git a/dist/kernel/fsx.js b/dist/kernel/fsx.js
+index bd37fa7..bb31d44 100644
+--- a/dist/kernel/fsx.js
++++ b/dist/kernel/fsx.js
+@@ -164,8 +164,9 @@ export function writeFileAtomicSync(target, content, options = {}) {
+     }
+ }
+ /** Rename `from` over `to`. On Windows a transient sharing violation is retried (10 attempts, up to ~450 ms). */
+-export async function replacePath(from, to) {
++export async function replacePath(from, to, options) {
+     for (let attempt = 0;; attempt++) {
++        options?.beforeRename?.();
+         try {
+             await rename(from, to);
+             return;
 diff --git a/dist/kernel/journal.js b/dist/kernel/journal.js
 index 11a9b09..4d53375 100644
 --- a/dist/kernel/journal.js
@@ -336,7 +426,7 @@ index 11a9b09..4d53375 100644
                  await writeAt(target, bytes, size);
                  await target.sync();
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 7769564..51a1fbc 100644
+index 7769564..a86e262 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
 @@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
@@ -348,7 +438,7 @@ index 7769564..51a1fbc 100644
  import { callEntries, entriesOf } from "./executor/indexes.js";
  import { unsealedCommandCalls } from "./executor/command.js";
  import { lazy, writeSettled } from "./settled.js";
-@@ -160,7 +160,18 @@ export class Engine {
+@@ -160,7 +160,19 @@ export class Engine {
          this.discovery = options.discovery;
          this.store = new Store(ledgers);
          this.evaluator = options.evaluator ?? new EvaluatorClient(ledgers);
@@ -359,16 +449,17 @@ index 7769564..51a1fbc 100644
 +        if (this.ledgers.authority && !this.ledgers.authority.alive())
 +            throw new JournalOwnershipError(`Orchestrator writer authority lost (${phase}): ${this.ledgers.authority.reason?.() ?? 'lock lost'}`);
 +    }
-+    /** Stop intake, polling, and recovery immediately when OS lock ownership is lost. */
++    /** Stop intake, polling, executor, and recovery immediately when OS lock ownership is lost. */
 +    revokeAuthority() {
 +        this.closed = true;
 +        this.watcher?.close();
 +        clearInterval(this.poll);
 +        clearInterval(this.publishing);
++        this.executor.revokeAuthority?.();
      }
      serial(fn) {
          const result = this.queue.then(fn);
-@@ -290,7 +301,9 @@ export class Engine {
+@@ -290,17 +302,22 @@ export class Engine {
      /** A2, P10: Recover executor authority before replaying each unfinished workflow. Returns what it recovered: the
       *  workflows, the calls the executor read and repaired, and those it skipped as already recovered. */
      async recover() {
@@ -378,7 +469,8 @@ index 7769564..51a1fbc 100644
          // Before any recovery append, so every journal entry from here on is derived promptly (and a new log derives
          // everything still on disk).
          await this.events.open();
-@@ -298,6 +311,7 @@ export class Engine {
++        this.assertAuthority('recover-after-events');
+         // An executor that can finish a batch runs its workflow-independent steps once, after every workflow.
          const batch = this.executor.finishRecovery !== undefined ? { batch: true } : undefined;
          let calls = 0, skipped = 0;
          for (const wf of this.store.workflows.values()) {
@@ -386,7 +478,68 @@ index 7769564..51a1fbc 100644
              // A settled workflow not decoded (settled.ts): nothing below applies to it (its facts say so).
              const settled = lazy(wf) ? { settled: { calls: wf.settled.calls, sweep: wf.settled.sweep } } : undefined;
              const counts = await this.executor.recover(wf.wid, wf.journal, settled ? { ...batch, ...settled } : batch);
-@@ -482,6 +496,9 @@ export class Engine {
++            this.assertAuthority('recover-after-workflow');
+             if (counts) {
+                 calls += counts.calls;
+                 skipped += counts.skipped;
+@@ -310,6 +327,7 @@ export class Engine {
+             // A seal may survive a crash before post-seal effects, even after workflow completion.
+             let revision = 1;
+             for (const entry of wf.journal.entries()) {
++                this.assertAuthority('recover-worktree');
+                 if (entry.type === 'revised')
+                     revision = Number(entry.revision);
+                 if (entry.type !== 'call' && entry.type !== 'generation')
+@@ -326,14 +344,21 @@ export class Engine {
+                     console.error(`durable-subagents: worktree step of ${call} skipped: pin-failed: ${error instanceof Error ? error.message : String(error)}`);
+                     continue;
+                 }
++                this.assertAuthority('recover-worktree-run');
+                 await this.executor.run(this.ticket({ wf: original }, entry));
+             }
+         }
++        this.assertAuthority('recover-finish');
+         await this.executor.finishRecovery?.();
++        this.assertAuthority('recover-start-host');
+         await this.startHost();
+-        for (const intent of this.ledgers.orch.entries().filter(e => e.type === 'revise-intent'))
++        this.assertAuthority('recover-revisions');
++        for (const intent of this.ledgers.orch.entries().filter(e => e.type === 'revise-intent')) {
++            this.assertAuthority('recover-revise');
+             await this.revise(intent);
++        }
+         for (const wf of this.store.workflows.values()) {
++            this.assertAuthority('recover-replay');
+             // Settled and not decoded: its finished attention is recorded, no generation is open, no follow-up pending.
+             if (lazy(wf))
+                 continue;
+@@ -346,12 +371,15 @@ export class Engine {
+                     this.dispatchGeneration(wf, entry);
+             await this.reopenForwarded(wf);
+         }
++        this.assertAuthority('recover-adopt');
+         // Command calls outlive the orchestrator: each with an attempt and no seal is adopted, also in a held or ended
+         // workflow (whose replay dispatches nothing), and watched until it seals.
+         for (const wf of this.store.workflows.values())
+             if (!lazy(wf))
+                 this.adoptCommands(wf);
++        this.assertAuthority('recover-intake');
+         await this.intake();
++        this.assertAuthority('recover-settle');
+         for (const wf of this.store.workflows.values())
+             this.settle(wf);
+         this.startWaiting();
+@@ -453,7 +481,8 @@ export class Engine {
+         }));
+     }
+     async startWorkflow(wf) {
+-        if (this.terminal(wf))
++        this.assertAuthority('start-workflow');
++        if (this.closed || this.terminal(wf))
+             return;
+         await this.store.ready(wf);
+         if (this.terminal(wf))
+@@ -482,6 +511,9 @@ export class Engine {
          await this.consume();
      }
      async consume() {
@@ -396,7 +549,7 @@ index 7769564..51a1fbc 100644
          this.passes.push(Date.now());
          const scanned = (await scanInbox(orchInbox(this.ledgers.home))).filter(r => r.to === 'orch');
          const before = this.lifecycle(), staged = new Set();
-@@ -583,6 +600,7 @@ export class Engine {
+@@ -583,6 +615,7 @@ export class Engine {
          }
      }
      async decide(req) {
@@ -404,6 +557,106 @@ index 7769564..51a1fbc 100644
          const body = req.body;
          for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
              const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
+@@ -1018,6 +1051,8 @@ export class Engine {
+         }
+     }
+     dispatchGeneration(wf, entry, refusal, checked = false) {
++        if (this.closed || (this.ledgers.authority && !this.ledgers.authority.alive()))
++            return;
+         const id = `${wf.wid}@${wf.revision}/${entry.key}@${entry.gen}`;
+         if (this.generations.has(id) || this.held(wf.wid) || wf.journal.entries().some(e => e.type === 'retired' && e.call === id))
+             return;
+@@ -1161,6 +1196,8 @@ export class Engine {
+         return st.wf.journal.entries().find(e => e.type === JT.sealed && e.call === call)?.result;
+     }
+     dispatch(st, entry) {
++        if (this.closed || (this.ledgers.authority && !this.ledgers.authority.alive()))
++            return;
+         const pos = entry.pos;
+         if (st.running.has(pos))
+             return;
+diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
+index 6898ec7..54355e2 100644
+--- a/dist/orchestrator/executor/index.js
++++ b/dist/orchestrator/executor/index.js
+@@ -35,7 +35,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
+ import { fileURLToPath } from "node:url";
+ import { CT, JT, askFields, attentionEntries, isCommandCall, isEntry } from "../../types.js";
+ import { binDir, callDir, callInbox, callSession, journalPath, outboxRoot } from "../../paths.js";
+-import { readJournalSnapshot, syncDirectory } from "../../kernel/journal.js";
++import { JournalOwnershipError, readJournalSnapshot, syncDirectory } from "../../kernel/journal.js";
+ import { isWinSharingError } from "../../kernel/fsx.js";
+ import { Outbox } from "../../kernel/mailbox.js";
+ import { contentHash, fileId, forwardRid } from "../../kernel/ids.js";
+@@ -322,7 +322,11 @@ export const SPAWN_RETRY_MS = 60_000;
+ /** A call's environment launch failures print one console line at the first, then at most one per this interval. */
+ export const SPAWN_CONSOLE_MS = 600_000;
+ export default function createExecutor(ledgers, options = {}) {
+-    const { home, config, orch } = ledgers;
++    const { home, config, orch, authority } = ledgers;
++    const assertAuthority = (phase) => {
++        if (authority && !authority.alive())
++            throw new JournalOwnershipError(`Executor writer authority lost (${phase}): ${authority.reason?.() ?? "lock lost"}`);
++    };
+     const containment = options.containment ?? serialContainment(), effects = options.effects ?? createEffects(ledgers);
+     const piCommand = options.pi ?? "pi";
+     // The command start's pre-intent preparation: the Windows owner compilation (cancellable), nothing on POSIX.
+@@ -786,7 +790,7 @@ export default function createExecutor(ledgers, options = {}) {
+         return value;
+     }
+     const stopped = (a) => a.stopped || entriesFor(a.ticket.journal, a.ticket.callId).some(e => e.type === "stop-intent");
+-    const interrupted = (a) => closed || a.suspended || a.retired || stopped(a);
++    const interrupted = (a) => closed || Boolean(authority && !authority.alive()) || a.suspended || a.retired || stopped(a);
+     // Restart (RestartBody): while one is decided no execution passes this gate, so the executions it finds live are all
+     // there are; one that passes is live until its fence (or the end of its gates). Synchronous from the check to the mark.
+     let paused = false;
+@@ -800,6 +804,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 a.wake = done;
+             });
+         }
++        assertAuthority(`launch-gate:${phase}`);
+         if (!interrupted(a))
+             a.live = { exec, since: Date.now(), phase };
+     }
+@@ -1927,7 +1932,7 @@ export default function createExecutor(ledgers, options = {}) {
+      *  run ends; the engine runs the call again after resume), or undefined. */
+     const commandBlocked = (a) => {
+         const t = a.ticket;
+-        if (closed || a.suspended || a.retired || retiredCall(t.journal, t.callId))
++        if (closed || Boolean(authority && !authority.alive()) || a.suspended || a.retired || retiredCall(t.journal, t.callId))
+             return "shutdown";
+         if (stopped(a))
+             return "stopped";
+@@ -2665,6 +2670,7 @@ export default function createExecutor(ledgers, options = {}) {
+                     ? wrapLinuxScope(exec, target.command, target.args, launchLimits, probeKernelLimits({ platform: "linux", env: fullChildEnv, kind: "agent" }))
+                     : { command: target.command, args: target.args };
+                 scopeUnit = wrapped.unit;
++                assertAuthority("spawn");
+                 child = await containment.spawn({ exec, command: wrapped.command, args: wrapped.args, cwd, env: childEnv, ...(target.verbatim && !wrapped.unit ? { windowsVerbatimArguments: true } : {}) });
+             }
+             catch (error) {
+@@ -3293,6 +3299,21 @@ export default function createExecutor(ledgers, options = {}) {
+                 await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
+             }
+         },
++        /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost. */
++        revokeAuthority() {
++            closed = true;
++            clearInterval(sweepTimer);
++            if (sweepSoon) {
++                clearTimeout(sweepSoon);
++                sweepSoon = undefined;
++            }
++            for (const a of active.values()) {
++                a.suspended = true;
++                a.controller.abort();
++                a.wake();
++            }
++            wake();
++        },
+         busy: () => active.size > 0,
+         exclusive: fn => serial(fn),
+         quiesce() {
 diff --git a/dist/orchestrator/main.js b/dist/orchestrator/main.js
 index f10b892..877bbe0 100644
 --- a/dist/orchestrator/main.js

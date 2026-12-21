@@ -1,8 +1,8 @@
 diff --git a/dist/events/log.js b/dist/events/log.js
-index 2433ab8..6a84a7e 100644
+index 14a6bc5..2ea8458 100644
 --- a/dist/events/log.js
 +++ b/dist/events/log.js
-@@ -314,13 +314,47 @@ export class EventLog {
+@@ -315,13 +315,47 @@ export class EventLog {
              let fd = openSync(this.path, "r");
              let count = 0, highest = this.dropped;
              try {
@@ -52,7 +52,7 @@ index 2433ab8..6a84a7e 100644
                  if (!count && this.redundant < 1000)
                      return 0;
                  // Synchronous copy (bounded buffer): the kept lines are copied verbatim, never all held in memory.
-@@ -343,9 +377,14 @@ export class EventLog {
+@@ -344,9 +378,14 @@ export class EventLog {
                          }
                      };
                      put(Buffer.from(frameLine(JSON.stringify({ k: "log", v: 1, epoch: this.epoch, dropped: highest }))));
@@ -70,7 +70,7 @@ index 2433ab8..6a84a7e 100644
                              put(NEWLINE);
                          }
 diff --git a/dist/events/pump.js b/dist/events/pump.js
-index 9ad3ff2..2205e78 100644
+index 9ad3ff2..7513152 100644
 --- a/dist/events/pump.js
 +++ b/dist/events/pump.js
 @@ -89,11 +89,12 @@ export class EventPump {
@@ -89,15 +89,19 @@ index 9ad3ff2..2205e78 100644
              await this.pass().catch(() => { }); // logged; retried in the background
          }).finally(() => this.isReady());
      }
-@@ -240,6 +241,7 @@ export class EventPump {
+@@ -238,8 +239,11 @@ export class EventPump {
+     async pass() {
+         if (!this.log || this.closed)
              return;
++        if (this.log.broken)
++            await this.writer();
          const dirty = [...this.dirty];
          this.dirty.clear();
 +        const quarantinedInPass = new Set();
          let drafts = [], forgotten = [];
          const next = new Map();
          // Log the chunk (with the watermarks it completes) and move the in-memory watermarks; a chunk without events only
-@@ -288,6 +290,8 @@ export class EventPump {
+@@ -288,6 +292,8 @@ export class EventPump {
              if (orch.length > from)
                  next.set("orch", orch.length);
              for (const wid of dirty) {
@@ -106,7 +110,7 @@ index 9ad3ff2..2205e78 100644
                  const wf = this.options.store.workflows.get(wid);
                  if (!wf)
                      continue;
-@@ -295,7 +299,22 @@ export class EventPump {
+@@ -295,7 +301,22 @@ export class EventPump {
                  // A journal not decoded (a settled workflow) is decoded only when it has entries not derived yet.
                  if (wf.journal.loaded === false && (wf.journal.count?.() ?? Infinity) <= start)
                      continue;
@@ -130,7 +134,7 @@ index 9ad3ff2..2205e78 100644
                  if (entries.length <= start)
                      continue;
                  const id = this.identity(wid);
-@@ -307,7 +326,8 @@ export class EventPump {
+@@ -307,7 +328,8 @@ export class EventPump {
          }
          catch (error) {
              for (const wid of dirty)
@@ -140,7 +144,7 @@ index 9ad3ff2..2205e78 100644
              const text = `durable-subagents: event log append failed (retrying): ${String(error)}`;
              if (this.reported !== text) {
                  this.reported = text;
-@@ -332,12 +352,31 @@ export class EventPump {
+@@ -332,24 +354,56 @@ export class EventPump {
          for (const e of orch)
              if (e.type === "pruned")
                  pruned.add(String(e.wid));
@@ -175,8 +179,15 @@ index 9ad3ff2..2205e78 100644
                  verdicts.set(wid, v);
              }
              return v;
-@@ -348,8 +387,18 @@ export class EventPump {
-             const dropped = await (await this.writer()).compact(r => r.at < cutoff && droppable(String(r.e.wid)), marks);
+         };
++        // Acquire the writer before entering compaction's error handler so an already-broken log's epoch-replacement
++        // error always propagates (never swallowed as a compaction error before new-epoch backfill runs).
++        const log = await this.writer();
+         try {
+             // The watermarks written are the ones durable now plus those moved since (both are true of the derived log).
+             const marks = new Map(this.marks);
+-            const dropped = await (await this.writer()).compact(r => r.at < cutoff && droppable(String(r.e.wid)), marks);
++            const dropped = await log.compact(r => r.at < cutoff && droppable(String(r.e.wid)), marks);
              if (dropped)
                  this.unsaved.clear();
 +            for (const [wid, err] of corruptDuringCompact)
@@ -185,7 +196,7 @@ index 9ad3ff2..2205e78 100644
          catch (error) {
 +            for (const [wid, err] of corruptDuringCompact)
 +                await this.options.store.quarantine?.(wid, err);
-+            if (this.log?.broken) {
++            if (log.broken || this.log?.broken) {
 +                console.error(`durable-subagents: event log compaction failed (${String(error)}); failing over to a new epoch`);
 +                // Let the epoch-replacement error propagate so flush()/prune rejects until backfill finishes on the new epoch.
 +                await this.writer();
