@@ -8,8 +8,6 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { convertToLlm } from "../packages/coding-agent/src/core/messages.ts";
-import { buildSessionContext, parseSessionEntries } from "../packages/coding-agent/src/core/session-manager.ts";
 import { RECOVERY_PATCHES, TARGET_PACKAGE } from "./apply-dsa-recovery-patches.mjs";
 
 const applicatorScript = fileURLToPath(new URL("./apply-dsa-recovery-patches.mjs", import.meta.url));
@@ -113,6 +111,30 @@ async function importPatched(relPath) {
 	return import(pathToFileURL(join(pkg, relPath)).href);
 }
 
+// Deferred so missing-fixture checks (scripts/apply-dsa-recovery-patches.test.mjs) run cleanly on an unbuilt checkout;
+// fork-context reconstruction loads Vertebral's session-manager/messages modules, which require `npm run build`.
+let vertebralContextModules;
+async function loadVertebralContext() {
+	if (!vertebralContextModules) {
+		try {
+			const [{ convertToLlm }, { buildSessionContext, parseSessionEntries }] = await Promise.all([
+				import(new URL("../packages/coding-agent/src/core/messages.ts", import.meta.url).href),
+				import(new URL("../packages/coding-agent/src/core/session-manager.ts", import.meta.url).href),
+			]);
+			vertebralContextModules = { convertToLlm, buildSessionContext, parseSessionEntries };
+		} catch (error) {
+			if (error?.code === "ERR_MODULE_NOT_FOUND") {
+				throw new Error(
+					`Workspace build required for Vertebral session-context reconstruction in scripts/dsa-recovery.test.mjs (run 'npm run build' first): ${error.message}`,
+					{ cause: error },
+				);
+			}
+			throw error;
+		}
+	}
+	return vertebralContextModules;
+}
+
 test.after(async () => {
 	if (sharedPatchedRoot) await rm(sharedPatchedRoot, { recursive: true, force: true }).catch(() => {});
 	if (extractedTarballRoot) await rm(extractedTarballRoot, { recursive: true, force: true }).catch(() => {});
@@ -120,7 +142,8 @@ test.after(async () => {
 
 // ---------------------------------------------------------------------------
 // Isolated 1.8.2 applicator, compatibility, and runtime acceptance fixtures
-// (requires PI_DSA_182_TGZ or PI_DSA_182_DIR; never skips when fixture missing)
+// (requires PI_DSA_182_TGZ or PI_DSA_182_DIR and `npm run build` for fork-context
+// reconstruction; never skips when fixture missing)
 // ---------------------------------------------------------------------------
 
 test("applicator covers clean, partial-prefix resume, already-applied, missing/broken winhide prerequisite, and conflicts on temp 1.8.2", async (t) => {
@@ -424,6 +447,7 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 			await fj.close();
 		}
 		const childText = await readFile(childPath, "utf8");
+		const { convertToLlm, buildSessionContext, parseSessionEntries } = await loadVertebralContext();
 		const parsed = parseSessionEntries(childText).filter((e) => e.type !== "session");
 		const ctx = buildSessionContext(parsed);
 		const llmMessages = convertToLlm(ctx.messages);
@@ -511,22 +535,32 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 			JSON.stringify({ format: 1, type: "commit", seq: 4, writes: [{ type: "entry", value: { id: 3, conversationId: 1, kind: "coding-agent.custom", data: { role: "compactionSummary", summary: "imported-legacy-summary", tokensBefore: 4200, timestamp: Date.parse("2026-12-21T00:00:04.000Z") }, model: [{ role: "user", content: [{ type: "text", text: `${compactionPrefix}imported-legacy-summary${compactionSuffix}` }], timestamp: Date.parse("2026-12-21T00:00:04.000Z") }] } }] }),
 			// Headless pi.compaction (no `head`) must likewise project as a message contribution, not a self-pointing cutoff.
 			JSON.stringify({ format: 1, type: "commit", seq: 5, writes: [{ type: "entry", value: { id: 4, conversationId: 1, kind: "pi.compaction", model: [{ role: "user", content: `${compactionPrefix}headless-pi-summary${compactionSuffix}`, timestamp: Date.parse("2026-12-21T00:00:05.000Z") }] } }] }),
-			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 5, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "following-user-turn", timestamp: Date.parse("2026-12-21T00:00:06.000Z") }] } }] }),
+			// Imported branchSummary, non-receipt custom message, and dsa-* receipt (exact importer shapes from durable/host.ts).
+			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 5, conversationId: 1, kind: "coding-agent.custom", data: { role: "branchSummary", fromId: "durable:st-imp:2", summary: "imported-branch-summary", timestamp: Date.parse("2026-12-21T00:00:05.500Z") } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 7, writes: [{ type: "entry", value: { id: 6, conversationId: 1, kind: "coding-agent.custom", data: { role: "custom", customType: "note", content: "imported-custom-note", display: true, timestamp: Date.parse("2026-12-21T00:00:05.750Z") } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 8, writes: [{ type: "entry", value: { id: 7, conversationId: 1, kind: "coding-agent.custom", data: { role: "custom", customType: "dsa-receipt", content: "dropped-dsa-receipt", display: false, timestamp: Date.parse("2026-12-21T00:00:05.900Z") } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 9, writes: [{ type: "entry", value: { id: 8, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "following-user-turn", timestamp: Date.parse("2026-12-21T00:00:06.000Z") }] } }] }),
 		].join("\n") + "\n",
 		"utf8",
 	);
 	const pinnedImported = await pinOrigin({ sessionFile: importedSession });
 	assert.doesNotMatch(pinnedImported, /"type":"compaction"/, "headless summaries must not emit a compaction cutoff marker");
+	assert.doesNotMatch(pinnedImported, /dropped-dsa-receipt/, "dsa-* receipts must stay excluded on uncompacted durable branches");
 	const ctxImported = await reconstructForkedContext(pinnedImported, "imported-headless-summary");
 	assert.ok(ctxImported.llmTexts.some((t) => t.includes("legacy-preceding-user")), "preceding legacy user message must not be truncated");
 	assert.ok(ctxImported.llmTexts.some((t) => t.includes("preceding-assistant-turn")), "preceding assistant message must not be truncated");
 	assert.ok(ctxImported.messages.some((m) => m.role === "compactionSummary" && m.summary === "imported-legacy-summary"), "imported compactionSummary must survive as message contribution");
 	assert.ok(ctxImported.llmTexts.some((t) => t.includes("imported-legacy-summary")), "imported summary text must appear in reconstructed LLM context");
 	assert.ok(ctxImported.llmTexts.some((t) => t.includes("headless-pi-summary")), "headless pi.compaction summary must appear in reconstructed LLM context");
+	assert.ok(ctxImported.messages.some((m) => m.role === "branchSummary" && m.summary === "imported-branch-summary"), "imported branchSummary must survive on uncompacted durable branch");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("imported-branch-summary")), "imported branchSummary text must appear in reconstructed LLM context");
+	assert.ok(ctxImported.messages.some((m) => m.role === "custom" && m.customType === "note" && m.content === "imported-custom-note"), "non-receipt custom message must survive on uncompacted durable branch");
+	assert.ok(ctxImported.llmTexts.some((t) => t.includes("imported-custom-note")), "non-receipt custom message text must appear in reconstructed LLM context");
+	assert.equal(ctxImported.llmTexts.some((t) => t.includes("dropped-dsa-receipt")), false, "dsa-* receipt must not leak into reconstructed LLM context");
 	assert.ok(ctxImported.llmTexts.some((t) => t.includes("following-user-turn")), "following message must remain in reconstructed LLM context");
 	forgetSession(importedSession);
 
-	// Plain flat upstream session still works identically (including uncompacted 1.2 pin rule dropping context_edit) AND rejects an unresolvable explicit leafId.
+	// Plain flat upstream session still works identically (including uncompacted 1.2 pin rule dropping branch_summary, custom_message, context_edit) AND rejects an unresolvable explicit leafId.
 	const flatSession = join(home, "flat-session.jsonl");
 	await writeFile(
 		flatSession,
@@ -534,7 +568,9 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 			JSON.stringify({ type: "session", version: 3, id: "f1", timestamp: "2026-12-21T00:00:00.000Z" }),
 			JSON.stringify({ type: "custom", id: "c1", parentId: null, customType: CT.exec, data: { exec: execId } }),
 			JSON.stringify({ type: "message", id: "m1", parentId: "c1", message: { role: "assistant", content: [{ type: "text", text: "flat answer" }], stopReason: "stop" } }),
-			JSON.stringify({ type: "context_edit", id: "fe1", parentId: "m1", targetId: "m1", replacement: null }),
+			JSON.stringify({ type: "branch_summary", id: "fbs1", parentId: "m1", fromId: "m1", summary: "flat-dropped-branch-summary" }),
+			JSON.stringify({ type: "custom_message", id: "fcm1", parentId: "fbs1", customType: "note", content: "flat-dropped-custom-note", display: true }),
+			JSON.stringify({ type: "context_edit", id: "fe1", parentId: "fcm1", targetId: "m1", replacement: null }),
 		].join("\n") + "\n",
 		"utf8",
 	);
@@ -543,11 +579,15 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 	const pinnedFlat = await pinOrigin({ sessionFile: flatSession, leafId: "fe1" });
 	assert.match(pinnedFlat, /flat answer/);
 	assert.doesNotMatch(pinnedFlat, /"type":"context_edit"/, "uncompacted flat session must preserve upstream 1.2 pin rule unchanged");
+	assert.doesNotMatch(pinnedFlat, /"type":"branch_summary"/, "uncompacted flat session must preserve upstream 1.2 plain rule for branch_summary");
+	assert.doesNotMatch(pinnedFlat, /"type":"custom_message"/, "uncompacted flat session must preserve upstream 1.2 plain rule for custom_message");
 	assert.equal(
 		effectiveBranch([
 			{ type: "message", id: "m1", message: { role: "user", content: "hi" } },
+			{ type: "branch_summary", id: "fbs1", fromId: "m1", summary: "flat-summary" },
+			{ type: "custom_message", id: "fcm1", customType: "note", content: "flat-note", display: true },
 			{ type: "context_edit", id: "fe1", targetId: "m1", replacement: null },
-		]).some((e) => e.type === "context_edit"),
+		]).some((e) => ["branch_summary", "custom_message", "context_edit"].includes(e.type)),
 		false,
 		"direct effectiveBranch() without durable option must keep 1.2 behavior unchanged",
 	);
@@ -1927,6 +1967,150 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await race2Exec.shutdown();
 		await race2Journal.close();
 		await race2Orch.close();
+	}
+
+	// Case G4 (P0 regression): persisted stop-intent with TWO ledger-only orphan executions for the same call.
+	// Recovery must defer sealing until EVERY orphan for the call has been fenced and its slots released (including when the second fence pauses).
+	{
+		const multiHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-two-orphans-stop-"));
+		t.after(() => rm(multiHome, { recursive: true, force: true }));
+		const multiRepo = join(multiHome, "repo");
+		await mkdir(multiRepo, { recursive: true });
+		const multiWid = "01MA6TWO000000000000000001";
+		const multiCall = `${multiWid}@1/k@1`;
+		const orphan1 = `${multiCall}#1.1`;
+		const orphan2 = `${multiCall}#1.2`;
+		const multiOrch = await openJournal(orchLedger(multiHome));
+		await multiOrch.append("created", { rid: "rtwo1", wid: multiWid, origin: "main:s1" });
+		await multiOrch.append("hold", { pool: "memory", slot: 0, exec: orphan1 });
+		await multiOrch.append("hold", { pool: "memory", slot: 1, exec: orphan2 });
+		await multiOrch.append("writer-hold", { root: multiRepo, call: multiCall });
+		const multiJournal = await openJournal(journalPath(multiHome, multiWid));
+		await multiJournal.append("wf-created", { rid: "rtwo1", origin: "main:s1", cwd: multiRepo, revision: 1 });
+		await multiJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fptwo1" });
+		await multiJournal.append("stop-intent", { call: multiCall });
+
+		let secondFenceEntered;
+		const secondFencePaused = new Promise((r) => { secondFenceEntered = r; });
+		let allowSecondFence;
+		const waitSecondFence = new Promise((r) => { allowSecondFence = r; });
+		const multiExec = createExecutor(
+			{ home: multiHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: multiOrch },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) {
+						if (execId === orphan2) {
+							secondFenceEntered();
+							await waitSecondFence;
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(() => multiExec.shutdown());
+		await multiExec.recover(multiWid, multiJournal, { batch: true });
+		const finishPromise = multiExec.finishRecovery();
+
+		await secondFencePaused;
+		// First orphan is already fenced and released, while second orphan is still unfenced and holding slot 1.
+		assert.ok(multiJournal.entries().some((e) => e.type === "fenced" && e.exec === orphan1), "first orphan must already be fenced");
+		assert.equal(holdings(foldLedger(emptyLedger(), multiOrch.entries())).filter((h) => h.exec === orphan1).length, 0, "first orphan slot must be released");
+		assert.equal(holdings(foldLedger(emptyLedger(), multiOrch.entries())).filter((h) => h.exec === orphan2).length, 1, "second orphan must still hold its slot");
+		assert.equal(multiJournal.entries().some((e) => e.type === "sealed" && e.call === multiCall), false, "must NOT seal stopped while second orphan is still unfenced");
+		assert.equal(foldLedger(emptyLedger(), multiOrch.entries()).writers.get(multiRepo)?.call, multiCall, "writer lock must stay held while second orphan is unfenced");
+
+		// Even a concurrent stop() while the second fence is paused must NOT seal prematurely.
+		await multiExec.stop({ wid: multiWid, callId: multiCall });
+		assert.equal(multiJournal.entries().some((e) => e.type === "sealed" && e.call === multiCall), false, "concurrent stop() must NOT seal while second orphan is still held/unfenced");
+		assert.equal(foldLedger(emptyLedger(), multiOrch.entries()).writers.get(multiRepo)?.call, multiCall);
+
+		// Once the second fence completes and releases its slot, recovery seals `stopped` and releases the writer lock.
+		allowSecondFence();
+		await finishPromise;
+		assert.ok(multiJournal.entries().some((e) => e.type === "fenced" && e.exec === orphan2), "second orphan must be fenced");
+		assert.equal(holdings(foldLedger(emptyLedger(), multiOrch.entries())).filter((h) => h.exec === orphan2).length, 0, "second orphan slot must be released");
+		assert.equal(multiJournal.entries().find((e) => e.type === "sealed" && e.call === multiCall)?.result?.status, "stopped", "call must seal stopped once all orphans are fenced and released");
+		assert.ok(multiJournal.entries().some((e) => e.type === "exec" && e.exec === `${multiCall}#1.3`), "seal execution must allocate strictly newer epoch #1.3");
+		assert.equal(foldLedger(emptyLedger(), multiOrch.entries()).writers.has(multiRepo), false, "writer lock must be released once sealed stopped");
+
+		await multiExec.shutdown();
+		await multiJournal.close();
+		await multiOrch.close();
+	}
+
+	// Case G5 (P1 regression): late stop() allocates a new execution (#1.2) whose FIRST fence times out;
+	// ordinary sweep retries #1.2, completes via settleStoppedInactive(), seals `stopped`, AND releases the writer lock without a competing writer.
+	{
+		const sweepStopHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-sweep-stop-writer-"));
+		t.after(() => rm(sweepStopHome, { recursive: true, force: true }));
+		const sweepStopRepo = join(sweepStopHome, "repo");
+		await mkdir(sweepStopRepo, { recursive: true });
+		const ssWid = "01MA6SSW000000000000000001";
+		const ssCall = `${ssWid}@1/k@1`;
+		const ssOrphan = `${ssCall}#1.1`;
+		const ssSealExec = `${ssCall}#1.2`;
+		const ssOrch = await openJournal(orchLedger(sweepStopHome));
+		await ssOrch.append("created", { rid: "rssw1", wid: ssWid, origin: "main:s1" });
+		await ssOrch.append("hold", { pool: "memory", slot: 0, exec: ssOrphan });
+		await ssOrch.append("writer-hold", { root: sweepStopRepo, call: ssCall });
+		const ssJournal = await openJournal(journalPath(sweepStopHome, ssWid));
+		await ssJournal.append("wf-created", { rid: "rssw1", origin: "main:s1", cwd: sweepStopRepo, revision: 1 });
+		await ssJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpssw1" });
+
+		let sealExecAttempts = 0;
+		let allowSweepRetry;
+		const waitSweepRetry = new Promise((r) => { allowSweepRetry = r; });
+		const ssExec = createExecutor(
+			{ home: sweepStopHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: ssOrch },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) {
+						if (execId === ssSealExec) {
+							sealExecAttempts++;
+							if (sealExecAttempts === 1) throw new Error("Fence timeout: newly allocated seal exec");
+							await waitSweepRetry;
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(() => ssExec.shutdown());
+		await ssExec.recover(ssWid, ssJournal, { batch: true });
+		await ssExec.finishRecovery();
+		// Orphan #1.1 fenced and released cleanly; no stop-intent yet so writer lock stays held.
+		assert.ok(ssJournal.entries().some((e) => e.type === "fenced" && e.exec === ssOrphan));
+		assert.equal(holdings(foldLedger(emptyLedger(), ssOrch.entries())).filter((h) => h.exec === ssOrphan).length, 0);
+		assert.equal(foldLedger(emptyLedger(), ssOrch.entries()).writers.get(sweepStopRepo)?.call, ssCall);
+
+		// Late stop() allocates #1.2, hits first-fence timeout, records fence-failed, and leaves call unsealed + writer lock held.
+		await ssExec.stop({ wid: ssWid, callId: ssCall });
+		assert.ok(sealExecAttempts >= 1, "late stop() must have attempted first fence on newly allocated #1.2");
+		assert.ok(ssJournal.entries().some((e) => e.type === "exec" && e.exec === ssSealExec));
+		assert.ok(ssJournal.entries().some((e) => e.type === "fence-failed" && e.exec === ssSealExec));
+		assert.equal(ssJournal.entries().some((e) => e.type === "sealed" && e.call === ssCall), false, "call must remain unsealed while #1.2 fence is failing");
+		assert.equal(foldLedger(emptyLedger(), ssOrch.entries()).writers.get(sweepStopRepo)?.call, ssCall, "writer lock must remain held while #1.2 fence is failing");
+
+		// Let the ordinary sweep retry #1.2 and succeed (with NO competing writer!): must seal `stopped` AND release the writer lock.
+		allowSweepRetry();
+		await waitUntil(
+			() => ssJournal.entries().some((e) => e.type === "sealed" && e.call === ssCall && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), ssOrch.entries()).writers.has(sweepStopRepo),
+			3000,
+			15,
+			"ordinary sweep completion to seal stopped and release writer lock via settleStoppedInactive",
+		);
+		assert.ok(sealExecAttempts >= 2, "ordinary sweep must have retried #1.2");
+		assert.ok(ssJournal.entries().some((e) => e.type === "fenced" && e.exec === ssSealExec));
+		assert.ok(ssJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${ssSealExec}` && e.resolution === "fenced"));
+		assert.equal(foldLedger(emptyLedger(), ssOrch.entries()).writers.has(sweepStopRepo), false, "writer lock must be released immediately after sweep seals stopped");
+
+		await ssExec.shutdown();
+		await ssJournal.close();
+		await ssOrch.close();
 	}
 
 	await wfJournal.close();

@@ -833,7 +833,7 @@ index d91465e..197cc24 100644
  export function receiptId(entry) {
      const rid = entry.message?.details?.rid ?? (entry.type === "custom_message" ? entry.details?.rid : undefined) ??
 diff --git a/dist/orchestrator/origin.js b/dist/orchestrator/origin.js
-index 1e56178..5eacd69 100644
+index 1e56178..e71f7ac 100644
 --- a/dist/orchestrator/origin.js
 +++ b/dist/orchestrator/origin.js
 @@ -7,6 +7,8 @@
@@ -855,9 +855,9 @@ index 1e56178..5eacd69 100644
 -    if (latest < 0)
 -        return branch.filter(plain);
 +    if (latest < 0) {
-+        if (!options?.preserveEdits)
++        if (!options?.durable)
 +            return branch.filter(plain);
-+        const kept = branch.filter(e => plain(e) || (e.type === 'context_edit' && !receipt(e)));
++        const kept = branch.filter(contextual);
 +        const ids = new Set(kept.filter(e => e.type !== 'context_edit').map(e => e.id));
 +        return kept.filter(e => e.type !== 'context_edit' || ids.has(e.targetId));
 +    }
@@ -904,7 +904,7 @@ index 1e56178..5eacd69 100644
          id = entry.parentId ?? undefined;
      }
 -    return [header, ...effectiveBranch(branch)].map(e => JSON.stringify(e)).join('\n') + '\n';
-+    return [header, ...effectiveBranch(branch, loc ? { preserveEdits: true } : undefined)].map(e => JSON.stringify(e)).join('\n') + '\n';
++    return [header, ...effectiveBranch(branch, loc ? { durable: true } : undefined)].map(e => JSON.stringify(e)).join('\n') + '\n';
  }
 diff --git a/dist/ui/session.js b/dist/ui/session.js
 index 4a9e2c5..c30190c 100644

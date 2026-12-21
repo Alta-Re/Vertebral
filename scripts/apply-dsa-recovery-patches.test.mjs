@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -87,4 +87,32 @@ test("acceptance suite fails closed when PI_DSA_182_TGZ and PI_DSA_182_DIR are u
 	});
 	assert.notEqual(res.status, 0, "acceptance suite must fail instead of skipping when pinned 1.8.2 fixture is missing");
 	assert.match(res.stdout + res.stderr, /PI_DSA_182_TGZ|PI_DSA_182_DIR/);
+});
+
+test("missing-fixture check runs without a built workspace or packages directory and README documents build prerequisite", async (t) => {
+	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-unbuilt-"));
+	t.after(() => rm(tmp, { recursive: true, force: true }));
+	const stagedScripts = join(tmp, "scripts");
+	await mkdir(stagedScripts, { recursive: true });
+	await copyFile(acceptanceSuite, join(stagedScripts, "dsa-recovery.test.mjs"));
+	await copyFile(applicatorScript, join(stagedScripts, "apply-dsa-recovery-patches.mjs"));
+
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(
+			([k]) => !["PI_DSA_182_TGZ", "PI_DSA_182_DIR"].includes(k.toUpperCase()) && !k.toUpperCase().startsWith("NODE_TEST_"),
+		),
+	);
+	const res = spawnSync(process.execPath, ["--test", join(stagedScripts, "dsa-recovery.test.mjs")], {
+		cwd: tmp,
+		env,
+		encoding: "utf8",
+		windowsHide: true,
+	});
+	const output = res.stdout + res.stderr;
+	assert.notEqual(res.status, 0, "missing-fixture check must still fail closed without packages/");
+	assert.match(output, /PI_DSA_182_TGZ|PI_DSA_182_DIR/, "must report missing fixture diagnostic on an unbuilt checkout");
+	assert.doesNotMatch(output, /ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)/, "missing-fixture check must not fail on unbuilt workspace dist imports");
+
+	const readme = await readFile(join(patchDir, "README.md"), "utf8");
+	assert.match(readme, /npm run build/, "README.md must document the workspace build prerequisite for the acceptance suite");
 });
