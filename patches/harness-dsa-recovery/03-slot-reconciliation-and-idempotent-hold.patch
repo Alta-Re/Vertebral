@@ -1,8 +1,8 @@
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index a591305..4b166e0 100644
+index a591305..201b0ee 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -337,17 +337,96 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -337,17 +337,131 @@ export default function createExecutor(ledgers, options = {}) {
      let queue = Promise.resolve(), closed = false, shuttingDown;
      let suspending;
      let sweeping;
@@ -22,26 +22,37 @@ index a591305..4b166e0 100644
 +    };
 +    async function parkWhileFailingFence(a) {
 +        const t = a.ticket;
-+        for (let blockedExec = callFailingFence(t.callId); blockedExec; blockedExec = callFailingFence(t.callId)) {
-+            if (interrupted(a))
-+                throw shutdownError();
-+            a.parking = blockedExec;
-+            for (const fn of a.onPark)
-+                fn();
-+            let wakeFn;
-+            try {
-+                await new Promise(resolve => {
-+                    const timer = setTimeout(resolve, config.k?.trackerMs ?? 1000);
-+                    wakeFn = () => { clearTimeout(timer); resolve(); };
-+                    a.wake = wakeFn;
-+                    waiters.add(wakeFn);
-+                });
++        let blockedExec = callFailingFence(t.callId);
++        if (!blockedExec)
++            return;
++        a.parking = blockedExec;
++        for (const fn of a.onPark)
++            fn();
++        try {
++            while (blockedExec) {
++                // Distinguish shutdown/suspend/retire/authority-loss from stop-intent: a stopped call stays parked until its
++                // orphan fence succeeds so it seals `stopped` and releases any held writer lock instead of exiting unsealed.
++                if (closed || Boolean(authority && !authority.alive()) || a.suspended || a.retired || retiredCall(t.journal, t.callId))
++                    throw shutdownError();
++                a.parking = blockedExec;
++                let wakeFn;
++                try {
++                    await new Promise(resolve => {
++                        const timer = setTimeout(resolve, config.k?.trackerMs ?? 1000);
++                        wakeFn = () => { clearTimeout(timer); resolve(); };
++                        a.wake = wakeFn;
++                        waiters.add(wakeFn);
++                    });
++                }
++                finally {
++                    if (wakeFn)
++                        waiters.delete(wakeFn);
++                }
++                blockedExec = callFailingFence(t.callId);
 +            }
-+            finally {
-+                if (wakeFn)
-+                    waiters.delete(wakeFn);
-+                a.parking = undefined;
-+            }
++        }
++        finally {
++            a.parking = undefined;
 +        }
 +    }
      // F2: a sweep error is transient: report it and retry at the next K1; it never blocks dispatch.
@@ -76,8 +87,32 @@ index a591305..4b166e0 100644
 +                    await release(exec);
 +                    failing.delete(exec);
 +                    orphanFailing.delete(exec);
-+                    if (info?.call)
-+                        active.get(info.call)?.wake();
++                    const call = info?.call;
++                    const a = call ? active.get(call) : undefined;
++                    if (a) {
++                        a.wake();
++                    }
++                    else if (j && !j.closed && call && !closed && !callFailingFence(call)) {
++                        if (!sealed(j, call) && !retiredCall(j, call) && entriesFor(j, call).some(e => e.type === "stop-intent")) {
++                            if (entriesFor(j, call).some(e => e.type === COMMAND_INTENT)) {
++                                const intent = entriesFor(j, call).findLast(e => e.type === COMMAND_INTENT), id = String(intent.id);
++                                const { wid, key, gen } = address(call);
++                                await sealCommand(j, { wid, key, gen, callId: call, spec: {} }, id, { status: "stopped" }, join(callDir(home, wid, key, gen), commandDirName(Number(intent.n)))).catch(error => { if (error?.name !== "ExecutorShutdown")
++                                    throw error; });
++                            }
++                            else {
++                                const sealExec = current(j, call) ?? `${call}#1.${nextExecEpoch(j, call)}`;
++                                if (!current(j, call))
++                                    await serial(() => j.append(JT.exec, { call, exec: sealExec }));
++                                if (await fence(j, sealExec)) {
++                                    const { key, gen } = address(call);
++                                    await finish(j, call, sealExec, buildCallResult({ key, gen, status: "stopped", output: "" }));
++                                }
++                            }
++                        }
++                        if ((sealed(j, call) || retiredCall(j, call)) && writerFenced(j.entries(), call))
++                            await writerRelease(call);
++                    }
 +                    wake();
 +                }
 +                catch (error) {
@@ -99,7 +134,7 @@ index a591305..4b166e0 100644
      };
      const sweepTimer = setInterval(sweep, options.sweepMs ?? 30000);
      sweepTimer.unref();
-@@ -356,7 +435,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -356,7 +470,7 @@ export default function createExecutor(ledgers, options = {}) {
      // per fence failure that did not come from a sweep, so a probe that keeps failing is retried at the interval, as before.
      let sweepSoon;
      const sweepNow = () => {
@@ -108,7 +143,7 @@ index a591305..4b166e0 100644
              return;
          sweepSoon = setTimeout(() => { sweepSoon = undefined; if (!closed)
              sweep(); }, 0);
-@@ -390,6 +469,107 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -390,6 +504,107 @@ export default function createExecutor(ledgers, options = {}) {
              await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
          wake();
      }
@@ -216,7 +251,7 @@ index a591305..4b166e0 100644
      function commandAttemptKnown(exec) {
          const match = /^command:(.+)#(\d+)$/.exec(exec);
          if (!match)
-@@ -848,7 +1028,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -848,7 +1063,11 @@ export default function createExecutor(ledgers, options = {}) {
      }
      /** Whether every execution of `call` was fenced: until then its processes may still write. */
      function writerFenced(entries, call) {
@@ -228,7 +263,7 @@ index a591305..4b166e0 100644
          return entries.every(e => (e.type !== JT.exec || callOf(String(e.exec)) !== call || fenced.has(String(e.exec))) &&
              (e.type !== "quarantine-exec" || String(e.call) !== call || fenced.has(String(e.exec))));
      }
-@@ -857,6 +1041,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -857,6 +1076,8 @@ export default function createExecutor(ledgers, options = {}) {
      function writerEnded(call) {
          if (active.has(call))
              return false;
@@ -237,7 +272,7 @@ index a591305..4b166e0 100644
          const { wid } = address(call), rev = Number(/^.*@(\d+)\//.exec(call)?.[1]);
          const journal = journals.get(wid);
          let entries;
-@@ -869,7 +1055,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -869,7 +1090,7 @@ export default function createExecutor(ledgers, options = {}) {
              throw error;
          }
          if (!entries.length)
@@ -246,7 +281,7 @@ index a591305..4b166e0 100644
          if (!writerFenced(entries, call))
              return false;
          const revised = entries.findLastIndex(e => e.type === "revised");
-@@ -945,13 +1131,13 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -945,13 +1166,13 @@ export default function createExecutor(ledgers, options = {}) {
      }
      const widOf = (exec) => exec.slice(0, exec.indexOf("@"));
      /** Whether `origin` has reached `maxWipPerOrigin` concurrently running (memory-holding) agent executions. */
@@ -262,7 +297,7 @@ index a591305..4b166e0 100644
                  held++;
          return held >= limit;
      }
-@@ -1026,10 +1212,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1026,10 +1247,12 @@ export default function createExecutor(ledgers, options = {}) {
          const t = a.ticket;
          /** Local pool/slot admission (byte-for-byte identical to 1.7.0 when router, maxRunning & maxWipPerOrigin are absent). Called serially. */
          const admitLocal = async (blocked, tried) => {
@@ -277,7 +312,7 @@ index a591305..4b166e0 100644
                  return;
              const decision = await decide(), pool = decision.pool;
              let models = decision.candidates;
-@@ -1068,8 +1256,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1068,8 +1291,10 @@ export default function createExecutor(ledgers, options = {}) {
                  // The model's own slots on its provider (when `providers.<p>.models[id]` exists) must have room too.
                  const mpool = provider !== undefined ? modelPool(provider, model.id) : "", mlimit = modelLimit(settings().providers, provider, model.id);
                  const mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -290,7 +325,7 @@ index a591305..4b166e0 100644
                  if (providerFull || modelFull) {
                      if (provider) {
                          if (providerFull)
-@@ -1095,22 +1285,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1095,22 +1320,11 @@ export default function createExecutor(ledgers, options = {}) {
                  }
                  if (!admitted)
                      return;
@@ -317,7 +352,7 @@ index a591305..4b166e0 100644
                      // After its next try, the first call admitted to a used-up provider is its probe: its first request
                      // either goes through (the provider is available again) or is refused, which uses no quota.
                      if (probe)
-@@ -1192,6 +1371,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1192,6 +1406,8 @@ export default function createExecutor(ledgers, options = {}) {
              const phase1 = await serial(async () => {
                  if (interrupted(a) || await workflowReached(t))
                      return { kind: "stop" };
@@ -326,7 +361,7 @@ index a591305..4b166e0 100644
                  if (writer && !await writerAdmit(a, writer))
                      return { kind: "wait" };
                  const routerCfg = settings().router;
-@@ -1221,7 +1402,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1221,7 +1437,7 @@ export default function createExecutor(ledgers, options = {}) {
                      routerRetry = undefined;
                  }
                  const maxRunning = settings().maxRunning;
@@ -335,7 +370,7 @@ index a591305..4b166e0 100644
                      mine.blockedOn = new Set();
                      mine.tried = new Map();
                      mine.at = Date.now();
-@@ -1302,12 +1483,14 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1302,12 +1518,14 @@ export default function createExecutor(ledgers, options = {}) {
                      }
                      // route.action === "proceed"
                      try {
@@ -352,7 +387,7 @@ index a591305..4b166e0 100644
                              return { kind: "wait" };
                          const model = route.model, provider = model.provider;
                          const holdSlots = liveRouterCfg.holdProviderSlots === true;
-@@ -1334,8 +1517,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1334,8 +1552,10 @@ export default function createExecutor(ledgers, options = {}) {
                              mpool = modelPool(provider, model.id);
                              mlimit = modelLimit(settings().providers, provider, model.id);
                              mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -365,7 +400,7 @@ index a591305..4b166e0 100644
                              if (providerFull || modelFull) {
                                  if (providerFull)
                                      blocked.add(provider);
-@@ -1358,22 +1543,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1358,22 +1578,11 @@ export default function createExecutor(ledgers, options = {}) {
                          }
                          if (!admitted)
                              return { kind: "wait" };
@@ -392,7 +427,7 @@ index a591305..4b166e0 100644
                              if (probe)
                                  await orch.append("provider-probe", { provider, exec });
                          }
-@@ -2061,6 +2235,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2061,6 +2270,7 @@ export default function createExecutor(ledgers, options = {}) {
       *  attempt of a `rerun: true` call starts once more, only after a scan found none of its processes. A start (the
       *  first attempt or the rerun) waits while the workflow is held: the run ends and the engine runs it after resume. */
      async function executeCommand(a) {
@@ -400,12 +435,21 @@ index a591305..4b166e0 100644
          const t = a.ticket, journal = t.journal, call = t.callId;
          const own = () => entriesFor(journal, call);
          const dirOf = (n) => join(callDir(home, t.wid, t.key, t.gen), commandDirName(n));
-@@ -2336,10 +2511,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2336,10 +2546,21 @@ export default function createExecutor(ledgers, options = {}) {
              await effects.afterSeal(t, result);
              return result;
          }
 +        // Park the call before preparation or any early seal while any failing orphan fence for this call is still unfenced.
 +        await parkWhileFailingFence(a);
++        // A call stopped before or while parked on an orphan fence seals `stopped` once the fence succeeds, before preparing
++        // any worktree/session or releasing the writer lock in `run().finally`.
++        if (stopped(a)) {
++            const exec = current(journal, t.callId) ?? `${t.callId}#1.${nextExecEpoch(journal, t.callId)}`;
++            if (!current(journal, t.callId))
++                await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
++            await fence(journal, exec, { park: a });
++            return finish(journal, t.callId, exec, makeResult("stopped"));
++        }
          // EX2: an exact call runs on the origin's model. The admission refuses the fanout forms; a script that names a
          // model in an exact call is refused here (before the call is rebuilt as a fork).
          if (t.spec.context === "exact" && t.spec.model !== undefined) {
@@ -414,7 +458,7 @@ index a591305..4b166e0 100644
              if (!current(journal, t.callId))
                  await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
              await fence(journal, exec, { park: a });
-@@ -2408,7 +2585,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2408,11 +2629,12 @@ export default function createExecutor(ledgers, options = {}) {
                  unprepared = String(error);
              }
          if (unprepared !== undefined) {
@@ -424,7 +468,12 @@ index a591305..4b166e0 100644
              if (!current(journal, t.callId))
                  await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
              await fence(journal, exec, { park: a });
-@@ -2598,8 +2776,10 @@ export default function createExecutor(ledgers, options = {}) {
+-            return finish(journal, t.callId, exec, makeResult("failed", "", unprepared));
++            return finish(journal, t.callId, exec, stopped(a) ? makeResult("stopped") : makeResult("failed", "", unprepared));
+         }
+         for (;;) {
+             const old = sealed(journal, t.callId);
+@@ -2598,8 +2820,10 @@ export default function createExecutor(ledgers, options = {}) {
                      await release(exec);
                  }
              }
@@ -436,7 +485,35 @@ index a591305..4b166e0 100644
              exec = `${t.callId}#1.${epoch}`;
              await serial(() => journal.append(JT.exec, { exec, call: t.callId }));
              if (interrupted(a)) {
-@@ -3290,6 +3470,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3162,6 +3386,9 @@ export default function createExecutor(ledgers, options = {}) {
+             for (const a of active.values())
+                 if (a.ticket.wid === target.wid && (!target.callId || a.ticket.callId === target.callId))
+                     calls.add(a.ticket.callId);
++            for (const info of orphanFailing.values())
++                if (info?.call && callWid(info.call) === target.wid && (!target.callId || info.call === target.callId))
++                    calls.add(info.call);
+             for (const call of calls) {
+                 const a = active.get(call);
+                 if (a) {
+@@ -3183,7 +3410,7 @@ export default function createExecutor(ledgers, options = {}) {
+                     await settledOrParked(a);
+                 else if (entriesFor(journal, call).some(e => e.type === COMMAND_INTENT)) {
+                     // A command call nobody watches here (not adopted yet): end its tree, then seal it stopped.
+-                    if (sealed(journal, call) || retiredCall(journal, call))
++                    if (sealed(journal, call) || retiredCall(journal, call) || callFailingFence(call))
+                         continue;
+                     const intent = entriesFor(journal, call).findLast(e => e.type === COMMAND_INTENT), id = String(intent.id);
+                     await endCommand(id, commandKnown(entriesFor(journal, call).findLast(e => e.type === COMMAND_STARTED && e.id === id)));
+@@ -3193,7 +3420,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 }
+                 else {
+                     const exec = current(journal, call);
+-                    if (!exec || sealed(journal, call))
++                    if (!exec || sealed(journal, call) || callFailingFence(call))
+                         continue;
+                     // F1: a stuck fence leaves the call unsealed; the sweep seals it stopped once the exec is retired.
+                     if (!await fence(journal, exec))
+@@ -3290,6 +3517,7 @@ export default function createExecutor(ledgers, options = {}) {
              if (options.batch)
                  unfinished.push({ journal, calls: ended });
              else {
@@ -444,7 +521,7 @@ index a591305..4b166e0 100644
                  await (await outbox).republishPending();
                  await finishCalls(journal, ended);
              }
-@@ -3298,6 +3479,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3298,6 +3526,7 @@ export default function createExecutor(ledgers, options = {}) {
          async finishRecovery() {
              const batch = unfinished.splice(0);
              await serial(() => resolveWorktrees());
@@ -452,7 +529,7 @@ index a591305..4b166e0 100644
              const sender = await outbox;
              await sender.republishPending();
              // E2: republication may restore envelopes of sealed calls, also of calls skipped as complete; the seal resolves them.
-@@ -3448,7 +3630,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3448,7 +3677,7 @@ export default function createExecutor(ledgers, options = {}) {
                      for (const a of commands)
                          a.wake();
                      await Promise.allSettled(commands.map(a => a.promise));

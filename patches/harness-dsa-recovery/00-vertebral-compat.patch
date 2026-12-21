@@ -1,10 +1,33 @@
 diff --git a/dist/compat/durable-session.js b/dist/compat/durable-session.js
 new file mode 100644
-index 0000000..6bece9d
+index 0000000..6674740
 --- /dev/null
 +++ b/dist/compat/durable-session.js
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,372 @@
 +import { CT } from "../types.js";
++
++const COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
++const COMPACTION_SUMMARY_SUFFIX = "\n</summary>";
++
++function messageText(content) {
++    if (typeof content === "string")
++        return content;
++    if (Array.isArray(content))
++        return content.filter(b => b && b.type === "text" && typeof b.text === "string").map(b => b.text).join("");
++    return "";
++}
++
++function entryTimestamp(v) {
++    if (typeof v?.data?.timestamp === "number" && Number.isFinite(v.data.timestamp))
++        return new Date(v.data.timestamp).toISOString();
++    if (Array.isArray(v?.model)) {
++        for (const m of v.model) {
++            if (typeof m?.timestamp === "number" && Number.isFinite(m.timestamp))
++                return new Date(m.timestamp).toISOString();
++        }
++    }
++    return undefined;
++}
 +
 +/** Extract Vertebral 0.1.0 durable storage metadata from a session index header. */
 +export function extractDurableLocation(entries) {
@@ -68,12 +91,12 @@ index 0000000..6bece9d
 +                const entryId = Number(v.id);
 +                if (!Number.isSafeInteger(convId) || !Number.isSafeInteger(entryId))
 +                    continue;
-+                let list = state.entriesByConv.get(convId);
-+                if (!list) {
-+                    list = [];
-+                    state.entriesByConv.set(convId, list);
++                let map = state.entriesByConv.get(convId);
++                if (!map) {
++                    map = new Map();
++                    state.entriesByConv.set(convId, map);
 +                }
-+                list.push(v);
++                map.set(entryId, v);
 +                changed = true;
 +            }
 +        }
@@ -99,40 +122,140 @@ index 0000000..6bece9d
 +    segments.reverse();
 +    const entries = [];
 +    for (const seg of segments) {
-+        const list = state.entriesByConv.get(seg.conversationId);
-+        if (!list?.length)
++        const map = state.entriesByConv.get(seg.conversationId);
++        if (!map?.size)
 +            continue;
-+        const ordered = list.filter(v => Number(v.id) <= seg.upper).sort((a, b) => Number(a.id) - Number(b.id));
++        const ordered = [...map.values()].filter(v => Number(v.id) <= seg.upper).sort((a, b) => Number(a.id) - Number(b.id));
 +        for (const v of ordered) {
-+            const kind = v.kind;
-+            if (kind === "coding-agent.custom" && v.data && typeof v.data === "object") {
-+                const d = v.data;
-+                const ts = typeof d.timestamp === "number" ? new Date(d.timestamp).toISOString() : undefined;
++            const kind = typeof v.kind === "string" ? v.kind : "";
++            const id = `durable-${v.id}`;
++            const ts = entryTimestamp(v);
++            if (kind === "pi.compaction") {
++                const u = Array.isArray(v.model) ? v.model.find(m => m && m.role === "user") : undefined;
++                let summary = u ? messageText(u.content) : (typeof v.data?.summary === "string" ? v.data.summary : "");
++                if (summary.startsWith(COMPACTION_SUMMARY_PREFIX) && summary.endsWith(COMPACTION_SUMMARY_SUFFIX))
++                    summary = summary.slice(COMPACTION_SUMMARY_PREFIX.length, -COMPACTION_SUMMARY_SUFFIX.length);
++                const head = Number(v.head);
 +                entries.push({
-+                    type: "custom_message",
-+                    id: `durable-${v.id}`,
-+                    customType: d.customType,
-+                    content: d.content,
-+                    display: d.display,
-+                    ...(d.details !== undefined ? { details: d.details } : {}),
++                    type: "compaction",
++                    id,
++                    summary,
++                    firstKeptEntryId: Number.isSafeInteger(head) ? `durable-${head}` : id,
++                    tokensBefore: Number(v.data?.tokensBefore ?? 0),
 +                    ...(ts ? { timestamp: ts } : {}),
 +                });
 +                continue;
 +            }
-+            if ((kind === "pi.assistant" || kind === "pi.user" || kind === "pi.tool-result") && Array.isArray(v.model)) {
++            if (kind === "pi.reset") {
++                const u = Array.isArray(v.model) ? v.model.find(m => m && m.role === "user") : undefined;
++                const summary = u ? messageText(u.content) : "";
++                entries.push({
++                    type: "compaction",
++                    id,
++                    summary,
++                    firstKeptEntryId: id,
++                    tokensBefore: 0,
++                    ...(ts ? { timestamp: ts } : {}),
++                });
++                continue;
++            }
++            if (kind === "coding-agent.context-edit" && Array.isArray(v.edits) && v.edits.length > 0) {
++                let pushed = 0;
++                for (const edit of v.edits) {
++                    if (!edit || !Number.isSafeInteger(Number(edit.target)))
++                        continue;
++                    const editId = pushed === 0 ? id : `${id}-${pushed}`;
++                    if (edit.action === "omit") {
++                        entries.push({ type: "context_edit", id: editId, targetId: `durable-${Number(edit.target)}`, replacement: null, ...(ts ? { timestamp: ts } : {}) });
++                        pushed++;
++                    }
++                    else if (edit.action === "replace" && Array.isArray(edit.messages) && edit.messages[0] && ["user", "assistant", "toolResult"].includes(edit.messages[0].role)) {
++                        entries.push({ type: "context_edit", id: editId, targetId: `durable-${Number(edit.target)}`, replacement: { content: edit.messages[0].content }, ...(ts ? { timestamp: ts } : {}) });
++                        pushed++;
++                    }
++                }
++                if (pushed > 0)
++                    continue;
++            }
++            if (kind === "coding-agent.custom" && v.data && typeof v.data === "object") {
++                const d = v.data;
++                if (d.role === "branchSummary") {
++                    entries.push({
++                        type: "branch_summary",
++                        id,
++                        fromId: d.fromId ?? null,
++                        summary: typeof d.summary === "string" ? d.summary : "",
++                        ...(ts ? { timestamp: ts } : {}),
++                    });
++                    continue;
++                }
++                if (d.role === "compactionSummary") {
++                    const head = Number(v.head);
++                    entries.push({
++                        type: "compaction",
++                        id,
++                        summary: typeof d.summary === "string" ? d.summary : "",
++                        firstKeptEntryId: Number.isSafeInteger(head) ? `durable-${head}` : id,
++                        tokensBefore: Number(d.tokensBefore ?? 0),
++                        ...(ts ? { timestamp: ts } : {}),
++                    });
++                    continue;
++                }
++                if (d.role === "bashExecution" && !d.excludeFromContext) {
++                    entries.push({
++                        type: "message",
++                        id,
++                        ...(ts ? { timestamp: ts } : {}),
++                        message: d,
++                    });
++                    continue;
++                }
++                if (d.role === "custom" || typeof d.customType === "string") {
++                    entries.push({
++                        type: "custom_message",
++                        id,
++                        customType: d.customType,
++                        content: d.content,
++                        display: d.display,
++                        ...(d.details !== undefined ? { details: d.details } : {}),
++                        ...(ts ? { timestamp: ts } : {}),
++                    });
++                    continue;
++                }
++                entries.push({
++                    type: "custom",
++                    id,
++                    customType: kind,
++                    data: d,
++                    ...(ts ? { timestamp: ts } : {}),
++                });
++                continue;
++            }
++            if ((kind === "pi.user" || kind === "pi.assistant" || kind === "pi.tool-result") && Array.isArray(v.model)) {
++                let pushed = 0;
 +                for (let i = 0; i < v.model.length; i++) {
 +                    const m = v.model[i];
 +                    if (!m || typeof m !== "object")
 +                        continue;
-+                    const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : undefined;
++                    const mTs = typeof m.timestamp === "number" && Number.isFinite(m.timestamp) ? new Date(m.timestamp).toISOString() : ts;
 +                    entries.push({
 +                        type: "message",
-+                        id: i === 0 ? `durable-${v.id}` : `durable-${v.id}-${i}`,
-+                        ...(ts ? { timestamp: ts } : {}),
++                        id: pushed === 0 ? id : `${id}-${pushed}`,
++                        ...(mTs ? { timestamp: mTs } : {}),
 +                        message: m,
 +                    });
++                    pushed++;
 +                }
++                if (pushed > 0)
++                    continue;
 +            }
++            entries.push({
++                type: "custom",
++                id,
++                customType: kind || "durable.entry",
++                ...(ts ? { timestamp: ts } : {}),
++                ...(v.data !== undefined ? { data: v.data } : {}),
++            });
 +        }
 +    }
 +    return entries;
@@ -194,7 +317,15 @@ index 0000000..6bece9d
 +        }
 +        items.push({ entry: e, src: 0, idx: i, t: entryTimeMs(e) });
 +    }
-+    let prevDurableT = -1;
++    let firstDurableT = Number.MAX_SAFE_INTEGER;
++    for (const e of durableEntries) {
++        const t = entryTimeMs(e);
++        if (t !== Number.MAX_SAFE_INTEGER) {
++            firstDurableT = t;
++            break;
++        }
++    }
++    let prevDurableT = firstDurableT === Number.MAX_SAFE_INTEGER ? -1 : firstDurableT;
 +    for (let i = 0; i < durableEntries.length; i++) {
 +        const e = durableEntries[i];
 +        let t = entryTimeMs(e);
@@ -485,10 +616,10 @@ index 23697bf..f1a2fbd 100644
              const fullChildEnv = { ...process.env, ...childEnv };
              try {
 diff --git a/dist/orchestrator/executor/session.js b/dist/orchestrator/executor/session.js
-index d91465e..9a41005 100644
+index d91465e..197cc24 100644
 --- a/dist/orchestrator/executor/session.js
 +++ b/dist/orchestrator/executor/session.js
-@@ -1,8 +1,10 @@
+@@ -1,25 +1,44 @@
  import { createHash } from "node:crypto";
  import { open } from "node:fs/promises";
 +import { join } from "node:path";
@@ -499,7 +630,34 @@ index d91465e..9a41005 100644
  // A child session is append-only while observed (pi appends whole lines), so a cached state is extended by parsing only
  // the bytes appended since the last read. A different inode, a shorter file or a changed first 4 KiB (pi rewrites a
  // session in place when it migrates or initializes it) is read from scratch.
-@@ -20,6 +22,8 @@ export async function readSessionState(path) {
+ const HEAD = 4096;
+ const cache = new Map();
++const inFlight = new Map();
++const forgotten = new Set();
+ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+ const EMPTY = { entries: [], corrupt: [] };
+ /** C5, E4, F3: Read complete native entries incrementally; an unfinished trailing line is ignored and a malformed
+- *  complete line is skipped (pi's own loader does the same), reported by its 1-based line number in `corrupt`. */
+-export async function readSessionState(path) {
++ *  complete line is skipped (pi's own loader does the same), reported by its 1-based line number in `corrupt`.
++ *  Refreshes are serialized per session path so concurrent readers never mutate shared durable state simultaneously. */
++export function readSessionState(path) {
+     reads++;
++    const prev = inFlight.get(path) ?? Promise.resolve();
++    const run = prev.then(() => readSessionStateNow(path));
++    const tail = run.catch(() => { });
++    inFlight.set(path, tail);
++    void tail.finally(() => {
++        if (inFlight.get(path) === tail)
++            inFlight.delete(path);
++    });
++    return run;
++}
++async function readSessionStateNow(path) {
++    forgotten.delete(path);
+     const file = await open(path, "r").catch(error => { if (error.code === "ENOENT")
+         return undefined; throw error; });
+     if (!file) {
          cache.delete(path);
          return EMPTY;
      }
@@ -508,7 +666,7 @@ index d91465e..9a41005 100644
      try {
          const { dev, ino, size } = await statHandleIdentity(file);
          const head = Buffer.alloc(Math.min(HEAD, size));
-@@ -29,42 +33,82 @@ export async function readSessionState(path) {
+@@ -29,42 +48,91 @@ export async function readSessionState(path) {
                  break;
              read += bytesRead;
          }
@@ -581,6 +739,8 @@ index d91465e..9a41005 100644
 +    if (!loc) {
 +        cached.durable = undefined;
 +        cached.state = cached.indexState;
++        if (forgotten.delete(path))
++            cache.delete(path);
 +        return cached.state;
 +    }
 +    const mainPath = join(loc.directory, DURABLE_MAIN_FILE);
@@ -589,14 +749,19 @@ index d91465e..9a41005 100644
 +    if (!dFile) {
 +        cached.durable = undefined;
 +        cached.state = cached.indexState;
++        if (forgotten.delete(path))
++            cache.delete(path);
 +        return cached.state;
 +    }
 +    try {
 +        const { dev: dDev, ino: dIno, size: dSize } = await statHandleIdentity(dFile);
 +        let dCache = cached.durable;
 +        const reusable = dCache && dCache.path === mainPath && dCache.dev === dDev && dCache.ino === dIno && dCache.active === loc.active && dSize >= dCache.size;
-+        if (reusable && dSize === dCache.size && !indexChanged && cached.state)
++        if (reusable && dSize === dCache.size && !indexChanged && cached.state) {
++            if (forgotten.delete(path))
++                cache.delete(path);
 +            return cached.state;
++        }
 +        const dFrom = reusable ? dCache.length : 0;
 +        const dState = reusable ? dCache.state : createDurableState();
 +        const { text, offset } = await readCompleteLinesFrom(dFile, dFrom, dSize);
@@ -610,6 +775,8 @@ index d91465e..9a41005 100644
 +                corrupt: cached.indexState.corrupt
 +            };
 +        }
++        if (forgotten.delete(path))
++            cache.delete(path);
 +        return cached.state;
 +    }
 +    finally {
@@ -618,6 +785,19 @@ index d91465e..9a41005 100644
  }
  let reads = 0;
  /** How many session reads (readSessionState calls) this process made: a diagnostic, e.g. of what a recovery read. */
+@@ -74,7 +142,11 @@ export async function readSession(path) {
+     return (await readSessionState(path)).entries;
+ }
+ /** F3: Drop the cached state of a session that is no longer observed. */
+-export function forgetSession(path) { cache.delete(path); }
++export function forgetSession(path) {
++    cache.delete(path);
++    if (inFlight.has(path))
++        forgotten.add(path);
++}
+ /** P4, P27: Native message receipts and control resolutions share one identity lookup. */
+ export function receiptId(entry) {
+     const rid = entry.message?.details?.rid ?? (entry.type === "custom_message" ? entry.details?.rid : undefined) ??
 diff --git a/dist/orchestrator/origin.js b/dist/orchestrator/origin.js
 index 1e56178..9dc7657 100644
 --- a/dist/orchestrator/origin.js

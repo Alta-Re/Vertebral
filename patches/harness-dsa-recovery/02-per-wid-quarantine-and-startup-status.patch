@@ -233,7 +233,7 @@ index bdd1520..4ccd5d3 100644
          ];
      }
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 6093983..9079ac0 100644
+index 6093983..8d0115c 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
 @@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
@@ -287,10 +287,20 @@ index 6093983..9079ac0 100644
          const body = req.body;
          for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
              const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
-@@ -974,6 +1000,19 @@ export class Engine {
+@@ -974,6 +1000,31 @@ export class Engine {
      /** A1, housekeeping: The pruned entry commits first; then the handle closes and the files go (recovery finishes them).
       *  Returns the reject reason `event-log: …` when the workflow's events could not be logged first (nothing removed). */
      async pruneWorkflow(rid, wf) {
++        // If another path (e.g. event backfill) is already quarantining or replaced this workflow, await it and abort prune.
++        const pendingQuarantine = this.store.quarantining?.get(wf.wid);
++        if (pendingQuarantine) {
++            await pendingQuarantine.catch(() => { });
++            const currentWf = this.store.workflows.get(wf.wid);
++            if (currentWf !== wf)
++                return (currentWf ? this.unprunable(currentWf) : undefined) ?? `quarantined:${wf.wid}: journal quarantined during prune`;
++        }
++        if (this.store.workflows.get(wf.wid) !== wf)
++            return `quarantined:${wf.wid}: workflow replaced before prune`;
 +        // Verify the target journal (decoding a lazy settled journal if needed) before flushing or committing `pruned`,
 +        // so a corrupt, fully watermarked journal cannot be silently deleted without preserving its evidence.
 +        try {
@@ -299,6 +309,8 @@ index 6093983..9079ac0 100644
 +        catch (error) {
 +            if (error instanceof JournalCorrupt && await this.store.quarantineLazy(wf.wid, error))
 +                return `quarantined:${wf.wid}: ${error.message}`;
++            if (this.store.workflows.get(wf.wid) !== wf)
++                return `quarantined:${wf.wid}: journal replaced during prune`;
 +            throw error;
 +        }
 +        const blocked = this.unprunable(wf);
@@ -307,7 +319,7 @@ index 6093983..9079ac0 100644
          const bytes = await this.store.footprint(wf.wid);
          const done = this.terminal(wf), entries = this.ledgers.orch.entries();
          const createdBy = String(entries.find(e => e.type === JT.created && e.wid === wf.wid)?.rid ?? '');
-@@ -987,6 +1026,10 @@ export class Engine {
+@@ -987,6 +1038,10 @@ export class Engine {
          catch (error) {
              return `event-log: ${error instanceof Error ? error.message : String(error)}`;
          }
@@ -718,7 +730,7 @@ index 6bd8a05..fdf66ee 100644
      return { ...wf, calls, ...(wf.origin === undefined && origin.get(wid) !== undefined ? { origin: origin.get(wid) } : {}), ...(existsSync(log) ? { scriptLog: log } : {}),
          ...(isLive(wf) && held.held(wid) ? { paused: true } : {}) };
 diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
-index ddc2743..4c72034 100644
+index ddc2743..3116b5a 100644
 --- a/dist/orchestrator/store.js
 +++ b/dist/orchestrator/store.js
 @@ -18,7 +18,7 @@ import { emptyLedger, foldLedger, holdings } from "./ledger.js";
@@ -730,8 +742,12 @@ index ddc2743..4c72034 100644
  import { JT } from "../types.js";
  import { pinOrigin } from "./origin.js";
  import { captureOf, factsOf } from "./exact.js";
-@@ -210,6 +210,8 @@ export class Store {
+@@ -208,8 +208,12 @@ export class Store {
+     workflows = new Map();
+     /** Workflows whose journal was quarantined during this recovery (event pump resets their watermark). */
      quarantined = new Set();
++    /** In-flight runtime quarantines keyed by wid so concurrent callers share one quarantine and never overwrite the aside. */
++    quarantining = new Map();
      /** Called after each append to a workflow journal (the event pump derives from it). */
      appended;
 +    /** Optional hook invoked when a lazy workflow journal is quarantined at runtime (resets pump watermark & registers journal). */
@@ -739,7 +755,7 @@ index ddc2743..4c72034 100644
      ledgers;
      /** Terminal workflows awaiting file verification; reuse their immutable revision intent instead of a wrapper. */
      unverified = new Map();
-@@ -736,7 +738,7 @@ export class Store {
+@@ -736,7 +740,7 @@ export class Store {
      }
      /** Quarantine a corrupt workflow journal aside (preserving it as `journal.jsonl.corrupt-<ms>`) and replace it with
       *  an atomic terminal `failed` journal so one damaged workflow never crash-loops the whole host orchestrator. */
@@ -748,7 +764,7 @@ index ddc2743..4c72034 100644
          const wid = intent.wid, dir = dirname(path), now = Date.now();
          const aside = existingAside ?? (() => {
              const baseAside = `${path}.corrupt-${now}`;
-@@ -769,8 +771,25 @@ export class Store {
+@@ -769,8 +773,25 @@ export class Store {
              push('quarantine-exec', { call: cut > 0 ? exec.slice(0, cut) : exec, exec });
          }
          for (const call of orphanedWriterCalls) {
@@ -776,7 +792,7 @@ index ddc2743..4c72034 100644
          }
          if (lastRevise && Number(lastRevise.revision) > 1) {
              push('revised', {
-@@ -792,6 +811,7 @@ export class Store {
+@@ -792,6 +813,7 @@ export class Store {
              await f.close();
          }
          try {
@@ -784,7 +800,7 @@ index ddc2743..4c72034 100644
              const beforeRename = () => this.assertAuthority('quarantine-replace');
              if (!existingAside)
                  await replacePath(path, aside, { beforeRename });
-@@ -806,9 +826,44 @@ export class Store {
+@@ -806,9 +828,60 @@ export class Store {
          forgetJournalSnapshot(path);
          await rm(settledPath(this.ledgers.home, wid), { force: true });
          await rm(join(digestDir(this.ledgers.home), `${wid}.json`), { force: true });
@@ -796,35 +812,51 @@ index ddc2743..4c72034 100644
          return openJournal(path, this.ledgers.authority ? { authority: this.ledgers.authority } : undefined);
      }
 +    /** Quarantine a lazy workflow journal whose interior corruption was first discovered on decode during intake,
-+     *  backfill, compaction, or prune, using the same upstream aside + terminal replacement journal model. */
-+    async quarantineLazy(wid, error) {
++     *  backfill, compaction, or prune, using the same upstream aside + terminal replacement journal model.
++     *  Shares one in-flight quarantine per workflow so concurrent callers never re-quarantine or overwrite the aside. */
++    quarantineLazy(wid, error) {
 +        if (!(error instanceof JournalCorrupt))
-+            return undefined;
++            return Promise.resolve(undefined);
++        const pending = this.quarantining.get(wid);
++        if (pending)
++            return pending;
++        if (this.quarantined.has(wid)) {
++            const current = this.workflows.get(wid);
++            if (current && current.journal.loaded !== false)
++                return Promise.resolve(current);
++        }
 +        const intent = this.index().createByWid.get(wid);
 +        if (!intent || this.pruned().has(wid))
-+            return undefined;
-+        const existing = this.workflows.get(wid);
-+        const path = journalPath(this.ledgers.home, wid);
-+        const journal = await this.quarantineJournal(intent, path, error, undefined, async () => {
-+            clearTimeout(this.pinRest.get(wid));
-+            this.pinRest.delete(wid);
-+            this.unverified.delete(wid);
-+            this.workflows.delete(wid);
-+            await existing?.journal.close().catch(() => { });
++            return Promise.resolve(undefined);
++        const run = (async () => {
++            const existing = this.workflows.get(wid);
++            const path = journalPath(this.ledgers.home, wid);
++            const journal = await this.quarantineJournal(intent, path, error, undefined, async () => {
++                clearTimeout(this.pinRest.get(wid));
++                this.pinRest.delete(wid);
++                this.unverified.delete(wid);
++                this.workflows.delete(wid);
++                await existing?.journal.close().catch(() => { });
++            });
++            const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
++            const revision = revised ? Number(revised.revision) : 1, current = revised ?? intent;
++            const fallbackPins = () => ({
++                pins: { source: '', args: null, agents: [], inputs: {} }, scriptPath: join(pinnedDir(this.ledgers.home, wid), 'script.js'), inputs: {},
++            });
++            const files = await this.pinnedFiles(wid, revision, current, false).catch(fallbackPins);
++            const wf = { wid, revision, origin: intent.origin, cwd: intent.cwd, journal, ...files, ...(intent.wake ? { wake: intent.wake } : {}) };
++            this.releasePins(wf);
++            this.unverified.set(wid, current);
++            journal.onAppend = () => this.appended?.(wid);
++            this.workflows.set(wid, wf);
++            await this.onQuarantined?.(wid, journal);
++            return wf;
++        })().finally(() => {
++            if (this.quarantining.get(wid) === run)
++                this.quarantining.delete(wid);
 +        });
-+        const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
-+        const revision = revised ? Number(revised.revision) : 1, current = revised ?? intent;
-+        const fallbackPins = () => ({
-+            pins: { source: '', args: null, agents: [], inputs: {} }, scriptPath: join(pinnedDir(this.ledgers.home, wid), 'script.js'), inputs: {},
-+        });
-+        const files = await this.pinnedFiles(wid, revision, current, false).catch(fallbackPins);
-+        const wf = { wid, revision, origin: intent.origin, cwd: intent.cwd, journal, ...files, ...(intent.wake ? { wake: intent.wake } : {}) };
-+        this.releasePins(wf);
-+        this.unverified.set(wid, current);
-+        journal.onAppend = () => this.appended?.(wid);
-+        this.workflows.set(wid, wf);
-+        await this.onQuarantined?.(wid, journal);
-+        return wf;
++        this.quarantining.set(wid, run);
++        return run;
 +    }
      /** A1: Close shared journals only after engine and executor activity retires. */
      async close() {

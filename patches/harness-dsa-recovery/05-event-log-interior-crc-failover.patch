@@ -70,7 +70,7 @@ index 81b04c0..e9afc3f 100644
                              put(NEWLINE);
                          }
 diff --git a/dist/events/pump.js b/dist/events/pump.js
-index 0dd277c..35316e1 100644
+index 0dd277c..cb3aa94 100644
 --- a/dist/events/pump.js
 +++ b/dist/events/pump.js
 @@ -6,6 +6,7 @@
@@ -101,7 +101,24 @@ index 0dd277c..35316e1 100644
      /** A source appended: derive soon (batched). */
      kick(wid) {
          if (wid !== undefined)
-@@ -239,6 +246,12 @@ export class EventPump {
+@@ -223,12 +230,15 @@ export class EventPump {
+         const log = this.log;
+         if (!log.broken)
+             return log;
++        const previousEpoch = log.epoch;
+         await log.close();
+         const opened = await EventLog.open(eventsLog(this.options.home), this.options.authority ? { authority: this.options.authority } : undefined);
+         this.log = opened.log;
+         if (opened.corrupt)
+             console.error(`durable-subagents: ${opened.corrupt}; a new event log (epoch ${opened.log.epoch}) starts`);
+-        if (opened.created) {
++        // Compare epochs as well as `created`: if an earlier reopen published a new-epoch file and then failed before
++        // opening its writable handle, the retry opens that existing file with `created: false` and must still backfill it.
++        if (opened.created || opened.log.epoch !== previousEpoch) {
+             this.marks.clear();
+             this.unsaved.clear();
+             this.backfilled = true;
+@@ -239,6 +249,12 @@ export class EventPump {
          }
          return opened.log;
      }
@@ -114,7 +131,7 @@ index 0dd277c..35316e1 100644
      /** One derivation pass over the orchestrator ledger and the workflows appended to since the last one. Appends in
       *  chunks of at most EVENT_SEQ_SKIP drafts, each with the watermarks of what it completes (a source cut inside a chunk
       *  gets the position up to which its events are in it), so memory stays bounded and a failure re-derives only the
-@@ -284,6 +297,8 @@ export class EventPump {
+@@ -284,6 +300,8 @@ export class EventPump {
              drafts.push(...derived);
          };
          try {
@@ -123,7 +140,7 @@ index 0dd277c..35316e1 100644
              const orch = committed(this.options.orch), from = this.marks.get("orch") ?? 0;
              // The ledger first: a workflow's `submitted` precedes its journal's events.
              for (let i = from; i < orch.length; i++) {
-@@ -304,7 +319,27 @@ export class EventPump {
+@@ -304,7 +322,27 @@ export class EventPump {
                  const count = wf.journal.count?.();
                  if (wf.journal.loaded === false && count !== undefined && count === start)
                      continue;
@@ -152,7 +169,7 @@ index 0dd277c..35316e1 100644
                  if (entries.length < start)
                      start = 0;
                  else if (entries.length === start)
-@@ -324,10 +359,7 @@ export class EventPump {
+@@ -324,10 +362,7 @@ export class EventPump {
                  this.reported = text;
                  console.error(text);
              }
@@ -164,7 +181,7 @@ index 0dd277c..35316e1 100644
              throw error;
          }
          if (Date.now() - this.compactedAt >= COMPACT_EVERY_MS)
-@@ -343,24 +375,65 @@ export class EventPump {
+@@ -343,24 +378,65 @@ export class EventPump {
          for (const e of orch)
              if (e.type === "pruned")
                  pruned.add(String(e.wid));

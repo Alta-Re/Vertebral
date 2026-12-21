@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -297,7 +297,106 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 	// Abandoned sibling leaf or unknown leaf must reject instead of silently substituting the latest leaf.
 	await assert.rejects(() => pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:9" }), /Missing origin branch entry/);
 	await assert.rejects(() => pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:999" }), /Missing origin branch entry/);
+
+	// Finding 4 regression: concurrent readSessionState calls over the same appended commit must serialize and never duplicate entries or produce self-parent links.
+	const appendCommit = JSON.stringify({
+		format: 1,
+		type: "commit",
+		seq: 9,
+		writes: [{
+			type: "entry",
+			value: {
+				id: 13,
+				conversationId: 2,
+				kind: "pi.assistant",
+				model: [{ role: "assistant", content: [{ type: "text", text: "concurrent-append-13" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:05.000Z") }],
+			},
+		}],
+	}) + "\n";
+	await writeFile(join(durableDir, "main.jsonl"), (await readFile(join(durableDir, "main.jsonl"), "utf8")) + appendCommit, "utf8");
+	const [concA, concB] = await Promise.all([readSessionState(splitSession), readSessionState(splitSession)]);
+	for (const st of [concA, concB]) {
+		const ids = st.entries.filter((e) => e.type !== "session" && e.id).map((e) => e.id);
+		assert.equal(ids.filter((id) => id === "durable-13").length, 1, "concurrent reads must not duplicate appended durable entry");
+		assert.equal(new Set(ids).size, ids.length, "concurrent reads must produce strictly unique entry IDs");
+		for (const e of st.entries) {
+			if (e.id) assert.notEqual(e.parentId, e.id, `entry ${e.id} must never have a self-parent link`);
+		}
+	}
 	forgetSession(splitSession);
+
+	// Finding 5 regression: valid non-message durable leaves (compaction, tree-label, context-edit, branchSummary, leading untimestamped pi.system, pi.reset)
+	// resolve against native ancestry before filtering and preserve context-bearing markers, while genuinely missing/sibling/wrong-storage leaves still reject.
+	const compactedDir = join(home, "durable-compacted");
+	await mkdir(compactedDir, { recursive: true });
+	const compactedSession = join(home, "compacted-session.jsonl");
+	await writeFile(
+		compactedSession,
+		[
+			JSON.stringify({ type: "session", version: 3, id: "s2", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st2", active: 1, branches: [1], directory: compactedDir } }),
+			JSON.stringify({ type: "custom", id: "ce1", parentId: null, timestamp: "2026-12-21T00:00:01.000Z", customType: CT.exec, data: { exec: execId } }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	const compactionPrefix = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+	const compactionSuffix = "\n</summary>";
+	await writeFile(
+		join(compactedDir, "main.jsonl"),
+		[
+			JSON.stringify({ format: 1, type: "commit", seq: 1, writes: [{ type: "conversation", value: { id: 1 } }] }),
+			// Leading untimestamped pi.system entry must stay before entry 2 in native ancestry order.
+			JSON.stringify({ format: 1, type: "commit", seq: 2, writes: [{ type: "entry", value: { id: 1, conversationId: 1, kind: "pi.system", model: [{ role: "system", content: "" }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 3, writes: [{ type: "entry", value: { id: 2, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "pre-compaction-user", timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 4, writes: [{ type: "entry", value: { id: 3, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "pre-compaction-assistant" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 5, writes: [{ type: "entry", value: { id: 4, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "kept-user-turn", timestamp: Date.parse("2026-12-21T00:00:04.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 5, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "kept-assistant-turn" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:05.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 7, writes: [{ type: "entry", value: { id: 6, conversationId: 1, kind: "pi.compaction", head: 4, model: [{ role: "user", content: `${compactionPrefix}durable-compaction-summary${compactionSuffix}`, timestamp: Date.parse("2026-12-21T00:00:06.000Z") }], data: { reason: "threshold" } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 8, writes: [{ type: "entry", value: { id: 7, conversationId: 1, kind: "coding-agent.tree-label", data: { targetId: "durable:st2:6", label: "ckpt" } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 9, writes: [{ type: "entry", value: { id: 8, conversationId: 1, kind: "coding-agent.context-edit", edits: [{ action: "omit", target: 4 }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 10, writes: [{ type: "entry", value: { id: 9, conversationId: 1, kind: "coding-agent.custom", data: { role: "branchSummary", fromId: "durable:st2:5", summary: "durable-branch-summary", timestamp: Date.parse("2026-12-21T00:00:07.000Z") } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 11, writes: [{ type: "entry", value: { id: 10, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "post-compaction-user", timestamp: Date.parse("2026-12-21T00:00:08.000Z") }] } }] }),
+			// Separate forked conversation 2 with entry 20 not in active conversation 1.
+			JSON.stringify({ format: 1, type: "commit", seq: 12, writes: [{ type: "conversation", value: { id: 2, parent: { conversationId: 1, at: 4 } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 13, writes: [{ type: "entry", value: { id: 20, conversationId: 2, kind: "pi.user", model: [{ role: "user", content: "other-branch-only", timestamp: Date.parse("2026-12-21T00:00:09.000Z") }] } }] }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+
+	// Compaction marker as explicit leaf: accepted, drops pre-compaction turns, preserves kept turns and compaction marker.
+	const pinCompactionLeaf = await pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:6" });
+	assert.match(pinCompactionLeaf, /"type":"compaction"/);
+	assert.match(pinCompactionLeaf, /durable-compaction-summary/);
+	assert.match(pinCompactionLeaf, /kept-user-turn/);
+	assert.match(pinCompactionLeaf, /kept-assistant-turn/);
+	assert.doesNotMatch(pinCompactionLeaf, /pre-compaction-user/);
+	assert.doesNotMatch(pinCompactionLeaf, /post-compaction-user/);
+
+	// Non-context tree-label marker leaf: resolves against native ancestry before filtering, keeps compacted context.
+	const pinLabelLeaf = await pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:7" });
+	assert.match(pinLabelLeaf, /durable-compaction-summary/);
+	assert.match(pinLabelLeaf, /kept-user-turn/);
+	assert.doesNotMatch(pinLabelLeaf, /coding-agent\.tree-label/);
+
+	// Context-edit marker leaf: accepted and preserved in compacted branch.
+	const pinEditLeaf = await pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:8" });
+	assert.match(pinEditLeaf, /"type":"context_edit"/);
+	assert.match(pinEditLeaf, /"targetId":"durable-4"/);
+
+	// Branch summary marker leaf: accepted and preserved in compacted branch.
+	const pinBranchSummaryLeaf = await pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:9" });
+	assert.match(pinBranchSummaryLeaf, /"type":"branch_summary"/);
+	assert.match(pinBranchSummaryLeaf, /durable-branch-summary/);
+	assert.doesNotMatch(pinBranchSummaryLeaf, /post-compaction-user/);
+
+	// Leading untimestamped pi.system leaf: accepted and includes no later turns.
+	const pinSystemLeaf = await pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:1" });
+	assert.doesNotMatch(pinSystemLeaf, /pre-compaction-user/);
+
+	// Sibling conversation leaf, wrong storageId, and missing leaf still reject.
+	await assert.rejects(() => pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:20" }), /Missing origin branch entry/);
+	await assert.rejects(() => pinOrigin({ sessionFile: compactedSession, leafId: "durable:wrong-storage:6" }), /Missing origin branch entry/);
+	await assert.rejects(() => pinOrigin({ sessionFile: compactedSession, leafId: "durable:st2:999" }), /Missing origin branch entry/);
+	forgetSession(compactedSession);
 
 	// Plain flat upstream session still works identically AND rejects an unresolvable explicit leafId.
 	const flatSession = join(home, "flat-session.jsonl");
@@ -383,6 +482,91 @@ test("Compat: durable-session (including real fork ancestry + flat-session error
 	assert.equal(smokeExit.code, 0);
 	assert.equal(smokeOut, "winhide-smoke-ok");
 	assert.equal(await runProbe(process.execPath, ["-e", "process.exit(0)"], { env: process.env, timeoutMs: 5000 }), true);
+
+	// Finding 6 regression (Windows-only): observe console visibility from a console-less parent (`detached: true, windowsHide: true`),
+	// verifying patched Containment.spawn and runProbe create no visible console window while an unhidden control does.
+	if (process.platform === "win32") {
+		const workerScript = join(home, "winhide-console-worker.mjs");
+		const probeOutFile = join(home, "winhide-probe-out.txt");
+		await writeFile(
+			workerScript,
+			`import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { Containment } from ${JSON.stringify(pathToFileURL(join(pkg, "dist/platform/containment.js")).href)};
+import { ProcessTable } from ${JSON.stringify(pathToFileURL(join(pkg, "dist/platform/proctable.js")).href)};
+import { runProbe } from ${JSON.stringify(pathToFileURL(join(pkg, "dist/platform/launch.js")).href)};
+
+const psBody = \`
+Add-Type -Name W -Namespace N -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+$h = [N.W]::GetConsoleWindow()
+$v = if ($h -ne [IntPtr]::Zero) { [N.W]::IsWindowVisible($h) } else { $false }
+\`;
+const psPrint = psBody + 'Write-Output ("hwnd=" + $h.ToInt64() + ",visible=" + $v)';
+const psWrite = psBody + 'Set-Content -NoNewline -Encoding utf8 -Path ' + ${JSON.stringify(JSON.stringify(probeOutFile))} + ' -Value ("hwnd=" + $h.ToInt64() + ",visible=" + $v)';
+
+const containment = new Containment(new ProcessTable());
+const child = await containment.spawn({
+	exec: "winhide-vis#1",
+	command: "powershell.exe",
+	args: ["-NoProfile", "-NonInteractive", "-Command", psPrint],
+	cwd: ${JSON.stringify(home)},
+	env: {},
+});
+let containmentOut = "";
+const endOut = new Promise((resolve) => child.stdout.on("end", resolve));
+child.stdout.on("data", (chunk) => { containmentOut += String(chunk); });
+const [cExit] = await Promise.all([child.exited, endOut]);
+
+const probeOk = await runProbe("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psWrite], { env: process.env, timeoutMs: 10_000 });
+const probeOut = readFileSync(${JSON.stringify(probeOutFile)}, "utf8").trim();
+
+const control = await new Promise((resolve, reject) => {
+	const p = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psPrint], {
+		stdio: ["ignore", "pipe", "pipe"],
+		windowsHide: false,
+	});
+	let out = "", err = "";
+	p.stdout.on("data", (d) => { out += String(d); });
+	p.stderr.on("data", (d) => { err += String(d); });
+	p.on("error", reject);
+	p.on("close", (code) => resolve({ code, out: out.trim(), err: err.trim() }));
+});
+
+process.stdout.write(JSON.stringify({
+	containment: { code: cExit.code, out: containmentOut.trim() },
+	probe: { ok: probeOk, out: probeOut },
+	control,
+}));
+`,
+			"utf8",
+		);
+		const parentResult = await new Promise((resolve, reject) => {
+			const parent = spawn(process.execPath, [workerScript], {
+				detached: true,
+				stdio: ["ignore", "pipe", "pipe"],
+				windowsHide: true,
+			});
+			let out = "", err = "";
+			parent.stdout.on("data", (d) => { out += String(d); });
+			parent.stderr.on("data", (d) => { err += String(d); });
+			parent.on("error", reject);
+			parent.on("close", (code) => resolve({ code, out, err }));
+		});
+		assert.equal(parentResult.code, 0, `console-less parent failed: ${parentResult.err}`);
+		const vis = JSON.parse(parentResult.out);
+		const parseVis = (line) => {
+			const m = /hwnd=(\d+),visible=(True|False)/i.exec(line);
+			assert.ok(m, `unexpected console probe output: ${JSON.stringify(line)}`);
+			return { hwnd: Number(m[1]), visible: m[2].toLowerCase() === "true" };
+		};
+		assert.equal(vis.containment.code, 0);
+		assert.deepEqual(parseVis(vis.containment.out), { hwnd: 0, visible: false }, "Containment.spawn must not create a visible console window");
+		assert.equal(vis.probe.ok, true);
+		assert.deepEqual(parseVis(vis.probe.out), { hwnd: 0, visible: false }, "runProbe must not create a visible console window");
+		assert.equal(vis.control.code, 0);
+		const ctrl = parseVis(vis.control.out);
+		assert.ok(ctrl.hwnd !== 0 && ctrl.visible === true, `unhidden control from console-less parent must create a visible console window, got ${vis.control.out}`);
+	}
 
 	// 4. journal-cache-recovery: same-inode repair+regrow fallback, no extension from uncommitted tail, preserves JournalCorrupt(path, byte).
 	const jPath = join(home, "same-inode.jsonl");
@@ -1272,6 +1456,146 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 	await prepJournal.close();
 	await prepOrch.close();
 
+	// Case G (Finding 3 regression): stopping a parked ledger-only orphan call must NOT exit unsealed or retain the writer lock;
+	// it distinguishes stop from shutdown, seals `stopped` once the orphan fence succeeds, never runs preparation, and releases the writer lock.
+	{
+		const stopHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-stop-orphan-"));
+		t.after(() => rm(stopHome, { recursive: true, force: true }));
+		const stopRepo = join(stopHome, "repo");
+		await mkdir(stopRepo, { recursive: true });
+		const stopWid = "01MA6STP000000000000000001";
+		const comp2Wid = "01MA6STC000000000000000002";
+		const stopCall = `${stopWid}@1/k@1`;
+		const stopOrphan = `${stopCall}#1.1`;
+		const stopOrch = await openJournal(orchLedger(stopHome));
+		await stopOrch.append("created", { rid: "rst1", wid: stopWid, origin: "main:s1" });
+		await stopOrch.append("created", { rid: "rst2", wid: comp2Wid, origin: "main:s1" });
+		await stopOrch.append("hold", { pool: "memory", slot: 0, exec: stopOrphan });
+		await stopOrch.append("hold", { pool: "codex", slot: 0, exec: stopOrphan });
+		await stopOrch.append("writer-hold", { root: stopRepo, call: stopCall });
+
+		const stopJournal = await openJournal(journalPath(stopHome, stopWid));
+		await stopJournal.append("wf-created", { rid: "rst1", origin: "main:s1", cwd: stopRepo, revision: 1 });
+		await stopJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpst" });
+		const comp2Journal = await openJournal(journalPath(stopHome, comp2Wid));
+		await comp2Journal.append("wf-created", { rid: "rst2", origin: "main:s1", cwd: stopRepo, revision: 1 });
+
+		let stopOrphanFail = true;
+		let stopPrepCalled = false;
+		const stopContainment = {
+			async scan() { return new Map(); },
+			async fence(execId) {
+				if (execId === stopOrphan && stopOrphanFail) throw new Error("Fence timeout: ledger-only orphan still alive");
+			},
+			async spawn() { throw Object.assign(new Error("stop-after-comp2-acquire"), { code: "EFAULT" }); },
+		};
+		const stopExec = createExecutor(
+			{ home: stopHome, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5", writerLock: "queue", k: { trackerMs: 25 } }, orch: stopOrch },
+			{
+				containment: stopContainment,
+				sweepMs: 30,
+				memory: async () => 16_000,
+				pi: join(stopHome, "nonexistent-pi"),
+				effects: {
+					async recover() {},
+					async prepare(ticket) {
+						if (ticket.callId === stopCall) stopPrepCalled = true;
+						return { cwd: ticket.cwd };
+					},
+					async beforeSeal(_t, _exec, result) { return result; },
+					async afterSeal() {},
+				},
+			},
+		);
+		t.after(() => stopExec.shutdown());
+		await stopExec.recover(stopWid, stopJournal, { batch: true });
+		await stopExec.finishRecovery();
+
+		let stopRunSettled = false;
+		const stopRun = stopExec.run({
+			wid: stopWid, widRev: `${stopWid}@1`, key: "k", gen: 1, callId: stopCall,
+			spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+			agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+			cwd: stopRepo, journal: stopJournal,
+		}).finally(() => { stopRunSettled = true; });
+		const comp2Run = stopExec.run({
+			wid: comp2Wid, widRev: `${comp2Wid}@1`, key: "c", gen: 1, callId: `${comp2Wid}@1/c@1`,
+			spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+			agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+			cwd: stopRepo, journal: comp2Journal,
+		}).catch(() => {});
+
+		await waitUntil(() => comp2Journal.entries().some((e) => e.type === "writer-wait"), 3000, 15, "competing writer waits on parked orphan call");
+		// Stop the parked call while the orphan fence is still failing: stop() must return promptly, keep call parked (not ExecutorShutdown), and keep writer lock held.
+		await stopExec.stop({ wid: stopWid, callId: stopCall });
+		await new Promise((r) => setTimeout(r, 60));
+		assert.equal(stopRunSettled, false, "stopping a parked orphan call must not exit unsealed with ExecutorShutdown before orphan fences");
+		assert.equal(stopPrepCalled, false, "preparation must not run while parked");
+		assert.equal(foldLedger(emptyLedger(), stopOrch.entries()).writers.get(stopRepo)?.call, stopCall, "writer lock must stay held while orphan is unfenced");
+		assert.equal(comp2Journal.entries().some((e) => e.type === "writer-acquired"), false);
+
+		// Once orphan fences, call seals `stopped` WITHOUT running preparation, releases its writer lock, and competing writer acquires it!
+		stopOrphanFail = false;
+		const stopResult = await stopRun;
+		assert.equal(stopResult.status, "stopped");
+		assert.equal(stopPrepCalled, false, "stopped parked orphan call must seal stopped before preparation");
+		assert.equal(stopJournal.entries().find((e) => e.type === "sealed" && e.call === stopCall)?.result?.status, "stopped");
+		assert.equal(holdings(foldLedger(emptyLedger(), stopOrch.entries())).filter((h) => h.exec === stopOrphan).length, 0);
+		await waitUntil(() => comp2Journal.entries().some((e) => e.type === "writer-acquired"), 3000, 15, "competing writer acquires lock after stopped parked orphan seals");
+		await stopExec.shutdown();
+		await comp2Run;
+		await comp2Journal.close();
+		await stopJournal.close();
+		await stopOrch.close();
+	}
+
+	// Case G2: non-active ledger-only orphan stopped before any run() starts still seals `stopped` and releases writer lock on orphan retry.
+	{
+		const naHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-stop-orphan-noactive-"));
+		t.after(() => rm(naHome, { recursive: true, force: true }));
+		const naRepo = join(naHome, "repo");
+		await mkdir(naRepo, { recursive: true });
+		const naWid = "01MA6SNA000000000000000001";
+		const naCall = `${naWid}@1/k@1`;
+		const naOrphan = `${naCall}#1.1`;
+		const naOrch = await openJournal(orchLedger(naHome));
+		await naOrch.append("created", { rid: "rsna", wid: naWid, origin: "main:s1" });
+		await naOrch.append("hold", { pool: "memory", slot: 0, exec: naOrphan });
+		await naOrch.append("writer-hold", { root: naRepo, call: naCall });
+		const naJournal = await openJournal(journalPath(naHome, naWid));
+		await naJournal.append("wf-created", { rid: "rsna", origin: "main:s1", cwd: naRepo, revision: 1 });
+		await naJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpsna" });
+
+		let naFail = true;
+		const naExec = createExecutor(
+			{ home: naHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: naOrch },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) { if (execId === naOrphan && naFail) throw new Error("Fence timeout: non-active orphan"); },
+				},
+				sweepMs: 30,
+			},
+		);
+		t.after(() => naExec.shutdown());
+		await naExec.recover(naWid, naJournal, { batch: true });
+		await naExec.finishRecovery();
+		await naExec.stop({ wid: naWid, callId: naCall });
+		assert.ok(naJournal.entries().some((e) => e.type === "stop-intent" && e.call === naCall));
+		assert.equal(foldLedger(emptyLedger(), naOrch.entries()).writers.get(naRepo)?.call, naCall);
+		naFail = false;
+		await waitUntil(
+			() => naJournal.entries().some((e) => e.type === "sealed" && e.call === naCall && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), naOrch.entries()).writers.has(naRepo),
+			3000,
+			15,
+			"non-active stopped orphan to seal stopped and release writer lock",
+		);
+		await naExec.shutdown();
+		await naJournal.close();
+		await naOrch.close();
+	}
+
 	await wfJournal.close();
 	await orch.close();
 });
@@ -1539,6 +1863,68 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 	await rWf.close();
 	await rOrch.close();
 
+	// 3c (Finding 2 regression): Reopen failure AFTER publishing the new epoch file leaves an existing file on disk;
+	// the retry gets `created: false` with a NEW epoch and MUST still reject flush() and backfill before prune can run!
+	{
+		const postPubHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug006-postpub-"));
+		t.after(() => rm(postPubHome, { recursive: true, force: true }));
+		const ppWid = "01MA6PP0000000000000000001";
+		const ppOrch = await openJournal(orchLedger(postPubHome));
+		await ppOrch.append("created", { rid: "rpp", wid: ppWid, origin: "main:s1" });
+		const ppWf = await openJournal(journalPath(postPubHome, ppWid));
+		await ppWf.append("wf-created", { rid: "rpp", origin: "main:s1", cwd: postPubHome, revision: 1 });
+		await ppWf.append("workflow-done", { status: "done", result: "ok" });
+		const ppPump = new EventPump({ home: postPubHome, orch: ppOrch, store: { workflows: new Map([[ppWid, { wid: ppWid, journal: ppWf }]]), quarantined: new Set(), appended: undefined }, delayMs: 60_000 });
+		await ppPump.open();
+		await ppPump.flush();
+		const oldEpochPp = ppPump.head.epoch;
+		const ppLogPath = eventsLog(postPubHome);
+		await ppPump.log.close();
+		ppPump.log.failed = new Error("broken-before-post-pub-reopen");
+		await rm(ppLogPath, { force: true });
+
+		const origOpenPp = EventLog.open;
+		let attemptsPp = 0;
+		let publishedEpoch;
+		let secondCreated;
+		let secondEpoch;
+		EventLog.open = async (...args) => {
+			attemptsPp++;
+			const res = await origOpenPp.apply(EventLog, args);
+			if (attemptsPp === 1) {
+				// Simulate failure AFTER createExclusive published the new-epoch file (e.g. open(path, "r+") transient EBUSY).
+				assert.equal(res.created, true);
+				assert.notEqual(res.log.epoch, oldEpochPp);
+				publishedEpoch = res.log.epoch;
+				await res.log.close();
+				throw Object.assign(new Error("EBUSY: simulated r+ open failure after new-epoch publication"), { code: "EBUSY" });
+			}
+			secondCreated = res.created;
+			secondEpoch = res.log.epoch;
+			return res;
+		};
+		t.after(() => { EventLog.open = origOpenPp; });
+
+		await assert.rejects(() => ppPump.flush(), /EBUSY/);
+		assert.equal(existsSync(ppLogPath), true, "new-epoch file must already exist on disk after attempt 1");
+		assert.equal(readPage(ppLogPath, 0, 100).events.length, 0, "published new-epoch file has no backfilled events yet");
+
+		// Attempt 2 opens the already-published file (`created: false`, `epoch !== oldEpochPp`):
+		// MUST STILL reject flush() so prune cannot delete ppWf before backfill!
+		await assert.rejects(() => ppPump.flush(), /event log replaced by a new epoch/);
+		assert.equal(secondCreated, false, "retry after publication must observe created: false");
+		assert.equal(secondEpoch, publishedEpoch, "retry must open the previously published new epoch");
+
+		// Now the next flush backfills all events of ppWid into the new epoch!
+		EventLog.open = origOpenPp;
+		await ppPump.flush();
+		assert.equal(ppPump.head.epoch, publishedEpoch);
+		assert.ok(readPage(ppLogPath, 0, 100).events.some((e) => e.wid === ppWid && e.type === "workflow-done"), "new epoch must contain backfilled workflow events");
+		await ppPump.close();
+		await ppWf.close();
+		await ppOrch.close();
+	}
+
 	// 4. Lazy settled journal corruption discovered during send, pruneWorkflow flush, and EventPump backfill runs upstream aside+replacement quarantine!
 	async function seedLazyCorruptHome(tag) {
 		const dir = await mkdtemp(join(tmpdir(), `vertebral-dsa182-lazy-${tag}-`));
@@ -1655,6 +2041,100 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 		assert.ok(page.events.some((e) => e.wid === badWid && e.type === "workflow-done"), "quarantined replacement workflow-done must emit");
 		await lPump.close();
 		await lStore.close();
+		await lOrch.close();
+	}
+
+	// 4d (Finding 1 regression): Overlapping prune and event backfill on the same lazy corrupt workflow share ONE in-flight quarantine
+	// and never overwrite the original corrupt aside backup (even within the same millisecond).
+	for (const backfillFirst of [false, true]) {
+		const dir = await mkdtemp(join(tmpdir(), `vertebral-dsa182-overlap-${backfillFirst ? "bf" : "pr"}-`));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const badWid = "01MA6OV0000000000000000001";
+		const goodWid = "01MA6OV0000000000000000002";
+		const lOrch = await openJournal(orchLedger(dir));
+		await lOrch.append("create-intent", { rid: "rov1", wid: badWid, origin: "main:s1", cwd: dir, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+		await lOrch.append("create-intent", { rid: "rov2", wid: goodWid, origin: "main:s1", cwd: dir, pins: { source: "export default () => 2;", args: null, agents: [], inputs: {} } });
+		const initStore = new Store({ home: dir, config: {}, orch: lOrch });
+		await initStore.recover();
+		const bw = initStore.workflows.get(badWid);
+		await bw.journal.append("ev", { n: 1 });
+		await bw.journal.append("workflow-done", { status: "done", result: "ok" });
+		await bw.journal.append("attention", { item: { id: `finished:${badWid}`, rev: 1, kind: "finished", wid: badWid, text: "done" } });
+		writeSettled(dir, bw, () => true);
+		await initStore.workflows.get(goodWid).journal.append("workflow-done", { status: "done", result: "ok" });
+		await initStore.close();
+
+		// Seed events.jsonl with watermarks so the restarted Engine keeps badWid lazy during open().
+		const seedEng = new Engine(
+			{ home: dir, config: {}, orch: lOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await seedEng.store.recover();
+		await seedEng.events.open();
+		await seedEng.events.flush();
+		await seedEng.close();
+
+		// Flip byte 0 of badWid (same size + intact tail -> openLazyJournal accepts it).
+		const bPath = journalPath(dir, badWid);
+		const bBuf = Buffer.from(await readFile(bPath));
+		bBuf[0] = bBuf[0] === 0x30 ? 0x31 : 0x30;
+		await writeFile(bPath, bBuf);
+		const corruptHash = sha256(bBuf);
+
+		const eng = new Engine(
+			{ home: dir, config: {}, orch: lOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await eng.store.recover();
+		await eng.events.open();
+		assert.equal(eng.store.workflows.get(badWid)?.journal.loaded, false);
+		// Trigger a backfill pass on badWid concurrently with prune.
+		eng.events.marks.delete(badWid);
+		eng.events.dirty.add(badWid);
+
+		const origQuarantineJournal = eng.store.quarantineJournal.bind(eng.store);
+		const origQuarantineLazy = eng.store.quarantineLazy.bind(eng.store);
+		let quarantineJournalCalls = 0;
+		let quarantineLazyCalls = 0;
+		const origDateNow = Date.now;
+		Date.now = () => 1_700_000_123_456;
+		eng.store.quarantineLazy = (...args) => {
+			quarantineLazyCalls++;
+			return origQuarantineLazy(...args);
+		};
+		eng.store.quarantineJournal = async (...args) => {
+			quarantineJournalCalls++;
+			await new Promise((r) => setTimeout(r, 40));
+			return origQuarantineJournal(...args);
+		};
+		t.after(() => { Date.now = origDateNow; });
+
+		const tasks = backfillFirst
+			? [eng.events.flush(), eng.decide({ rid: "prune-overlap-bf", kind: "prune", body: { wid: badWid } })]
+			: [eng.decide({ rid: "prune-overlap-pr", kind: "prune", body: { wid: badWid } }), eng.events.flush()];
+		const results = await Promise.allSettled(tasks);
+		Date.now = origDateNow;
+		const pruneRes = backfillFirst ? results[1] : results[0];
+		const flushRes = backfillFirst ? results[0] : results[1];
+
+		assert.equal(quarantineJournalCalls, 1, "overlapping prune and backfill must share one in-flight quarantine");
+		if (!backfillFirst) {
+			assert.equal(quarantineLazyCalls, 2, "both prune and backfill entered quarantineLazy concurrently and shared the promise");
+		}
+		assert.equal(pruneRes.status, "fulfilled");
+		assert.equal(pruneRes.value.action, "reject");
+		assert.match(pruneRes.value.reason, new RegExp(`^quarantined:${badWid}:`));
+		assert.equal(flushRes.status, "fulfilled");
+		assert.equal(lOrch.entries().some((e) => e.type === "pruned" && e.wid === badWid), false, "quarantined workflow must not be pruned");
+		const asides = readdirSync(workflowDir(dir, badWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1, "must keep exactly one corrupt aside backup");
+		assert.equal(sha256(await readFile(join(workflowDir(dir, badWid), asides[0]))), corruptHash, "original corrupt backup bytes must not be overwritten");
+		const page = readPage(eventsLog(dir), 0, 100);
+		assert.ok(page.events.some((e) => e.wid === goodWid));
+		assert.ok(page.events.some((e) => e.wid === badWid && e.type === "workflow-done"));
+		await eng.close();
 		await lOrch.close();
 	}
 
