@@ -27,6 +27,10 @@ on:
           refuses to move latest backwards. Promote on purpose later with: npm dist-tag add @vertebral/cli@<version> latest"
         type: string
         default: next
+      promote_only:
+        description: "Only promote the current version to the latest dist-tag (no publish)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,7 +93,7 @@ jobs:
           (cd packages/coding-agent && npm pack --dry-run 2>&1 | tail -25)
 
       - name: Publish (dry run)
-        if: ${{ inputs.dry_run }}
+        if: ${{ inputs.dry_run && !inputs.promote_only }}
         env:
           TAG: ${{ inputs.tag }}
         run: node scripts/publish-workspaces.mjs --dry-run --tag "$TAG"
@@ -98,10 +102,33 @@ jobs:
       # whole stack in dependency order. A failure stops the run: versions that already
       # reached the registry cannot be withdrawn, only deprecated.
       - name: Publish
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && !inputs.promote_only }}
         env:
           TAG: ${{ inputs.tag }}
         run: node scripts/publish-workspaces.mjs --tag "$TAG"
+
+      - name: Promote latest dist-tag
+        if: ${{ inputs.promote_only }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const pkgsDir = "packages";
+            const dirs = fs.readdirSync(pkgsDir).sort();
+            let count = 0;
+            for (const dir of dirs) {
+              const manifestPath = path.join(pkgsDir, dir, "package.json");
+              if (!fs.existsSync(manifestPath)) continue;
+              const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+              if (pkg.private === true || !pkg.name || !pkg.version) continue;
+              const spec = `${pkg.name}@${pkg.version}`;
+              console.log(`Promoting ${spec} -> latest`);
+              execFileSync("npm", ["dist-tag", "add", spec, "latest"], { stdio: "inherit" });
+              count++;
+            }
+            console.log(`Promoted ${count} packages to latest.`);
+          '
 
       - name: Summary
         if: always()
