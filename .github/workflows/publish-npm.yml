@@ -23,10 +23,9 @@ on:
         type: string
         required: false
       tag:
-        description: "npm dist-tag. Defaults to next: 0.1.0 is older than the 1.8.0 already on the registry, and npm
-          refuses to move latest backwards. Promote on purpose later with: npm dist-tag add @vertebral/cli@<version> latest"
+        description: "npm dist-tag for the publish (default: latest)"
         type: string
-        default: next
+        default: latest
       promote_only:
         description: "Only promote the current version to the latest dist-tag (no publish)"
         type: boolean

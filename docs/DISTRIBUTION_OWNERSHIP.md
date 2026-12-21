@@ -58,8 +58,10 @@ default in this repository is `--verify-only`, which touches no network destinat
 1. Decide whether we create a channel (Cloudflare R2 bucket + API token; Apple Developer ID + notarization key
    for the macOS app, currently $99/year) — spending, so not a decision an agent may take.
 2. Set the four configuration values above once that channel exists.
-3. Register the npm trusted publishers on the repository (workflow `publish-npm.yml`, environment `npm-publish`),
-   or supply an `NPM_TOKEN`. The local `~/.npmrc` token returns `401` on `npm whoami`, so no agent can publish.
+3. **npm trusted publishing (done):** trusted publishers are registered for both `publish-npm.yml` (manual
+   dispatch) and `build-binaries.yml` (tag push) on all 11 public packages via `npm trust github` (repeatable with
+   `scripts/trust-publishers.mjs`), environment `npm-publish`, permission publish. No `NPM_TOKEN` is needed;
+   publishing on a tag push happens from `build-binaries.yml` and can also be dispatched manually.
 
 ## Platform support (2026-12-12): Windows for now
 
