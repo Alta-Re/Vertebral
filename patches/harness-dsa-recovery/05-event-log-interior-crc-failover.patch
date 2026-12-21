@@ -70,7 +70,7 @@ index 81b04c0..e9afc3f 100644
                              put(NEWLINE);
                          }
 diff --git a/dist/events/pump.js b/dist/events/pump.js
-index 0dd277c..93f5607 100644
+index 0dd277c..35316e1 100644
 --- a/dist/events/pump.js
 +++ b/dist/events/pump.js
 @@ -6,6 +6,7 @@
@@ -101,16 +101,29 @@ index 0dd277c..93f5607 100644
      /** A source appended: derive soon (batched). */
      kick(wid) {
          if (wid !== undefined)
-@@ -246,6 +253,8 @@ export class EventPump {
-     async pass() {
-         if (!this.log || this.closed)
-             return;
-+        if (this.log.broken)
-+            await this.writer();
-         const dirty = [...this.dirty];
-         this.dirty.clear();
-         let drafts = [], forgotten = [];
-@@ -304,7 +313,27 @@ export class EventPump {
+@@ -239,6 +246,12 @@ export class EventPump {
+         }
+         return opened.log;
+     }
++    scheduleRetry(delayMs = 1000) {
++        if (!this.closed && !this.timer) {
++            this.timer = setTimeout(() => { this.timer = undefined; this.serial(() => this.pass()).catch(() => { }); }, delayMs);
++            this.timer.unref?.();
++        }
++    }
+     /** One derivation pass over the orchestrator ledger and the workflows appended to since the last one. Appends in
+      *  chunks of at most EVENT_SEQ_SKIP drafts, each with the watermarks of what it completes (a source cut inside a chunk
+      *  gets the position up to which its events are in it), so memory stays bounded and a failure re-derives only the
+@@ -284,6 +297,8 @@ export class EventPump {
+             drafts.push(...derived);
+         };
+         try {
++            if (this.log.broken)
++                await this.writer();
+             const orch = committed(this.options.orch), from = this.marks.get("orch") ?? 0;
+             // The ledger first: a workflow's `submitted` precedes its journal's events.
+             for (let i = from; i < orch.length; i++) {
+@@ -304,7 +319,27 @@ export class EventPump {
                  const count = wf.journal.count?.();
                  if (wf.journal.loaded === false && count !== undefined && count === start)
                      continue;
@@ -139,7 +152,19 @@ index 0dd277c..93f5607 100644
                  if (entries.length < start)
                      start = 0;
                  else if (entries.length === start)
-@@ -343,24 +372,52 @@ export class EventPump {
+@@ -324,10 +359,7 @@ export class EventPump {
+                 this.reported = text;
+                 console.error(text);
+             }
+-            if (!this.closed && !this.timer) {
+-                this.timer = setTimeout(() => { this.timer = undefined; this.serial(() => this.pass()).catch(() => { }); }, 1000);
+-                this.timer.unref?.();
+-            }
++            this.scheduleRetry();
+             throw error;
+         }
+         if (Date.now() - this.compactedAt >= COMPACT_EVERY_MS)
+@@ -343,24 +375,65 @@ export class EventPump {
          for (const e of orch)
              if (e.type === "pruned")
                  pruned.add(String(e.wid));
@@ -172,7 +197,14 @@ index 0dd277c..93f5607 100644
          };
 +        // Acquire the writer before entering compaction's error handler so an already-broken log's epoch-replacement
 +        // error always propagates (never swallowed as a compaction error before new-epoch backfill runs).
-+        const log = await this.writer();
++        let log;
++        try {
++            log = await this.writer();
++        }
++        catch (error) {
++            this.scheduleRetry();
++            throw error;
++        }
          try {
              // The watermarks written are the ones durable now plus those moved since (both are true of the derived log).
              const marks = new Map(this.marks);
@@ -189,7 +221,13 @@ index 0dd277c..93f5607 100644
 +            if (log.broken || this.log?.broken) {
 +                console.error(`durable-subagents: event log compaction failed (${String(error)}); failing over to a new epoch`);
 +                // Let the epoch-replacement error propagate so flush()/prune rejects until backfill finishes on the new epoch.
-+                await this.writer();
++                try {
++                    await this.writer();
++                }
++                catch (reopenError) {
++                    this.scheduleRetry();
++                    throw reopenError;
++                }
 +                return;
 +            }
              console.error(`durable-subagents: event log compaction failed: ${String(error)}`);

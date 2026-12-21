@@ -569,7 +569,7 @@ index 575f660..6093983 100644
          if (st.running.has(pos))
              return;
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index f1a2fbd..d1b977c 100644
+index f1a2fbd..c01a2ac 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
 @@ -35,7 +35,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
@@ -594,6 +594,15 @@ index f1a2fbd..d1b977c 100644
      const containment = options.containment ?? serialContainment(), effects = options.effects ?? createEffects(ledgers);
      const piCommand = options.pi ?? "pi";
      // The command start's pre-intent preparation: the Windows owner compilation (cancellable), nothing on POSIX.
+@@ -330,7 +334,7 @@ export default function createExecutor(ledgers, options = {}) {
+     const readCommandExit = options.readExitRecord ?? readExitRecord;
+     const isWin = (options.platform ?? (IS_WINDOWS ? "win32" : process.platform)) === "win32";
+     const active = new Map(), completed = new Map(), journals = new Map();
+-    let queue = Promise.resolve(), closed = false;
++    let queue = Promise.resolve(), closed = false, shuttingDown;
+     let suspending;
+     let sweeping;
+     // F1: execs whose fence failed in this process; they are retried only by the sweep.
 @@ -804,7 +808,7 @@ export default function createExecutor(ledgers, options = {}) {
          return value;
      }
@@ -628,11 +637,12 @@ index f1a2fbd..d1b977c 100644
                  child = await containment.spawn({ exec, command: wrapped.command, args: wrapped.args, cwd, env: childEnv, ...(target.verbatim && !wrapped.unit ? { windowsVerbatimArguments: true } : {}) });
              }
              catch (error) {
-@@ -3323,6 +3329,21 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3323,6 +3329,22 @@ export default function createExecutor(ledgers, options = {}) {
                  await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
              }
          },
-+        /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost. */
++        /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost.
++         *  Does not mark shutdown complete so Engine.close() -> executor.shutdown() still drains active calls, sweeps, queue, and outbox. */
 +        revokeAuthority() {
 +            closed = true;
 +            clearInterval(sweepTimer);
@@ -650,6 +660,64 @@ index f1a2fbd..d1b977c 100644
          busy: () => active.size > 0,
          exclusive: fn => serial(fn),
          quiesce() {
+@@ -3372,29 +3394,40 @@ export default function createExecutor(ledgers, options = {}) {
+             })().finally(() => { suspending = undefined; });
+             return suspending;
+         },
+-        async shutdown() {
+-            if (closed)
+-                return;
++        shutdown() {
++            if (shuttingDown)
++                return shuttingDown;
+             closed = true;
+             clearInterval(sweepTimer);
+             if (sweepSoon) {
+                 clearTimeout(sweepSoon);
+                 sweepSoon = undefined;
+             }
+-            try {
+-                await this.suspend();
+-                // Command watchers end at once (their processes keep running; the next start adopts them), also when an
+-                // earlier drain's suspension was still settling and did not include them.
+-                const commands = [...active.values()].filter(a => isCommandCall(a.ticket.spec));
+-                for (const a of commands)
+-                    a.wake();
+-                await Promise.allSettled(commands.map(a => a.promise));
+-                await sweeping;
+-            }
+-            finally {
+-                await queue;
+-                await (await outbox).close();
+-            }
++            shuttingDown = (async () => {
++                let suspendError;
++                try {
++                    try {
++                        await this.suspend();
++                    }
++                    catch (error) {
++                        suspendError = error;
++                    }
++                    // Command watchers end at once (their processes keep running; the next start adopts them), also when an
++                    // earlier drain's suspension was still settling and did not include them.
++                    const commands = [...active.values()].filter(a => isCommandCall(a.ticket.spec));
++                    for (const a of commands)
++                        a.wake();
++                    await Promise.allSettled(commands.map(a => a.promise));
++                    await Promise.allSettled([sweeping]);
++                    if (suspendError)
++                        throw suspendError;
++                }
++                finally {
++                    await queue;
++                    await (await outbox).close();
++                }
++            })();
++            return shuttingDown;
+         },
+     };
+ }
 diff --git a/dist/orchestrator/main.js b/dist/orchestrator/main.js
 index 15541fb..39f2928 100644
 --- a/dist/orchestrator/main.js

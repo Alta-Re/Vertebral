@@ -233,7 +233,7 @@ index bdd1520..4ccd5d3 100644
          ];
      }
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 6093983..94abbb5 100644
+index 6093983..9079ac0 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
 @@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
@@ -287,7 +287,27 @@ index 6093983..94abbb5 100644
          const body = req.body;
          for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
              const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
-@@ -987,6 +1013,10 @@ export class Engine {
+@@ -974,6 +1000,19 @@ export class Engine {
+     /** A1, housekeeping: The pruned entry commits first; then the handle closes and the files go (recovery finishes them).
+      *  Returns the reject reason `event-log: …` when the workflow's events could not be logged first (nothing removed). */
+     async pruneWorkflow(rid, wf) {
++        // Verify the target journal (decoding a lazy settled journal if needed) before flushing or committing `pruned`,
++        // so a corrupt, fully watermarked journal cannot be silently deleted without preserving its evidence.
++        try {
++            wf.journal.entries();
++        }
++        catch (error) {
++            if (error instanceof JournalCorrupt && await this.store.quarantineLazy(wf.wid, error))
++                return `quarantined:${wf.wid}: ${error.message}`;
++            throw error;
++        }
++        const blocked = this.unprunable(wf);
++        if (blocked)
++            return blocked;
+         const bytes = await this.store.footprint(wf.wid);
+         const done = this.terminal(wf), entries = this.ledgers.orch.entries();
+         const createdBy = String(entries.find(e => e.type === JT.created && e.wid === wf.wid)?.rid ?? '');
+@@ -987,6 +1026,10 @@ export class Engine {
          catch (error) {
              return `event-log: ${error instanceof Error ? error.message : String(error)}`;
          }
@@ -299,7 +319,7 @@ index 6093983..94abbb5 100644
          const wakeReceipt = wake ? { wake: { to: wf.wake.to, state: wake.state, rev: wake.rev, ...(wake.generation !== undefined ? { generation: wake.generation } : {}), ...(wake.reason !== undefined ? { reason: wake.reason } : {}) } } : {};
          await this.ledgers.orch.append('pruned', { rid, wid: wf.wid, endedAt: done.ts, bytes, status: String(done.status), ...identity, ...wakeReceipt });
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index d1b977c..6404516 100644
+index c01a2ac..a591305 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
 @@ -35,7 +35,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
@@ -379,9 +399,9 @@ index d1b977c..6404516 100644
 +                await releaseQuarantinedWriter(journal, call);
 +            }
 +        },
-         /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost. */
+         /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost.
+          *  Does not mark shutdown complete so Engine.close() -> executor.shutdown() still drains active calls, sweeps, queue, and outbox. */
          revokeAuthority() {
-             closed = true;
 diff --git a/dist/orchestrator/ledger.js b/dist/orchestrator/ledger.js
 index f3771ac..69fe1d1 100644
 --- a/dist/orchestrator/ledger.js
@@ -698,7 +718,7 @@ index 6bd8a05..fdf66ee 100644
      return { ...wf, calls, ...(wf.origin === undefined && origin.get(wid) !== undefined ? { origin: origin.get(wid) } : {}), ...(existsSync(log) ? { scriptLog: log } : {}),
          ...(isLive(wf) && held.held(wid) ? { paused: true } : {}) };
 diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
-index ddc2743..e8e6ad7 100644
+index ddc2743..4c72034 100644
 --- a/dist/orchestrator/store.js
 +++ b/dist/orchestrator/store.js
 @@ -18,7 +18,7 @@ import { emptyLedger, foldLedger, holdings } from "./ledger.js";
@@ -719,7 +739,16 @@ index ddc2743..e8e6ad7 100644
      ledgers;
      /** Terminal workflows awaiting file verification; reuse their immutable revision intent instead of a wrapper. */
      unverified = new Map();
-@@ -769,8 +771,19 @@ export class Store {
+@@ -736,7 +738,7 @@ export class Store {
+     }
+     /** Quarantine a corrupt workflow journal aside (preserving it as `journal.jsonl.corrupt-<ms>`) and replace it with
+      *  an atomic terminal `failed` journal so one damaged workflow never crash-loops the whole host orchestrator. */
+-    async quarantineJournal(intent, path, error, existingAside) {
++    async quarantineJournal(intent, path, error, existingAside, beforeReplace) {
+         const wid = intent.wid, dir = dirname(path), now = Date.now();
+         const aside = existingAside ?? (() => {
+             const baseAside = `${path}.corrupt-${now}`;
+@@ -769,8 +771,25 @@ export class Store {
              push('quarantine-exec', { call: cut > 0 ? exec.slice(0, cut) : exec, exec });
          }
          for (const call of orphanedWriterCalls) {
@@ -729,7 +758,13 @@ index ddc2743..e8e6ad7 100644
 +            const match = /^([^/@]+)@\d+\/(.+)@(\d+)$/.exec(call);
 +            if (match) {
 +                const cDir = callDir(this.ledgers.home, match[1], match[2], Number(match[3]));
-+                const names = await readdir(cDir).catch(err => err.code === 'ENOENT' ? [] : []);
++                // Treat only ENOENT as proof that no later command-N attempt directories exist; any other
++                // directory read error fails closed before publishing an incomplete replacement journal.
++                const names = await readdir(cDir).catch(err => {
++                    if (err?.code === 'ENOENT')
++                        return [];
++                    throw err;
++                });
 +                for (const name of names) {
 +                    const m = /^command-(\d+)$/.exec(name);
 +                    if (m)
@@ -741,7 +776,15 @@ index ddc2743..e8e6ad7 100644
          }
          if (lastRevise && Number(lastRevise.revision) > 1) {
              push('revised', {
-@@ -806,9 +819,43 @@ export class Store {
+@@ -792,6 +811,7 @@ export class Store {
+             await f.close();
+         }
+         try {
++            await beforeReplace?.();
+             const beforeRename = () => this.assertAuthority('quarantine-replace');
+             if (!existingAside)
+                 await replacePath(path, aside, { beforeRename });
+@@ -806,9 +826,44 @@ export class Store {
          forgetJournalSnapshot(path);
          await rm(settledPath(this.ledgers.home, wid), { force: true });
          await rm(join(digestDir(this.ledgers.home), `${wid}.json`), { force: true });
@@ -760,14 +803,15 @@ index ddc2743..e8e6ad7 100644
 +        const intent = this.index().createByWid.get(wid);
 +        if (!intent || this.pruned().has(wid))
 +            return undefined;
-+        clearTimeout(this.pinRest.get(wid));
-+        this.pinRest.delete(wid);
-+        this.unverified.delete(wid);
 +        const existing = this.workflows.get(wid);
-+        this.workflows.delete(wid);
-+        await existing?.journal.close().catch(() => { });
 +        const path = journalPath(this.ledgers.home, wid);
-+        const journal = await this.quarantineJournal(intent, path, error);
++        const journal = await this.quarantineJournal(intent, path, error, undefined, async () => {
++            clearTimeout(this.pinRest.get(wid));
++            this.pinRest.delete(wid);
++            this.unverified.delete(wid);
++            this.workflows.delete(wid);
++            await existing?.journal.close().catch(() => { });
++        });
 +        const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
 +        const revision = revised ? Number(revised.revision) : 1, current = revised ?? intent;
 +        const fallbackPins = () => ({

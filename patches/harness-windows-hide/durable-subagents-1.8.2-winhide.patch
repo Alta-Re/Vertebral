@@ -181,15 +181,11 @@ index dcc2543..fb81349 100644
              return stdout.trim().replace(/\s+/g, " ");
          }
          catch (error) {
-@@ -84,7 +84,7 @@ export class ProcessTable {
-         this.platform = options.platform ?? process.platform;
-         this.ps = options.ps ?? (async () => (await exec(PS, ["-axEww", "-o", "pid=,ppid=,lstart=,time=,rss=,stat=,command="], 
+@@ -86,3 +86,3 @@ export class ProcessTable {
          // The whole table with environments is large; 2 s proved too short on loaded macOS machines.
 -        { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024 })).stdout);
 +        { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })).stdout);
          this.winRows = options.winRows ?? (() => winProcessRows());
-     }
-     /** Synchronous liveness for lease readers. Unlike execution tracking, hold tags are reread after each exec. Windows
 @@ -102,7 +102,7 @@ export class ProcessTable {
          }
          if (this.platform === "darwin") {

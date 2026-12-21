@@ -13,11 +13,9 @@ import { RECOVERY_PATCHES, TARGET_PACKAGE } from "./apply-dsa-recovery-patches.m
 const applicatorScript = fileURLToPath(new URL("./apply-dsa-recovery-patches.mjs", import.meta.url));
 const patchDir = fileURLToPath(new URL("../patches/harness-dsa-recovery/", import.meta.url));
 const winhidePatchPath = fileURLToPath(new URL("../patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch", import.meta.url));
-const pristine182Candidates = [
-	process.env.PI_DSA_182_DIR,
-	"C:/00_Workspace/00_Vcore/09_output/_dsa182/package",
-].filter(Boolean);
-const pristine182Tarball = process.env.PI_DSA_182_TGZ ?? "C:/00_Workspace/00_Vcore/09_output/pi-durable-subagents-1.8.2.tgz";
+const PINNED_TARBALL_SHA256 = "ecf591de4f41565cd6a39e8920c27615ca9f3a310f280844f12fc9f76d04a2ad";
+const pristine182DirEnv = process.env.PI_DSA_182_DIR?.trim() || undefined;
+const pristine182TarballEnv = process.env.PI_DSA_182_TGZ?.trim() || undefined;
 
 function runApplicator(agentDir, args = [], extraEnv) {
 	return spawnSync(process.execPath, [applicatorScript, "--agent-dir", agentDir, ...args], {
@@ -54,29 +52,28 @@ async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 15, label = "
 }
 
 function resolvePristine182Dir() {
-	for (const candidate of pristine182Candidates) {
-		try {
-			const pkg = JSON.parse(readFileSync(join(candidate, "package.json"), "utf8"));
-			if (pkg?.name === TARGET_PACKAGE.name && pkg?.version === TARGET_PACKAGE.version && existsSync(join(candidate, "dist", "kernel", "journal.js"))) {
-				return candidate;
-			}
-		} catch {
-			// continue
-		}
-	}
-	return undefined;
+	if (!pristine182DirEnv) return undefined;
+	const pkg = JSON.parse(readFileSync(join(pristine182DirEnv, "package.json"), "utf8"));
+	assert.equal(pkg?.name, TARGET_PACKAGE.name, `PI_DSA_182_DIR package name mismatch: ${pristine182DirEnv}`);
+	assert.equal(pkg?.version, TARGET_PACKAGE.version, `PI_DSA_182_DIR package version mismatch: ${pristine182DirEnv}`);
+	assert.ok(existsSync(join(pristine182DirEnv, "dist", "kernel", "journal.js")), `PI_DSA_182_DIR missing dist/kernel/journal.js: ${pristine182DirEnv}`);
+	return pristine182DirEnv;
 }
-
-const PRISTINE_DIR = resolvePristine182Dir();
-const PRISTINE_AVAILABLE = Boolean(PRISTINE_DIR || existsSync(pristine182Tarball));
 
 let extractedTarballRoot;
 async function getPristine182Source() {
-	if (PRISTINE_DIR) return PRISTINE_DIR;
-	if (!existsSync(pristine182Tarball)) return undefined;
+	const explicitDir = resolvePristine182Dir();
+	if (explicitDir) return explicitDir;
+	assert.ok(
+		pristine182TarballEnv,
+		"Pinned pi-durable-subagents@1.8.2 fixture required: set PI_DSA_182_TGZ (or PI_DSA_182_DIR). For fixture-free CLI/patch smoke checks run scripts/apply-dsa-recovery-patches.test.mjs.",
+	);
+	assert.ok(existsSync(pristine182TarballEnv), `PI_DSA_182_TGZ not found: ${pristine182TarballEnv}`);
 	if (!extractedTarballRoot) {
+		const actualSha = sha256(await readFile(pristine182TarballEnv));
+		assert.equal(actualSha, PINNED_TARBALL_SHA256, `PI_DSA_182_TGZ SHA-256 mismatch for ${pristine182TarballEnv}`);
 		extractedTarballRoot = await mkdtemp(join(tmpdir(), "vertebral-dsa182-tgz-"));
-		const res = spawnSync("tar", ["-xzf", pristine182Tarball, "-C", extractedTarballRoot], { encoding: "utf8", windowsHide: true });
+		const res = spawnSync("tar", ["-xzf", pristine182TarballEnv, "-C", extractedTarballRoot], { encoding: "utf8", windowsHide: true });
 		assert.equal(res.status, 0, `failed to extract 1.8.2 tarball: ${res.stderr}`);
 	}
 	return join(extractedTarballRoot, "package");
@@ -120,58 +117,11 @@ test.after(async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Part A: Patch series & applicator CLI contract tests (run on every host/CI)
-// ---------------------------------------------------------------------------
-
-test("patch series directory contains all 7 ordered 1.8.2 unified diffs documented in README", async () => {
-	const readme = await readFile(join(patchDir, "README.md"), "utf8");
-	assert.equal(RECOVERY_PATCHES.length, 7);
-	assert.equal(RECOVERY_PATCHES[0], "00-vertebral-compat.patch");
-	for (const file of RECOVERY_PATCHES) {
-		const full = join(patchDir, file);
-		const text = await readFile(full, "utf8");
-		assert.match(text, /^diff --git a\/dist\//m, `${file} must contain package-relative a/dist/ diffs`);
-		assert.ok(readme.includes(file), `README.md must document ${file}`);
-	}
-	const winhideText = await readFile(winhidePatchPath, "utf8");
-	assert.match(winhideText, /core\.longpaths=true.*windowsHide: true/);
-});
-
-test("applicator CLI flags: --help, mutually exclusive modes, empty --agent-dir, missing package, wrong versions (1.8.1 & 9.9.9)", async (t) => {
-	const help = runApplicator("unused", ["--help"]);
-	assert.equal(help.status, 0, help.stderr);
-	assert.match(help.stdout, /^Usage: node scripts\/apply-dsa-recovery-patches\.mjs/);
-
-	const both = runApplicator("unused", ["--check", "--dry-run"]);
-	assert.equal(both.status, 1);
-	assert.match(both.stderr, /Choose either --check or --dry-run/);
-
-	const empty = runApplicator("   ");
-	assert.equal(empty.status, 1);
-	assert.match(empty.stderr, /--agent-dir requires a non-empty path/);
-
-	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-missing-"));
-	t.after(() => rm(tmp, { recursive: true, force: true }));
-	const missing = runApplicator(tmp);
-	assert.equal(missing.status, 1);
-	assert.match(missing.stderr, /cannot read package metadata/);
-
-	const wrongDir = join(tmp, TARGET_PACKAGE.directory);
-	await mkdir(wrongDir, { recursive: true });
-	for (const badVer of ["1.8.1", "9.9.9"]) {
-		await writeFile(join(wrongDir, "package.json"), JSON.stringify({ name: "pi-durable-subagents", version: badVer }));
-		const wrong = runApplicator(tmp);
-		assert.equal(wrong.status, 1);
-		assert.match(wrong.stderr, new RegExp(`expected pi-durable-subagents@1\\.8\\.2, found pi-durable-subagents@${badVer.replaceAll(".", "\\.")}`));
-	}
-});
-
-// ---------------------------------------------------------------------------
-// Part B: Isolated 1.8.2 applicator, compatibility, and runtime acceptance fixtures
+// Isolated 1.8.2 applicator, compatibility, and runtime acceptance fixtures
+// (requires PI_DSA_182_TGZ or PI_DSA_182_DIR; never skips when fixture missing)
 // ---------------------------------------------------------------------------
 
 test("applicator covers clean, partial-prefix resume, already-applied, missing/broken winhide prerequisite, and conflicts on temp 1.8.2", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-apply-"));
 	t.after(() => rm(tmp, { recursive: true, force: true }));
 
@@ -257,21 +207,24 @@ test("applicator covers clean, partial-prefix resume, already-applied, missing/b
 	}
 });
 
-test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and journal-cache-recovery on 1.8.2", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+test("Compat: durable-session (including real fork ancestry + flat-session error), worker-agent-dir, win32-longpaths+winhide behavior, and journal-cache-recovery on 1.8.2", async (t) => {
 	const pkg = await ensurePatchedVendor();
 	const { readSessionState, evidence, forgetSession } = await importPatched("dist/orchestrator/executor/session.js");
 	const { SessionTail } = await importPatched("dist/ui/session.js");
 	const { pinOrigin } = await importPatched("dist/orchestrator/origin.js");
 	const { configProblem, orchestratorSettings } = await importPatched("dist/orchestrator/config.js");
 	const { workerProfileEnv } = await importPatched("dist/orchestrator/executor/index.js");
+	const { prepareWorktree, cleanWorktree } = await importPatched("dist/orchestrator/executor/effects/prepare.js");
+	const { Containment } = await importPatched("dist/platform/containment.js");
+	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
+	const { runProbe } = await importPatched("dist/platform/launch.js");
 	const { frameLine, JournalCorrupt, openJournal, readJournalRecord, readJournalFold, forgetJournalSnapshot } = await importPatched("dist/kernel/journal.js");
 	const { CT } = await importPatched("dist/types.js");
 
 	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-compat-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 
-	// 1. durable-session: split session.jsonl + main.jsonl, SessionTail, evidence(), pinOrigin(), and plain flat session.
+	// 1. durable-session: real fork with inherited parent prefix, abandoned sibling, explicit leaf resolution, and flat-session error preservation.
 	const durableDir = join(home, "durable-store");
 	await mkdir(durableDir, { recursive: true });
 	const splitSession = join(home, "split-session.jsonl");
@@ -279,7 +232,7 @@ test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and jo
 	await writeFile(
 		splitSession,
 		[
-			JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st1", active: 2, directory: durableDir } }),
+			JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st1", active: 2, branches: [2], directory: durableDir } }),
 			JSON.stringify({ type: "custom", id: "e1", parentId: null, timestamp: "2026-12-21T00:00:01.000Z", customType: CT.exec, data: { exec: execId } }),
 		].join("\n") + "\n",
 		"utf8",
@@ -287,29 +240,66 @@ test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and jo
 	await writeFile(
 		join(durableDir, "main.jsonl"),
 		[
-			// Inactive conversation (id 1) must be ignored when active is 2.
-			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 9, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "wrong branch" }], timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
-			// Active conversation (id 2): user + assistant answer + custom message.
-			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 10, conversationId: 2, kind: "pi.user", model: [{ role: "user", content: "hello", timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
-			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 11, conversationId: 2, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "durable answer" }], stopReason: "stop", usage: { input: 10, output: 5, cost: { total: 0.01 } }, timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
-			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 12, conversationId: 2, kind: "coding-agent.custom", data: { customType: "note", content: "extra", display: true, timestamp: Date.parse("2026-12-21T00:00:04.000Z") } } }] }),
+			// Root conversation 1 with inherited prefix (entries 7, 8) and an abandoned sibling (entry 9) AFTER the fork point at 8.
+			JSON.stringify({ format: 1, type: "commit", seq: 1, writes: [{ type: "conversation", value: { id: 1 } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 2, writes: [{ type: "entry", value: { id: 7, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "inherited-prompt", timestamp: Date.parse("2026-12-21T00:00:01.500Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 3, writes: [{ type: "entry", value: { id: 8, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "inherited-parent-reply" }], stopReason: "stop", timestamp: Date.parse("2026-12-21T00:00:01.800Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 4, writes: [{ type: "entry", value: { id: 9, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "abandoned-sibling-branch" }], timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			// Conversation 2 forked from conversation 1 at entry 8, with its own entries 10, 11, 12.
+			JSON.stringify({ format: 1, type: "commit", seq: 5, writes: [{ type: "conversation", value: { id: 2, parent: { conversationId: 1, at: 8 } } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 6, writes: [{ type: "entry", value: { id: 10, conversationId: 2, kind: "pi.user", model: [{ role: "user", content: "fork-child-prompt", timestamp: Date.parse("2026-12-21T00:00:02.500Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 7, writes: [{ type: "entry", value: { id: 11, conversationId: 2, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "durable answer" }], stopReason: "stop", usage: { input: 10, output: 5, cost: { total: 0.01 } }, timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
+			JSON.stringify({ format: 1, type: "commit", seq: 8, writes: [{ type: "entry", value: { id: 12, conversationId: 2, kind: "coding-agent.custom", data: { customType: "note", content: "extra", display: true, timestamp: Date.parse("2026-12-21T00:00:04.000Z") } } }] }),
 		].join("\n") + "\n",
 		"utf8",
 	);
 	const splitState = await readSessionState(splitSession);
+	assert.ok(splitState.entries.some((e) => e.id === "durable-7"), "readSessionState must include inherited parent prefix");
+	assert.ok(splitState.entries.some((e) => e.id === "durable-8"), "readSessionState must include fork-point entry");
+	assert.equal(splitState.entries.some((e) => e.id === "durable-9"), false, "readSessionState must exclude abandoned sibling");
 	const ev = evidence(splitState.entries, execId);
 	assert.equal(ev.text, "durable answer");
 	assert.equal(ev.usage.output, 5);
+
 	const tail = new SessionTail();
 	const tailed = tail.read(splitSession);
+	assert.ok(tailed.some((e) => e.id === "durable-7"), "SessionTail must include inherited parent prefix");
+	assert.equal(tailed.some((e) => e.id === "durable-9"), false, "SessionTail must exclude abandoned sibling");
 	assert.ok(tailed.some((e) => e.type === "message" && e.id === "durable-11"));
 	assert.ok(tail.snapshotIdentity?.includes("|"), "SessionTail snapshotIdentity tracks both index and main.jsonl");
-	const pinnedFork = await pinOrigin({ sessionFile: splitSession, leafId: "11" });
-	assert.match(pinnedFork, /durable answer/);
-	assert.doesNotMatch(pinnedFork, /wrong branch/);
+
+	// pinOrigin on forked durable session: follows ancestry through requested leaf, excludes abandoned sibling, rejects unknown/sibling leaves.
+	const pinnedFull = await pinOrigin({ sessionFile: splitSession });
+	assert.match(pinnedFull, /inherited-prompt/);
+	assert.match(pinnedFull, /inherited-parent-reply/);
+	assert.match(pinnedFull, /fork-child-prompt/);
+	assert.match(pinnedFull, /durable answer/);
+	assert.doesNotMatch(pinnedFull, /abandoned-sibling-branch/);
+
+	const pinnedAtChild = await pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:10" });
+	assert.match(pinnedAtChild, /inherited-prompt/);
+	assert.match(pinnedAtChild, /inherited-parent-reply/);
+	assert.match(pinnedAtChild, /fork-child-prompt/);
+	assert.doesNotMatch(pinnedAtChild, /durable answer/);
+	assert.doesNotMatch(pinnedAtChild, /abandoned-sibling-branch/);
+
+	const pinnedAtForkPoint = await pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:8" });
+	assert.match(pinnedAtForkPoint, /inherited-prompt/);
+	assert.match(pinnedAtForkPoint, /inherited-parent-reply/);
+	assert.doesNotMatch(pinnedAtForkPoint, /fork-child-prompt/);
+	assert.doesNotMatch(pinnedAtForkPoint, /abandoned-sibling-branch/);
+
+	const pinnedByShortId = await pinOrigin({ sessionFile: splitSession, leafId: "11" });
+	assert.match(pinnedByShortId, /inherited-parent-reply/);
+	assert.match(pinnedByShortId, /durable answer/);
+	assert.doesNotMatch(pinnedByShortId, /abandoned-sibling-branch/);
+
+	// Abandoned sibling leaf or unknown leaf must reject instead of silently substituting the latest leaf.
+	await assert.rejects(() => pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:9" }), /Missing origin branch entry/);
+	await assert.rejects(() => pinOrigin({ sessionFile: splitSession, leafId: "durable:st1:999" }), /Missing origin branch entry/);
 	forgetSession(splitSession);
 
-	// Plain flat upstream session still works identically.
+	// Plain flat upstream session still works identically AND rejects an unresolvable explicit leafId.
 	const flatSession = join(home, "flat-session.jsonl");
 	await writeFile(
 		flatSession,
@@ -322,6 +312,8 @@ test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and jo
 	);
 	const flatState = await readSessionState(flatSession);
 	assert.equal(evidence(flatState.entries, execId).text, "flat answer");
+	assert.match(await pinOrigin({ sessionFile: flatSession, leafId: "m1" }), /flat answer/);
+	await assert.rejects(() => pinOrigin({ sessionFile: flatSession, leafId: "missing-flat-leaf" }), /Missing origin branch entry/);
 	forgetSession(flatSession);
 
 	// 2. worker-agent-dir: config validation + workerProfileEnv overrides + empty fallback.
@@ -337,10 +329,60 @@ test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and jo
 		VERTEBRAL: "",
 	});
 
-	// 3. win32-longpaths + winhide merged cleanly in prepare.js.
+	// 3. Disposable Windows long-path (>260 chars) & no-console behavioral smoke check (not just source text).
 	const prepareSrc = await readFile(join(pkg, "dist/orchestrator/executor/effects/prepare.js"), "utf8");
 	assert.match(prepareSrc, /process\.platform === "win32" \? \["-c", "core\.longpaths=true", \.\.\.args\] : args/);
 	assert.match(prepareSrc, /windowsHide: true/);
+
+	const lpRepo = join(home, "longpath-repo");
+	await mkdir(lpRepo, { recursive: true });
+	const gitRun = (args) => spawnSync("git", ["-c", "core.longpaths=true", ...args], { cwd: lpRepo, encoding: "utf8", windowsHide: true });
+	assert.equal(gitRun(["init", "-q"]).status, 0);
+	assert.equal(gitRun(["config", "user.name", "smoke"]).status, 0);
+	assert.equal(gitRun(["config", "user.email", "smoke@local"]).status, 0);
+	// Disable repo-level core.longpaths so worktree checkout relies on prepare.js passing -c core.longpaths=true on Win32.
+	assert.equal(gitRun(["config", "core.longpaths", "false"]).status, 0);
+	assert.equal(gitRun(["config", "core.autocrlf", "false"]).status, 0);
+	const deepRel = ["a".repeat(45), "b".repeat(45), "c".repeat(45), "d".repeat(45), "leaf.txt"].join("/");
+	const deepFile = join(lpRepo, ...deepRel.split("/"));
+	await mkdir(dirname(deepFile), { recursive: true });
+	await writeFile(deepFile, "longpath-ok\n", "utf8");
+	assert.equal(gitRun(["add", "--", deepRel]).status, 0);
+	assert.equal(gitRun(["commit", "-q", "-m", "seed long path"]).status, 0);
+
+	const wtJournal = await openJournal(join(home, "wt-longpath.jsonl"));
+	const wtTicket = {
+		wid: "01MA6LP0000000000000000001",
+		key: "long-path-smoke-key",
+		callId: "01MA6LP0000000000000000001@1/long-path-smoke-key@1",
+		cwd: lpRepo,
+		spec: { isolation: "worktree" },
+		journal: wtJournal,
+	};
+	const wtDir = await prepareWorktree(wtTicket);
+	const checkedOutLongFile = join(wtDir, ...deepRel.split("/"));
+	assert.ok(checkedOutLongFile.length > 260, `expected worktree file path > 260 chars, got ${checkedOutLongFile.length}`);
+	assert.equal(await readFile(checkedOutLongFile, "utf8"), "longpath-ok\n");
+	await cleanWorktree(wtTicket);
+	assert.ok(wtJournal.entries().some((e) => e.type === "wt-removed"));
+	await wtJournal.close();
+
+	// Behavioral no-console child launch smoke via patched Containment.spawn and runProbe.
+	const smokeContainment = new Containment(new ProcessTable());
+	const spawned = await smokeContainment.spawn({
+		exec: "smoke-winhide#1",
+		command: process.execPath,
+		args: ["-e", "process.stdout.write('winhide-smoke-ok')"],
+		cwd: home,
+		env: {},
+	});
+	let smokeOut = "";
+	const stdoutDone = new Promise((resolve) => spawned.stdout.on("end", resolve));
+	spawned.stdout.on("data", (chunk) => { smokeOut += String(chunk); });
+	const [smokeExit] = await Promise.all([spawned.exited, stdoutDone]);
+	assert.equal(smokeExit.code, 0);
+	assert.equal(smokeOut, "winhide-smoke-ok");
+	assert.equal(await runProbe(process.execPath, ["-e", "process.exit(0)"], { env: process.env, timeoutMs: 5000 }), true);
 
 	// 4. journal-cache-recovery: same-inode repair+regrow fallback, no extension from uncommitted tail, preserves JournalCorrupt(path, byte).
 	const jPath = join(home, "same-inode.jsonl");
@@ -387,8 +429,7 @@ test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and jo
 	await okJ.close();
 });
 
-test("BUG-001: OsLock revocation, 1.8.2 reopen drift guard, Engine.close teardown, and authority checks", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+test("BUG-001: OsLock revocation, 1.8.2 reopen drift guard, Engine.close teardown (including real executor + blocked sweep), and authority checks", async (t) => {
 	const { OsLock } = await importPatched("dist/platform/lock.js");
 	const { openJournal, readJournalSnapshot, JournalOwnershipError, frameLine } = await importPatched("dist/kernel/journal.js");
 	const { main: orchMain } = await importPatched("dist/orchestrator/main.js");
@@ -397,6 +438,7 @@ test("BUG-001: OsLock revocation, 1.8.2 reopen drift guard, Engine.close teardow
 	const { EventPump } = await importPatched("dist/events/pump.js");
 	const { Engine } = await importPatched("dist/orchestrator/engine.js");
 	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
 	const { replacePath } = await importPatched("dist/kernel/fsx.js");
 
 	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug001-lock-"));
@@ -613,11 +655,69 @@ test("BUG-001: OsLock revocation, 1.8.2 reopen drift guard, Engine.close teardow
 	assert.equal(evaluatorStartCalled, false);
 	await midEngine.close();
 	await midOrch.close();
+
+	// Real executor lock-loss revocation MUST NOT skip executor.shutdown() drain before Engine.close() closes journals!
+	const revokeDrainHome = join(home, "revoke-drain-real-exec");
+	await mkdir(revokeDrainHome, { recursive: true });
+	let drainAuthLive = true;
+	const drainAuth = { alive: () => drainAuthLive, reason: () => "lock helper lost" };
+	const drainOrch = await openJournal(orchLedger(revokeDrainHome), { authority: drainAuth });
+	const drainWid = "01MA6RD0000000000000000001";
+	const drainCall = `${drainWid}@1/k@1`;
+	const drainExecId = `${drainCall}#1.1`;
+	await drainOrch.append("create-intent", {
+		rid: "rrd",
+		wid: drainWid,
+		origin: "main:s1",
+		cwd: revokeDrainHome,
+		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
+	});
+	const drainWfPath = journalPath(revokeDrainHome, drainWid);
+	await mkdir(dirname(drainWfPath), { recursive: true });
+	const seedDrainWf = await openJournal(drainWfPath);
+	await seedDrainWf.append("wf-created", { rid: "rrd", origin: "main:s1", cwd: revokeDrainHome, revision: 1 });
+	await seedDrainWf.append("exec", { call: drainCall, exec: drainExecId });
+	await seedDrainWf.append("fence-failed", { exec: drainExecId, error: "Fence timeout: synthetic" });
+	await seedDrainWf.close();
+
+	let sweepScanEntered = false;
+	let releaseBlockedSweep;
+	const blockedSweepContainment = {
+		async scan() {
+			sweepScanEntered = true;
+			await new Promise((resolve) => { releaseBlockedSweep = resolve; });
+			return new Map([[drainExecId, []]]);
+		},
+		async fence() {},
+	};
+	const drainLedgers = { home: revokeDrainHome, config: {}, orch: drainOrch, authority: drainAuth };
+	const realDrainExec = createExecutor(drainLedgers, { containment: blockedSweepContainment, sweepMs: 25 });
+	const drainEngine = new Engine(drainLedgers, realDrainExec, { evaluator: { async start() {}, send() {}, async close() {} } });
+	await drainEngine.store.recover();
+	const drainWf = drainEngine.store.workflows.get(drainWid);
+	await realDrainExec.recover(drainWid, drainWf.journal, { batch: true });
+	await realDrainExec.finishRecovery();
+	await waitUntil(() => sweepScanEntered, 3000, 10, "real executor sweep scan to enter");
+
+	// Revoke authority while the sweep is blocked, then call Engine.close(): journal MUST remain open until sweep finishes!
+	drainAuthLive = false;
+	drainEngine.revokeAuthority();
+	let closeFinished = false;
+	const closePromise = drainEngine.close().then(() => { closeFinished = true; });
+	await new Promise((r) => setTimeout(r, 60));
+	assert.equal(closeFinished, false, "Engine.close() must wait for blocked sweep even after revokeAuthority()");
+	assert.equal(drainWf.journal.closed, false, "workflow journal must stay open while executor sweep is still draining");
+
+	releaseBlockedSweep?.();
+	await closePromise;
+	assert.equal(closeFinished, true);
+	assert.equal(drainWf.journal.closed, true, "workflow journal closes after executor sweep drains");
+	await drainOrch.close();
+
 	await authOrch.close();
 });
 
 test("BUG-001: upstream 1.8.2 single quarantine model across 4 backup shapes, interrupted two-rename, reader isolation, and global ledger fail-closed", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { frameLine, JournalCorrupt, openJournal, readJournalSnapshot, forgetJournalSnapshot } = await importPatched("dist/kernel/journal.js");
 	const { Store } = await importPatched("dist/orchestrator/store.js");
 	const { Engine } = await importPatched("dist/orchestrator/engine.js");
@@ -756,14 +856,14 @@ test("BUG-001: upstream 1.8.2 single quarantine model across 4 backup shapes, in
 	assert.match(svCorrupt.orchestratorError?.error ?? "", new RegExp(`orchestrator ledger corrupt at byte ${badLedgerOffset}`));
 });
 
-test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no double-fence), command #3+ writer fencing, call parking, independent orphan retry, and own-hold-aware admission", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no double-fence), command #3+ writer fencing, readdir fail-closed, failed-prep orphan parking, independent orphan retry, and own-hold-aware admission", async (t) => {
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
 	const { serialContainment } = await importPatched("dist/orchestrator/executor/sweep.js");
 	const { emptyLedger, foldLedger, holdings } = await importPatched("dist/orchestrator/ledger.js");
 	const { Engine } = await importPatched("dist/orchestrator/engine.js");
-	const { callDir, journalPath, orchLedger } = await importPatched("dist/paths.js");
+	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { callDir, journalPath, orchLedger, workflowDir } = await importPatched("dist/paths.js");
 
 	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug002-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
@@ -986,6 +1086,42 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 	await hJournal.close();
 	await cmdOrch.close();
 
+	// Case D2: Non-ENOENT readdir error on callDir fails closed (retains writer claim, publishes no incomplete replacement), then discovers #3 on retry!
+	const rdHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-quar-readdir-"));
+	t.after(() => rm(rdHome, { recursive: true, force: true }));
+	const rdWid = "01MA6RDQ000000000000000001";
+	const rdCall = `${rdWid}@1/build@1`;
+	const rdCwd = join(rdHome, "repo");
+	await mkdir(rdCwd, { recursive: true });
+	const rdCallDir = callDir(rdHome, rdWid, "build", 1);
+	await mkdir(dirname(rdCallDir), { recursive: true });
+	// Regular file at callDir triggers a real OS ENOTDIR (non-ENOENT) error on readdir().
+	await writeFile(rdCallDir, "not-a-directory", "utf8");
+	const rdJPath = journalPath(rdHome, rdWid);
+	await mkdir(dirname(rdJPath), { recursive: true });
+	const rdCorruptBytes = Buffer.from("deadbeef {corrupt}\n00000000 {\"seq\":2}\n", "utf8");
+	await writeFile(rdJPath, rdCorruptBytes);
+	const rdOrch = await openJournal(orchLedger(rdHome));
+	await rdOrch.append("create-intent", { rid: "rrdq", wid: rdWid, origin: "main:s1", cwd: rdCwd, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+	await rdOrch.append("writer-hold", { root: rdCwd, call: rdCall });
+
+	const rdStore = new Store({ home: rdHome, config: {}, orch: rdOrch });
+	await assert.rejects(() => rdStore.recover(), (err) => err?.code === "ENOTDIR");
+	assert.equal(readdirSync(workflowDir(rdHome, rdWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-")).length, 0, "must not archive or publish incomplete replacement on non-ENOENT readdir error");
+	assert.deepEqual(await readFile(rdJPath), rdCorruptBytes, "corrupt journal must stay intact for retry");
+	assert.equal(foldLedger(emptyLedger(), rdOrch.entries()).writers.get(rdCwd)?.call, rdCall, "writer claim must remain held");
+
+	// Once callDir is readable and reveals command-3, retry discovery publishes the complete replacement journal including #3!
+	await rm(rdCallDir, { force: true });
+	await mkdir(join(rdCallDir, "command-3"), { recursive: true });
+	await rdStore.recover();
+	const rdEntries = rdStore.workflows.get(rdWid).journal.entries();
+	assert.ok(rdEntries.some((e) => e.type === "quarantine-exec" && e.exec === `command:${rdCall}#1`));
+	assert.ok(rdEntries.some((e) => e.type === "quarantine-exec" && e.exec === `command:${rdCall}#2`));
+	assert.ok(rdEntries.some((e) => e.type === "quarantine-exec" && e.exec === `command:${rdCall}#3`), "retry discovery must record command #3");
+	await rdStore.close();
+	await rdOrch.close();
+
 	// Case E: Failed orphan fence parks the CALL even with spare slots, allocates strictly newer #1.2 after independent retry succeeds despite failing observer scan.
 	const parkHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-park-orphan-"));
 	t.after(() => rm(parkHome, { recursive: true, force: true }));
@@ -1047,12 +1183,100 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 	await pJournal.close();
 	await pOrch.close();
 
+	// Case F: Failed preparation with an unfenced ledger-only orphan MUST park before preparation/early-seal and MUST NOT release the writer lock until the orphan fences!
+	const prepHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-prep-orphan-"));
+	t.after(() => rm(prepHome, { recursive: true, force: true }));
+	const prepRepo = join(prepHome, "repo");
+	await mkdir(prepRepo, { recursive: true });
+	const prepWid = "01MA6PRP000000000000000001";
+	const prepCompWid = "01MA6PRC000000000000000002";
+	const prepCall = `${prepWid}@1/k@1`;
+	const prepOrphan = `${prepCall}#1.1`;
+	const prepOrch = await openJournal(orchLedger(prepHome));
+	await prepOrch.append("created", { rid: "rpr1", wid: prepWid, origin: "main:s1" });
+	await prepOrch.append("created", { rid: "rpr2", wid: prepCompWid, origin: "main:s1" });
+	await prepOrch.append("hold", { pool: "memory", slot: 0, exec: prepOrphan });
+	await prepOrch.append("hold", { pool: "codex", slot: 0, exec: prepOrphan });
+	await prepOrch.append("writer-hold", { root: prepRepo, call: prepCall });
+	const prepJournal = await openJournal(journalPath(prepHome, prepWid));
+	await prepJournal.append("wf-created", { rid: "rpr1", origin: "main:s1", cwd: prepRepo, revision: 1 });
+	await prepJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fppr" });
+	const compJournal = await openJournal(journalPath(prepHome, prepCompWid));
+	await compJournal.append("wf-created", { rid: "rpr2", origin: "main:s1", cwd: prepRepo, revision: 1 });
+
+	let prepOrphanFail = true;
+	let prepCalled = false;
+	const prepContainment = {
+		async scan() { return new Map(); },
+		async fence(execId) {
+			if (execId === prepOrphan && prepOrphanFail) throw new Error("Fence timeout: orphan #1.1 still writing");
+		},
+		async spawn() { throw Object.assign(new Error("stop-after-writer-acquire"), { code: "EFAULT" }); },
+	};
+	const prepExec = createExecutor(
+		{ home: prepHome, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5", writerLock: "queue", k: { trackerMs: 25 } }, orch: prepOrch },
+		{
+			containment: prepContainment,
+			sweepMs: 30,
+			memory: async () => 16_000,
+			pi: join(prepHome, "nonexistent-pi"),
+			effects: {
+				async recover() {},
+				async prepare(ticket) {
+					if (ticket.callId === prepCall) {
+						prepCalled = true;
+						throw new Error("synthetic preparation failure");
+					}
+					return { cwd: ticket.cwd };
+				},
+				async beforeSeal(_t, _exec, result) { return result; },
+				async afterSeal() {},
+			},
+		},
+	);
+	t.after(() => prepExec.shutdown());
+	await prepExec.recover(prepWid, prepJournal, { batch: true });
+	await prepExec.finishRecovery();
+
+	// Launch the failing-prep call AND a competing healthy writer on the same repo.
+	const prepRun = prepExec.run({
+		wid: prepWid, widRev: `${prepWid}@1`, key: "k", gen: 1, callId: prepCall,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: prepRepo, journal: prepJournal,
+	});
+	const compRun = prepExec.run({
+		wid: prepCompWid, widRev: `${prepCompWid}@1`, key: "c", gen: 1, callId: `${prepCompWid}@1/c@1`,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: prepRepo, journal: compJournal,
+	}).catch(() => {});
+
+	await waitUntil(() => compJournal.entries().some((e) => e.type === "writer-wait"), 3000, 15, "competing writer waits while orphan #1.1 is unfenced");
+	assert.equal(prepCalled, false, "preparation must not run while orphan #1.1 is unfenced");
+	assert.equal(prepJournal.entries().some((e) => e.type === "exec" || e.type === "sealed"), false, "call must park before creating #1.2 or sealing");
+	assert.equal(foldLedger(emptyLedger(), prepOrch.entries()).writers.get(prepRepo)?.call, prepCall, "writer lock must stay held while orphan #1.1 is unfenced");
+	assert.equal(compJournal.entries().some((e) => e.type === "writer-acquired"), false);
+
+	// Once orphan #1.1 fences, prepRun wakes, hits preparation failure, seals #1.2 failed, releases writer lock, and compRun acquires it!
+	prepOrphanFail = false;
+	const prepResult = await prepRun;
+	assert.equal(prepCalled, true);
+	assert.equal(prepResult.status, "failed");
+	assert.match(prepResult.error ?? "", /synthetic preparation failure/);
+	assert.equal(prepJournal.entries().find((e) => e.type === "exec")?.exec, `${prepCall}#1.2`);
+	await waitUntil(() => compJournal.entries().some((e) => e.type === "writer-acquired"), 3000, 15, "competing writer acquires lock after orphan fences and prep call seals");
+	await prepExec.shutdown();
+	await compRun;
+	await compJournal.close();
+	await prepJournal.close();
+	await prepOrch.close();
+
 	await wfJournal.close();
 	await orch.close();
 });
 
 test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep/beforeKill shutdown guard", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
 	const { Containment } = await importPatched("dist/platform/containment.js");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
@@ -1176,8 +1400,7 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 	await j.close();
 });
 
-test("BUG-006: derived event-log interior CRC failover (open, compact, broken-writer flush) and lazy-journal quarantine during pass/send/prune", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+test("BUG-006: derived event-log interior CRC failover (open, compact, broken-writer flush, transient reopen retry) and watermarked lazy-journal quarantine on prune", async (t) => {
 	const { openJournal, frameLine } = await importPatched("dist/kernel/journal.js");
 	const { EventLog, readPage, LogCorrupt } = await importPatched("dist/events/log.js");
 	const { EventPump } = await importPatched("dist/events/pump.js");
@@ -1278,6 +1501,44 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 	await fWf.close();
 	await fOrch.close();
 
+	// 3b. Transient event-log reopen failure in timer-driven pass() schedules a retry and completes backfill without unrelated activity!
+	const retryHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug006-reopen-retry-"));
+	t.after(() => rm(retryHome, { recursive: true, force: true }));
+	const rWid = "01MA6RT0000000000000000001";
+	const rOrch = await openJournal(orchLedger(retryHome));
+	await rOrch.append("created", { rid: "rrt", wid: rWid, origin: "main:s1" });
+	const rWf = await openJournal(journalPath(retryHome, rWid));
+	await rWf.append("wf-created", { rid: "rrt", origin: "main:s1", cwd: retryHome, revision: 1 });
+	await rWf.append("workflow-done", { status: "done", result: "ok" });
+	const rPump = new EventPump({ home: retryHome, orch: rOrch, store: { workflows: new Map([[rWid, { wid: rWid, journal: rWf }]]), quarantined: new Set(), appended: undefined }, delayMs: 20 });
+	await rPump.open();
+	await rPump.flush();
+	const oldRetryEpoch = rPump.head.epoch;
+	const rLogPath = eventsLog(retryHome);
+	await rPump.log.close();
+	rPump.log.failed = new Error("broken-before-reopen");
+	await rm(rLogPath, { force: true });
+	const origEventLogOpen = EventLog.open;
+	let reopenAttempts = 0;
+	EventLog.open = async (...args) => {
+		reopenAttempts++;
+		if (reopenAttempts === 1) throw Object.assign(new Error("EBUSY: transient reopen failure"), { code: "EBUSY" });
+		return origEventLogOpen.apply(EventLog, args);
+	};
+	t.after(() => { EventLog.open = origEventLogOpen; });
+	// Trigger timer-driven pass() once (no flush, no second kick): transient reopen failure must schedule retry and backfill automatically!
+	rPump.kick(rWid);
+	await waitUntil(
+		() => reopenAttempts >= 2 && Boolean(rPump.head && rPump.head.epoch !== oldRetryEpoch && existsSync(rLogPath) && readPage(rLogPath, 0, 100).events.some((e) => e.wid === rWid)),
+		4000,
+		25,
+		"scheduled retry timer to reopen event log and backfill workflow without unrelated activity",
+	);
+	EventLog.open = origEventLogOpen;
+	await rPump.close();
+	await rWf.close();
+	await rOrch.close();
+
 	// 4. Lazy settled journal corruption discovered during send, pruneWorkflow flush, and EventPump backfill runs upstream aside+replacement quarantine!
 	async function seedLazyCorruptHome(tag) {
 		const dir = await mkdtemp(join(tmpdir(), `vertebral-dsa182-lazy-${tag}-`));
@@ -1324,30 +1585,9 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 		await lOrch.close();
 	}
 
-	// 4b. Lazy corruption discovered by flush() during normal pruneWorkflow: aborts prune and preserves corrupt aside!
-	{
-		const { dir, badWid, lOrch, corruptHash } = await seedLazyCorruptHome("prune");
-		const eng = new Engine(
-			{ home: dir, config: {}, orch: lOrch },
-			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-			{ evaluator: { async start() {}, send() {}, async close() {} } },
-		);
-		await eng.store.recover();
-		await eng.events.open();
-		// Force lazy journal to be decoded during pruneWorkflow's flush() by keeping it lazy before decide().
-		const seed2 = await seedLazyCorruptHome("prune2");
-		const preEng = new Engine(
-			{ home: seed2.dir, config: {}, orch: seed2.lOrch },
-			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-			{ evaluator: { async start() {}, send() {}, async close() {} } },
-		);
-		// Re-seed clean first to get watermarked events.jsonl, then corrupt byte 0.
-		await preEng.close();
-		await eng.close();
-		await lOrch.close();
-		await seed2.lOrch.close();
-
-		const pDir = await mkdtemp(join(tmpdir(), "vertebral-dsa182-prune-lazy-"));
+	// 4b. Lazy corruption on a FULLY WATERMARKED settled journal during normal prune (single-wid AND bulk) aborts prune and preserves corrupt aside!
+	for (const bulk of [false, true]) {
+		const pDir = await mkdtemp(join(tmpdir(), `vertebral-dsa182-prune-lazy-${bulk ? "bulk" : "single"}-`));
 		t.after(() => rm(pDir, { recursive: true, force: true }));
 		const pWid = "01MA6PL0000000000000000001";
 		const pOrch = await openJournal(orchLedger(pDir));
@@ -1382,10 +1622,11 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 		);
 		await runEng.store.recover();
 		await runEng.events.open();
-		assert.equal(runEng.store.workflows.get(pWid)?.journal.loaded, false);
-		runEng.events.marks.delete(pWid);
-		runEng.events.dirty.add(pWid);
-		const pRes = await runEng.decide({ rid: "prune-lazy-1", kind: "prune", body: { wid: pWid } });
+		const pWf = runEng.store.workflows.get(pWid);
+		assert.equal(pWf?.journal.loaded, false);
+		// Keep the watermark completely INTACT (do not delete marks or dirty): normal prune must still decode & quarantine!
+		assert.equal(runEng.events.marks.get(pWid), pWf.journal.count());
+		const pRes = await runEng.decide({ rid: "prune-lazy-wm", kind: "prune", body: bulk ? {} : { wid: pWid } });
 		assert.equal(pRes.action, "reject");
 		assert.match(pRes.reason, new RegExp(`^quarantined:${pWid}:`));
 		assert.equal(pOrch.entries().some((e) => e.type === "pruned" && e.wid === pWid), false);
@@ -1394,7 +1635,6 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 		assert.equal(sha256(await readFile(join(workflowDir(pDir, pWid), asides[0]))), pCorruptHash);
 		await runEng.close();
 		await pOrch.close();
-		assert.ok(corruptHash);
 	}
 
 	// 4c. Lazy corruption during EventPump backfill: quarantines badWid, emits replacement workflow-done, AND backfills healthy sibling!
@@ -1424,7 +1664,6 @@ test("BUG-006: derived event-log interior CRC failover (open, compact, broken-wr
 });
 
 test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinction, silent tool control, and exec-scoped live.json", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { observeExecution } = await importPatched("dist/orchestrator/executor/observe.js");
 	const { snapshotFromEntries } = await importPatched("dist/orchestrator/snapshot.js");
@@ -1514,7 +1753,6 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 });
 
 test("BUG-008: five-state ledger-only statusView projection and background starter backoff", async (t) => {
-	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { startupFailureBackoffMs } = await importPatched("dist/orchestrator/ledger.js");
 	const { statusView } = await importPatched("dist/orchestrator/snapshot.js");

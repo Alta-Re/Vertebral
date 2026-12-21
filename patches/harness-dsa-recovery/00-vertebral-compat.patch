@@ -1,9 +1,9 @@
 diff --git a/dist/compat/durable-session.js b/dist/compat/durable-session.js
 new file mode 100644
-index 0000000..927575e
+index 0000000..6bece9d
 --- /dev/null
 +++ b/dist/compat/durable-session.js
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,241 @@
 +import { CT } from "../types.js";
 +
 +/** Extract Vertebral 0.1.0 durable storage metadata from a session index header. */
@@ -15,17 +15,26 @@ index 0000000..927575e
 +    if (!loc || typeof loc.directory !== "string" || !loc.directory)
 +        return undefined;
 +    const active = Number(loc.active ?? 1);
++    const storageId = typeof loc.storageId === "string" && loc.storageId
++        ? loc.storageId
++        : (typeof header.id === "string" && header.id ? header.id : undefined);
 +    return {
 +        directory: loc.directory,
 +        active: Number.isFinite(active) && active > 0 ? active : 1,
++        ...(storageId ? { storageId } : {}),
 +    };
 +}
 +
-+/** Parse complete JSONL commit lines from Vertebral's durable `main.jsonl` into flat SessionEntry records. */
-+export function parseDurableCommits(text, activeConversationId = 1) {
-+    const entries = [];
++/** Empty incremental state for Vertebral's durable `main.jsonl` store. */
++export function createDurableState() {
++    return { conversations: new Map(), entriesByConv: new Map() };
++}
++
++/** Apply complete JSONL commit lines from Vertebral's durable `main.jsonl` into `state`. Returns whether state changed. */
++export function applyDurableCommits(state, text) {
 +    if (!text)
-+        return entries;
++        return false;
++    let changed = false;
 +    for (const line of text.split(/\r?\n/)) {
 +        if (!line.trim())
 +            continue;
@@ -39,11 +48,62 @@ index 0000000..927575e
 +        if (!commit || commit.type !== "commit" || !Array.isArray(commit.writes))
 +            continue;
 +        for (const w of commit.writes) {
-+            if (!w || w.type !== "entry" || !w.value || typeof w.value !== "object")
++            if (!w || !w.value || typeof w.value !== "object")
 +                continue;
-+            const v = w.value;
-+            if (Number(v.conversationId ?? 1) !== activeConversationId)
++            if (w.type === "conversation") {
++                const convId = Number(w.value.id);
++                if (!Number.isSafeInteger(convId))
++                    continue;
++                const p = w.value.parent;
++                const parent = p && typeof p === "object" && Number.isSafeInteger(Number(p.conversationId)) && Number.isSafeInteger(Number(p.at))
++                    ? { conversationId: Number(p.conversationId), at: Number(p.at) }
++                    : undefined;
++                state.conversations.set(convId, { id: convId, ...(parent ? { parent } : {}) });
++                changed = true;
 +                continue;
++            }
++            if (w.type === "entry") {
++                const v = w.value;
++                const convId = Number(v.conversationId ?? 1);
++                const entryId = Number(v.id);
++                if (!Number.isSafeInteger(convId) || !Number.isSafeInteger(entryId))
++                    continue;
++                let list = state.entriesByConv.get(convId);
++                if (!list) {
++                    list = [];
++                    state.entriesByConv.set(convId, list);
++                }
++                list.push(v);
++                changed = true;
++            }
++        }
++    }
++    return changed;
++}
++
++/** Project visible entries of `activeConversationId` following durable fork ancestry (root -> parent <= at -> child). */
++export function projectDurableEntries(state, activeConversationId = 1) {
++    const segments = [];
++    const visited = new Set();
++    let currentId = activeConversationId;
++    let upper = Number.POSITIVE_INFINITY;
++    while (!visited.has(currentId)) {
++        visited.add(currentId);
++        segments.push({ conversationId: currentId, upper });
++        const conv = state.conversations.get(currentId);
++        if (!conv?.parent)
++            break;
++        upper = Math.min(upper, conv.parent.at);
++        currentId = conv.parent.conversationId;
++    }
++    segments.reverse();
++    const entries = [];
++    for (const seg of segments) {
++        const list = state.entriesByConv.get(seg.conversationId);
++        if (!list?.length)
++            continue;
++        const ordered = list.filter(v => Number(v.id) <= seg.upper).sort((a, b) => Number(a.id) - Number(b.id));
++        for (const v of ordered) {
 +            const kind = v.kind;
 +            if (kind === "coding-agent.custom" && v.data && typeof v.data === "object") {
 +                const d = v.data;
@@ -78,6 +138,36 @@ index 0000000..927575e
 +    return entries;
 +}
 +
++/** Parse complete JSONL commit lines from Vertebral's durable `main.jsonl` into flat SessionEntry records,
++ *  following durable fork ancestry for `activeConversationId`. */
++export function parseDurableCommits(text, activeConversationId = 1) {
++    const state = createDurableState();
++    applyDurableCommits(state, text);
++    return projectDurableEntries(state, activeConversationId);
++}
++
++/** Resolve an explicit leafId for a durable session without silently substituting a different leaf when absent. */
++export function resolveDurableLeafId(leafId, rows, byId, loc) {
++    if (leafId === null || typeof leafId !== "string")
++        return leafId;
++    if (byId.has(leafId))
++        return leafId;
++    let raw;
++    if (loc?.storageId && leafId.startsWith(`durable:${loc.storageId}:`))
++        raw = leafId.slice(`durable:${loc.storageId}:`.length);
++    else if (leafId.startsWith("durable-"))
++        raw = leafId.slice("durable-".length);
++    else if (/^[1-9]\d*$/.test(leafId))
++        raw = leafId;
++    if (raw && /^[1-9]\d*$/.test(raw)) {
++        const exact = `durable-${raw}`, prefix = `${exact}-`;
++        const hit = rows.findLast(e => e.type !== "session" && typeof e.id === "string" && (e.id === exact || e.id.startsWith(prefix)));
++        if (hit && byId.has(hit.id))
++            return hit.id;
++    }
++    return leafId;
++}
++
 +function entryTimeMs(entry) {
 +    if (typeof entry?.timestamp === "string") {
 +        const parsed = Date.parse(entry.timestamp);
@@ -90,7 +180,7 @@ index 0000000..927575e
 +    return Number.MAX_SAFE_INTEGER;
 +}
 +
-+/** Merge Vertebral index entries (`session.jsonl`) with projected durable store entries (`main.jsonl`) in chronological order. */
++/** Merge Vertebral index entries (`session.jsonl`) with projected durable store entries (`main.jsonl`) in causal order. */
 +export function mergeDurableEntries(indexEntries, durableEntries) {
 +    if (!durableEntries || durableEntries.length === 0)
 +        return indexEntries;
@@ -104,9 +194,20 @@ index 0000000..927575e
 +        }
 +        items.push({ entry: e, src: 0, idx: i, t: entryTimeMs(e) });
 +    }
++    let prevDurableT = -1;
 +    for (let i = 0; i < durableEntries.length; i++) {
 +        const e = durableEntries[i];
-+        items.push({ entry: e, src: 1, idx: i, t: entryTimeMs(e) });
++        let t = entryTimeMs(e);
++        if (t === Number.MAX_SAFE_INTEGER) {
++            if (prevDurableT >= 0)
++                t = prevDurableT;
++        }
++        else {
++            if (prevDurableT >= 0 && t < prevDurableT)
++                t = prevDurableT;
++            prevDurableT = t;
++        }
++        items.push({ entry: e, src: 1, idx: i, t });
 +    }
 +    items.sort((a, b) => (a.t - b.t) || (a.src - b.src) || (a.idx - b.idx));
 +    const merged = [...headers];
@@ -384,7 +485,7 @@ index 23697bf..f1a2fbd 100644
              const fullChildEnv = { ...process.env, ...childEnv };
              try {
 diff --git a/dist/orchestrator/executor/session.js b/dist/orchestrator/executor/session.js
-index d91465e..559563d 100644
+index d91465e..9a41005 100644
 --- a/dist/orchestrator/executor/session.js
 +++ b/dist/orchestrator/executor/session.js
 @@ -1,8 +1,10 @@
@@ -394,7 +495,7 @@ index d91465e..559563d 100644
  import { statHandleIdentity } from "../../kernel/fsx.js";
  import { ASK_CUT, CT } from "../../types.js";
  import { thinkingLevels } from "../../compat/model.js";
-+import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits, readCompleteLinesFrom } from "../../compat/durable-session.js";
++import { DURABLE_MAIN_FILE, applyDurableCommits, createDurableState, extractDurableLocation, mergeDurableEntries, projectDurableEntries, readCompleteLinesFrom } from "../../compat/durable-session.js";
  // A child session is append-only while observed (pi appends whole lines), so a cached state is extended by parsing only
  // the bytes appended since the last read. A different inode, a shorter file or a changed first 4 KiB (pi rewrites a
  // session in place when it migrates or initializes it) is read from scratch.
@@ -407,7 +508,7 @@ index d91465e..559563d 100644
      try {
          const { dev, ino, size } = await statHandleIdentity(file);
          const head = Buffer.alloc(Math.min(HEAD, size));
-@@ -29,42 +33,81 @@ export async function readSessionState(path) {
+@@ -29,42 +33,82 @@ export async function readSessionState(path) {
                  break;
              read += bytesRead;
          }
@@ -497,11 +598,12 @@ index d91465e..559563d 100644
 +        if (reusable && dSize === dCache.size && !indexChanged && cached.state)
 +            return cached.state;
 +        const dFrom = reusable ? dCache.length : 0;
++        const dState = reusable ? dCache.state : createDurableState();
 +        const { text, offset } = await readCompleteLinesFrom(dFile, dFrom, dSize);
-+        const added = parseDurableCommits(text, loc.active);
-+        const entries = reusable ? (added.length ? dCache.entries.concat(added) : dCache.entries) : added;
-+        const durableChanged = !reusable || added.length > 0;
-+        cached.durable = { path: mainPath, dev: dDev, ino: dIno, size: dSize, length: dFrom + offset, active: loc.active, entries };
++        const stateChanged = applyDurableCommits(dState, text);
++        const entries = reusable && !stateChanged ? dCache.entries : projectDurableEntries(dState, loc.active);
++        const durableChanged = !reusable || stateChanged;
++        cached.durable = { path: mainPath, dev: dDev, ino: dIno, size: dSize, length: dFrom + offset, active: loc.active, state: dState, entries };
 +        if (!cached.state || indexChanged || durableChanged) {
 +            cached.state = {
 +                entries: mergeDurableEntries(cached.indexState.entries, entries),
@@ -517,7 +619,7 @@ index d91465e..559563d 100644
  let reads = 0;
  /** How many session reads (readSessionState calls) this process made: a diagnostic, e.g. of what a recovery read. */
 diff --git a/dist/orchestrator/origin.js b/dist/orchestrator/origin.js
-index 1e56178..e2c59de 100644
+index 1e56178..9dc7657 100644
 --- a/dist/orchestrator/origin.js
 +++ b/dist/orchestrator/origin.js
 @@ -7,6 +7,8 @@
@@ -525,11 +627,11 @@ index 1e56178..e2c59de 100644
  // (scripts/check-imports.mjs); test/unit/orchestrator/fork-context.test.ts compares it with pi's exported builder.
  import { readFile } from 'node:fs/promises';
 +import { join } from 'node:path';
-+import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits } from '../compat/durable-session.js';
++import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits, resolveDurableLeafId } from '../compat/durable-session.js';
  /** The dsa receipt marker: an entry whose custom type (in its message or at its own level) names the dsa protocol. */
  const receipt = (e) => String(e.message?.customType ?? e.customType ?? '').startsWith('dsa-');
  /** The 1.2 pin rule (uncompacted branches keep it byte for byte): message and model_change entries that are not
-@@ -37,12 +39,34 @@ export function effectiveBranch(branch) {
+@@ -37,12 +39,31 @@ export function effectiveBranch(branch) {
  }
  /** P33, FC1: Capture the selected branch's effective context before admission and exclude extension receipts. */
  export async function pinOrigin(origin) {
@@ -554,21 +656,18 @@ index 1e56178..e2c59de 100644
 +    }
      const byId = new Map(rows.filter(e => e.type !== 'session' && e.id).map(e => [e.id, e]));
 -    let id = origin.leafId === undefined ? rows.findLast(e => e.type !== 'session' && e.id)?.id : origin.leafId;
-+    const lastId = rows.findLast(e => e.type !== 'session' && e.id)?.id;
 +    let id;
 +    if (origin.leafId === undefined)
-+        id = lastId;
-+    else if (byId.has(origin.leafId))
-+        id = origin.leafId;
-+    else if (byId.has(`durable-${origin.leafId}`))
-+        id = `durable-${origin.leafId}`;
++        id = rows.findLast(e => e.type !== 'session' && e.id)?.id;
++    else if (loc)
++        id = resolveDurableLeafId(origin.leafId, rows, byId, loc);
 +    else
-+        id = lastId;
++        id = origin.leafId;
      const branch = [], seen = new Set();
      while (id) {
          if (seen.has(id))
 diff --git a/dist/ui/session.js b/dist/ui/session.js
-index 4a9e2c5..34d70a2 100644
+index 4a9e2c5..c30190c 100644
 --- a/dist/ui/session.js
 +++ b/dist/ui/session.js
 @@ -1,8 +1,10 @@
@@ -578,11 +677,11 @@ index 4a9e2c5..34d70a2 100644
  import { StringDecoder } from "node:string_decoder";
  import { fileIdentityKey, fstatIdentitySync, statIdentitySync } from "../kernel/fsx.js";
  import { CT } from "../types.js";
-+import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits } from "../compat/durable-session.js";
++import { DURABLE_MAIN_FILE, applyDurableCommits, createDurableState, extractDurableLocation, mergeDurableEntries, projectDurableEntries } from "../compat/durable-session.js";
  /** C5: Incrementally read complete pi session records, resetting after replacement or truncation. */
  export class SessionTail {
      identity = "";
-@@ -10,12 +12,28 @@ export class SessionTail {
+@@ -10,12 +12,30 @@ export class SessionTail {
      pending = "";
      decoder = new StringDecoder("utf8");
      entries = [];
@@ -591,10 +690,12 @@ index 4a9e2c5..34d70a2 100644
      readIdentity = "none";
      readSize = 0;
 +    durablePath = "";
++    durableActive = 0;
 +    durableIdentity = "";
 +    durableOffset = 0;
 +    durablePending = "";
 +    durableDecoder = new StringDecoder("utf8");
++    durableState = createDurableState();
 +    durableEntries = [];
 +    durableReadIdentity = "";
 +    durableReadSize = 0;
@@ -612,7 +713,7 @@ index 4a9e2c5..34d70a2 100644
          let stat;
          try {
              stat = statIdentitySync(path);
-@@ -30,55 +48,140 @@ export class SessionTail {
+@@ -30,55 +50,143 @@ export class SessionTail {
          if (identity !== this.identity || stat.size < this.offset) {
              this.reset();
              this.identity = identity;
@@ -676,9 +777,10 @@ index 4a9e2c5..34d70a2 100644
          }
 -        const fd = openSync(path, "r");
 +        const mainPath = join(loc.directory, DURABLE_MAIN_FILE);
-+        if (mainPath !== this.durablePath) {
++        if (mainPath !== this.durablePath || loc.active !== this.durableActive) {
 +            this.resetDurable();
 +            this.durablePath = mainPath;
++            this.durableActive = loc.active;
 +            indexChanged = true;
 +        }
 +        let durableChanged = false;
@@ -697,6 +799,7 @@ index 4a9e2c5..34d70a2 100644
 +            if (this.durableEntries.length || this.durableOffset) {
 +                this.resetDurable();
 +                this.durablePath = mainPath;
++                this.durableActive = loc.active;
 +                durableChanged = true;
              }
 -            this.readIdentity = fileIdentityKey(stat);
@@ -725,6 +828,7 @@ index 4a9e2c5..34d70a2 100644
 +        if (dIdentity !== this.durableIdentity || dStat.size < this.durableOffset) {
 +            this.resetDurable();
 +            this.durablePath = mainPath;
++            this.durableActive = loc.active;
 +            this.durableIdentity = dIdentity;
 +            durableChanged = true;
 +        }
@@ -740,6 +844,7 @@ index 4a9e2c5..34d70a2 100644
 +                if (opened !== this.durableIdentity || dStat.size < this.durableOffset) {
 +                    this.resetDurable();
 +                    this.durablePath = mainPath;
++                    this.durableActive = loc.active;
 +                    this.durableIdentity = opened;
 +                }
 +                this.durableReadIdentity = fileIdentityKey(dStat);
@@ -755,9 +860,8 @@ index 4a9e2c5..34d70a2 100644
 +                    if (lastNl >= 0) {
 +                        const chunk = this.durablePending.slice(0, lastNl + 1);
 +                        this.durablePending = this.durablePending.slice(lastNl + 1);
-+                        const added = parseDurableCommits(chunk, loc.active);
-+                        if (added.length) {
-+                            this.durableEntries.push(...added);
++                        if (applyDurableCommits(this.durableState, chunk)) {
++                            this.durableEntries = projectDurableEntries(this.durableState, loc.active);
 +                            durableChanged = true;
 +                        }
                      }
@@ -781,7 +885,7 @@ index 4a9e2c5..34d70a2 100644
 +        return this.mergedEntries;
      }
 -    reset() { this.identity = ""; this.readIdentity = "none"; this.readSize = 0; this.offset = 0; this.pending = ""; this.entries = []; this.failure = undefined; this.decoder = new StringDecoder("utf8"); }
-+    resetDurable() { this.durablePath = ""; this.durableIdentity = ""; this.durableReadIdentity = ""; this.durableReadSize = 0; this.durableOffset = 0; this.durablePending = ""; this.durableEntries = []; this.durableDecoder = new StringDecoder("utf8"); }
++    resetDurable() { this.durablePath = ""; this.durableActive = 0; this.durableIdentity = ""; this.durableReadIdentity = ""; this.durableReadSize = 0; this.durableOffset = 0; this.durablePending = ""; this.durableState = createDurableState(); this.durableEntries = []; this.durableDecoder = new StringDecoder("utf8"); }
 +    reset() { this.identity = ""; this.readIdentity = "none"; this.readSize = 0; this.offset = 0; this.pending = ""; this.entries = []; this.mergedEntries = []; this.failure = undefined; this.decoder = new StringDecoder("utf8"); this.resetDurable(); }
  }
  /** C5: Select the native session's current branch without showing abandoned conversation turns. */
