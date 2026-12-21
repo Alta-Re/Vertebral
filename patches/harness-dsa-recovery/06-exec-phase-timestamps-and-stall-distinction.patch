@@ -39,6 +39,19 @@ index fdf2144..faa0eb2 100644
              replacePathSync(tmp, path);
          }
          catch { /* Watching is best effort; the session file stays the truth. */ }
+diff --git a/dist/orchestrator/config.js b/dist/orchestrator/config.js
+index 8e1c2f5..0f7f235 100644
+--- a/dist/orchestrator/config.js
++++ b/dist/orchestrator/config.js
+@@ -11,7 +11,7 @@ import { contentHash } from "../kernel/ids.js";
+ import { routerAllowEnvEntryProblem } from "./router.js";
+ /** The keys the orchestrator reads; config.json also holds pi-side settings (ui, onQuit) that it ignores. */
+ const KEYS = ["defaultModel", "workerAgentDir", "pools", "providers", "memory", "limits", "maxRunning", "maxWipPerOrigin", "defaultUsageBudget", "freezePaths", "router", "writerLock", "askRequireDecision", "exactCapture", "k"];
+-const K = ["lossBound", "checkpointMs", "stallMs", "progressMs", "switchTimeoutMs", "idleExitMs", "trackerMs", "hibernateMs", "spawnBudget", "probeMs", "eventRetentionMs", "waitCheckMs", "resumeSpillMs"];
++const K = ["lossBound", "checkpointMs", "stallMs", "progressMs", "readyMs", "switchTimeoutMs", "idleExitMs", "trackerMs", "hibernateMs", "spawnBudget", "probeMs", "eventRetentionMs", "waitCheckMs", "resumeSpillMs"];
+ export const configPath = (home) => join(home, "config.json");
+ /** The orchestrator's part of a parsed config.json. */
+ export function orchestratorSettings(raw) {
 diff --git a/dist/orchestrator/executor/observe.js b/dist/orchestrator/executor/observe.js
 index eff3da9..37dc32c 100644
 --- a/dist/orchestrator/executor/observe.js

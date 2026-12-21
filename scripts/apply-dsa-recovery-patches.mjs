@@ -99,14 +99,21 @@ function processSeries(directory, mode) {
 	const patchPaths = RECOVERY_PATCHES.map((file) => join(patchDir, file));
 	const touched = touchedFilesOf(patchPaths);
 
-	// Verify the winhide prerequisite is already present on this baseline.
-	let winhideRequired = false;
-	if (existsSync(winhidePatchPath)) {
-		const winhideRev = checkPatch(cwd, winhidePatchPath, ["--reverse", "--check"]);
-		if (winhideRev.status !== 0) {
-			const winhideFwd = checkPatch(cwd, winhidePatchPath, ["--check"]);
-			if (winhideFwd.status === 0) winhideRequired = true;
+	// Always enforce the winhide prerequisite (including when recovery patches are already applied).
+	if (!existsSync(winhidePatchPath)) {
+		throw new Error(`cannot read prerequisite patch at ${winhidePatchPath}`);
+	}
+	const winhideRev = checkPatch(cwd, winhidePatchPath, ["--reverse", "--check"]);
+	if (winhideRev.status !== 0) {
+		const winhideFwd = checkPatch(cwd, winhidePatchPath, ["--check"]);
+		if (winhideFwd.status === 0) {
+			throw new Error(
+				`prerequisite not applied at ${directory}: apply patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch first (node scripts/apply-harness-patches.mjs)`,
+			);
 		}
+		throw new Error(
+			`prerequisite conflict at ${directory}: patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch is neither applied nor applicable (${gitError(winhideRev)})`,
+		);
 	}
 
 	// Stage touched files into a temp copy so multi-patch reverse/forward verification is exact and read-only.
@@ -117,12 +124,6 @@ function processSeries(directory, mode) {
 		throw new Error(`conflict: baseline at ${directory} is ambiguous; both forward and reverse series checks passed`);
 	}
 	if (fullReverseOk) return "already applied";
-
-	if (winhideRequired) {
-		throw new Error(
-			`prerequisite not applied at ${directory}: apply patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch first (node scripts/apply-harness-patches.mjs)`,
-		);
-	}
 
 	// Support clean resume if a valid prefix of the ordered series was applied earlier.
 	const appliedPrefix = detectAppliedPrefix(cwd, touched, patchPaths);

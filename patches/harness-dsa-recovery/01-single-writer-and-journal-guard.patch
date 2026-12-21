@@ -1,5 +1,189 @@
+diff --git a/dist/events/log.js b/dist/events/log.js
+index 2181329..2433ab8 100644
+--- a/dist/events/log.js
++++ b/dist/events/log.js
+@@ -24,7 +24,7 @@ import { closeSync, fstatSync, fsyncSync, openSync, readSync, writeSync } from "
+ import { open, readdir, rename, rm } from "node:fs/promises";
+ import { randomBytes } from "node:crypto";
+ import { basename, dirname, join } from "node:path";
+-import { frameLine, syncDirectory, unframeLine } from "../kernel/journal.js";
++import { JournalOwnershipError, frameLine, syncDirectory, unframeLine } from "../kernel/journal.js";
+ import { replacePath, writeAt } from "../kernel/fsx.js";
+ import { EVENT_SEQ_SKIP } from "./types.js";
+ export const EPOCH = /^[0-9a-f]{16}$/;
+@@ -138,7 +138,8 @@ export class EventLog {
+      *  operation throws it; the owner reopens the log (EventLog.open). */
+     failed;
+     redundant;
+-    constructor(path, file, scan) {
++    authority;
++    constructor(path, file, scan, authority) {
+         this.path = path;
+         this.file = file;
+         this.epoch = scan.epoch;
+@@ -146,17 +147,33 @@ export class EventLog {
+         this.dropped = scan.dropped;
+         this.size = scan.end;
+         this.redundant = scan.records - scan.events;
++        this.authority = authority;
++    }
++    assertAuthority(phase) {
++        if (this.authority && !this.authority.alive()) {
++            const error = new JournalOwnershipError(`Event log writer authority lost (${phase}) for ${this.path}: ${this.authority.reason?.() ?? "lock lost"}`);
++            this.failed = error;
++            throw error;
++        }
+     }
+     /** The writer cannot be used any more: reopen the log. */
+     get broken() { return this.failed !== undefined; }
+     /** Open the log at orchestrator start: repair a torn tail, skip the head ahead (durably), or create a new log (new
+      *  epoch) when it is missing or corrupt; `created` tells the caller to derive everything still on disk (backfill). */
+-    static async open(path) {
++    static async open(path, options = {}) {
++        const authority = options?.authority;
++        const checkAuthority = (phase) => {
++            if (authority && !authority.alive())
++                throw new JournalOwnershipError(`Event log writer authority lost (${phase}) for ${path}: ${authority.reason?.() ?? "lock lost"}`);
++        };
++        checkAuthority("open");
+         // A compaction that crashed before its rename left its temp file (single writer: none is in progress now).
+         const base = basename(path), stale = (name) => name.startsWith(base) && /^\.[0-9a-f]{8}\.tmp$/.test(name.slice(base.length));
+         for (const name of await readdir(dirname(path)).catch(() => []))
+-            if (stale(name))
++            if (stale(name)) {
++                checkAuthority("open-cleanup");
+                 await rm(join(dirname(path), name), { force: true });
++            }
+         let scan, corrupt;
+         let fd;
+         try {
+@@ -166,9 +183,11 @@ export class EventLog {
+             if (error.code !== "ENOENT")
+                 throw error;
+         }
++        let observedSize;
+         if (fd !== undefined) {
+             try {
+-                scan = scanFile(fd, fstatSync(fd).size);
++                observedSize = fstatSync(fd).size;
++                scan = scanFile(fd, observedSize);
+             }
+             catch (error) {
+                 if (!(error instanceof LogCorrupt))
+@@ -180,22 +199,29 @@ export class EventLog {
+             }
+         }
+         if (corrupt) {
++            checkAuthority("open-archive");
+             const aside = `${path}.corrupt-${Date.now()}`;
+             await rename(path, aside);
+             await syncDirectory(dirname(path));
+             corrupt = `${corrupt}; kept as ${aside}`;
+         }
+         if (!scan) {
++            checkAuthority("open-create");
+             const epoch = randomBytes(8).toString("hex"), text = frameLine(JSON.stringify({ k: "log", v: 1, epoch, dropped: 0 }));
+             await replace(path, async (file) => { await file.writeFile(text); });
+             const file = await open(path, "r+");
+-            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
++            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }, authority), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
+         }
+         // A read/write handle (not append mode): Windows append handles cannot truncate a torn tail, and every append writes
+         // at an explicit position anyway.
++        checkAuthority("open-handle");
+         const file = await open(path, "r+");
+         try {
+-            if (scan.end !== (await file.stat()).size) {
++            const currentSize = (await file.stat()).size;
++            if (observedSize !== undefined && currentSize !== observedSize)
++                throw new JournalOwnershipError(`Event log changed during open: ${path} changed from ${observedSize} to ${currentSize} bytes`);
++            if (scan.end !== currentSize) {
++                checkAuthority("open-truncate");
+                 await file.truncate(scan.end);
+                 await file.sync();
+             }
+@@ -204,7 +230,7 @@ export class EventLog {
+             await file.close().catch(() => { });
+             throw error;
+         }
+-        const log = new EventLog(path, file, scan);
++        const log = new EventLog(path, file, scan, authority);
+         // The pump retries a broken log's reopen every second: a failed start skip must not leak the handle.
+         try {
+             await log.write(frameLine(JSON.stringify({ k: "head", seq: log.head + EVENT_SEQ_SKIP })), log.head + EVENT_SEQ_SKIP);
+@@ -219,21 +245,24 @@ export class EventLog {
+     }
+     serial(fn) {
+         const run = this.queue.then(() => { if (this.failed)
+-            throw this.failed; return fn(); });
++            throw this.failed; this.assertAuthority("serial"); return fn(); });
+         this.queue = run.catch(() => { });
+         return run;
+     }
+     /** Write and fsync records whose last position is `position`; on failure cut the file back to its last good length
+      *  (or break the log when that fails too). */
+     async write(text, position) {
++        this.assertAuthority("write");
+         try {
+             await writeAt(this.file, Buffer.from(text), this.size);
+             await this.file.sync();
+         }
+         catch (error) {
+             try {
+-                await this.file.truncate(this.size);
+-                await this.file.sync();
++                if (!this.authority || this.authority.alive()) {
++                    await this.file.truncate(this.size);
++                    await this.file.sync();
++                }
+             }
+             catch (cause) {
+                 this.failed = cause;
+@@ -343,6 +372,7 @@ export class EventLog {
+                     throw error;
+                 }
+                 try {
++                    this.assertAuthority("compact-replace");
+                     await replacePath(temp, this.path);
+                 }
+                 catch (error) {
+diff --git a/dist/events/pump.js b/dist/events/pump.js
+index 308c44a..9ad3ff2 100644
+--- a/dist/events/pump.js
++++ b/dist/events/pump.js
+@@ -82,7 +82,7 @@ export class EventPump {
+         return this.serial(async () => {
+             if (this.closed || this.log)
+                 return;
+-            const opened = await EventLog.open(eventsLog(this.options.home));
++            const opened = await EventLog.open(eventsLog(this.options.home), this.options.authority ? { authority: this.options.authority } : undefined);
+             if (opened.corrupt)
+                 console.error(`durable-subagents: ${opened.corrupt}; a new event log (epoch ${opened.log.epoch}) starts`);
+             this.log = opened.log;
+@@ -144,9 +144,10 @@ export class EventPump {
+             if (this.closed)
+                 return;
+             try {
+-                if (this.log) {
++                const canWrite = !this.options.authority || this.options.authority.alive();
++                if (this.log && canWrite) {
+                     await this.pass();
+-                    if (this.unsaved.size) {
++                    if (this.unsaved.size && (!this.options.authority || this.options.authority.alive())) {
+                         await (await this.writer()).append([], this.saved());
+                         this.unsaved.clear();
+                     }
+@@ -215,7 +216,7 @@ export class EventPump {
+         if (!log.broken)
+             return log;
+         await log.close();
+-        const opened = await EventLog.open(eventsLog(this.options.home));
++        const opened = await EventLog.open(eventsLog(this.options.home), this.options.authority ? { authority: this.options.authority } : undefined);
+         this.log = opened.log;
+         if (opened.corrupt)
+             console.error(`durable-subagents: ${opened.corrupt}; a new event log (epoch ${opened.log.epoch}) starts`);
 diff --git a/dist/kernel/journal.js b/dist/kernel/journal.js
-index 11a9b09..01e28d7 100644
+index 11a9b09..4d53375 100644
 --- a/dist/kernel/journal.js
 +++ b/dist/kernel/journal.js
 @@ -331,14 +331,19 @@ let descriptors = 0, appends = 0;
@@ -35,7 +219,7 @@ index 11a9b09..01e28d7 100644
      if (!expect || !isFileId(expect.dev) || !isFileId(expect.ino) || !isFileSize(expect.size) ||
          !Number.isSafeInteger(expect.count) || expect.count < 1 || !Number.isSafeInteger(expect.tailLength) ||
          expect.tailLength < 10 || expect.tailLength > expect.size || typeof expect.tail !== 'string')
-@@ -506,7 +511,7 @@ export async function openLazyJournal(path, expect) {
+@@ -506,10 +511,12 @@ export async function openLazyJournal(path, expect) {
      finally {
          closeSync(fd);
      }
@@ -43,18 +227,84 @@ index 11a9b09..01e28d7 100644
 +    return openHandle(path, expect, undefined, options);
  }
  /** Decode a journal synchronously as openJournal does (a torn tail is truncated), for a lazy handle's first access. */
- function loadSync(path, expect) {
-@@ -528,7 +533,8 @@ function loadSync(path, expect) {
+-function loadSync(path, expect) {
++function loadSync(path, expect, authority) {
++    if (authority && !authority.alive())
++        throw new JournalOwnershipError(`Journal writer authority lost for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
+     const fd = openSync(path, 'r+');
+     try {
+         const { dev, ino, size } = fstatIdentitySync(fd);
+@@ -519,6 +526,11 @@ function loadSync(path, expect) {
+         if (decoded.entries.length !== expect.count)
+             throw new Error(`Journal changed while not loaded: ${path} has ${decoded.entries.length} entries, ${expect.count} expected`);
+         if (decoded.length !== bytes.length) {
++            if (authority && !authority.alive())
++                throw new JournalOwnershipError(`Journal writer authority lost before tail repair for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
++            const now = fstatIdentitySync(fd);
++            if (now.dev !== dev || now.ino !== ino || now.size !== size)
++                throw new JournalOwnershipError(`Journal changed during load: ${path} has ${now.size} bytes, ${size} observed`);
+             ftruncateSync(fd, decoded.length);
+             fsyncSync(fd);
+         }
+@@ -528,7 +540,13 @@ function loadSync(path, expect) {
          closeSync(fd);
      }
  }
 -async function openHandle(path, lazy, apply) {
 +async function openHandle(path, lazy, apply, options = {}) {
 +    const authority = options?.authority;
++    const assertAuthority = (phase) => {
++        if (authority && !authority.alive())
++            throw new JournalOwnershipError(`Journal writer authority lost (${phase}) for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
++    };
++    assertAuthority('open');
      let entries, dev, ino, size, file, count = lazy?.count ?? 0;
      if (lazy) {
          dev = lazy.dev;
-@@ -643,6 +649,11 @@ async function openHandle(path, lazy, apply) {
+@@ -537,6 +555,7 @@ async function openHandle(path, lazy, apply) {
+     }
+     else {
+         await mkdir(dirname(path), { recursive: true });
++        assertAuthority('open');
+         let created = false;
+         const first = await open(path, 'wx+').then(f => { created = true; return f; }, async (error) => {
+             if (error.code !== 'EEXIST')
+@@ -544,6 +563,7 @@ async function openHandle(path, lazy, apply) {
+             return open(path, 'r+');
+         });
+         try {
++            const before = await statHandleIdentity(first);
+             if (apply) {
+                 const folded = readJournalFold(path, undefined, () => undefined, (_state, entry, offset) => apply(freeze(entry), offset));
+                 size = folded.length;
+@@ -556,6 +576,9 @@ async function openHandle(path, lazy, apply) {
+                 count = entries.length;
+             }
+             const stat = await statHandleIdentity(first);
++            if (stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size)
++                throw new JournalOwnershipError(`Journal changed during open: ${path} grew from ${before.size} to ${stat.size} bytes`);
++            assertAuthority('open-tail');
+             dev = stat.dev;
+             ino = stat.ino;
+             if (size !== stat.size) {
+@@ -563,6 +586,7 @@ async function openHandle(path, lazy, apply) {
+                 await first.sync();
+             }
+             if (created) {
++                assertAuthority('open-create');
+                 await first.sync();
+                 await syncDirectory(dirname(path));
+             }
+@@ -579,7 +603,7 @@ async function openHandle(path, lazy, apply) {
+         if (apply)
+             throw new Error('Folded journal does not retain entries');
+         if (!entries) {
+-            const loaded = loadSync(path, lazy);
++            const loaded = loadSync(path, lazy, authority);
+             dev = loaded.dev;
+             ino = loaded.ino;
+             entries = loaded.entries;
+@@ -643,6 +667,11 @@ async function openHandle(path, lazy, apply) {
              const operation = queue.then(async () => {
                  if (failed)
                      throw failed;
@@ -66,7 +316,7 @@ index 11a9b09..01e28d7 100644
                  if (!apply)
                      all();
                  const entry = { ...frozen, seq: count + 1, ts: Date.now(), type };
-@@ -655,6 +666,18 @@ async function openHandle(path, lazy, apply) {
+@@ -655,6 +684,18 @@ async function openHandle(path, lazy, apply) {
                      unwritten.add(error);
                      throw error;
                  }
@@ -85,11 +335,80 @@ index 11a9b09..01e28d7 100644
                  const bytes = Buffer.from(line);
                  await writeAt(target, bytes, size);
                  await target.sync();
+diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
+index 7769564..51a1fbc 100644
+--- a/dist/orchestrator/engine.js
++++ b/dist/orchestrator/engine.js
+@@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
+ import { parseModel, resolveModel } from "../compat/model.js";
+ import { generationModel } from "./model-choice.js";
+ import { PENDING_NOTE, generationRids, openingMessage, pendingFollowUps, pendingNotes, unsettledForward, unsettledNotify } from "./notes.js";
+-import { journalAppends } from "../kernel/journal.js";
++import { JournalOwnershipError, journalAppends } from "../kernel/journal.js";
+ import { callEntries, entriesOf } from "./executor/indexes.js";
+ import { unsealedCommandCalls } from "./executor/command.js";
+ import { lazy, writeSettled } from "./settled.js";
+@@ -160,7 +160,18 @@ export class Engine {
+         this.discovery = options.discovery;
+         this.store = new Store(ledgers);
+         this.evaluator = options.evaluator ?? new EvaluatorClient(ledgers);
+-        this.events = new EventPump({ home: ledgers.home, orch: ledgers.orch, store: this.store, retentionMs: () => ledgers.config.k?.eventRetentionMs });
++        this.events = new EventPump({ home: ledgers.home, orch: ledgers.orch, store: this.store, ...(ledgers.authority ? { authority: ledgers.authority } : {}), retentionMs: () => ledgers.config.k?.eventRetentionMs });
++    }
++    assertAuthority(phase) {
++        if (this.ledgers.authority && !this.ledgers.authority.alive())
++            throw new JournalOwnershipError(`Orchestrator writer authority lost (${phase}): ${this.ledgers.authority.reason?.() ?? 'lock lost'}`);
++    }
++    /** Stop intake, polling, and recovery immediately when OS lock ownership is lost. */
++    revokeAuthority() {
++        this.closed = true;
++        this.watcher?.close();
++        clearInterval(this.poll);
++        clearInterval(this.publishing);
+     }
+     serial(fn) {
+         const result = this.queue.then(fn);
+@@ -290,7 +301,9 @@ export class Engine {
+     /** A2, P10: Recover executor authority before replaying each unfinished workflow. Returns what it recovered: the
+      *  workflows, the calls the executor read and repaired, and those it skipped as already recovered. */
+     async recover() {
++        this.assertAuthority('recover');
+         await this.store.recover();
++        this.assertAuthority('recover-events');
+         // Before any recovery append, so every journal entry from here on is derived promptly (and a new log derives
+         // everything still on disk).
+         await this.events.open();
+@@ -298,6 +311,7 @@ export class Engine {
+         const batch = this.executor.finishRecovery !== undefined ? { batch: true } : undefined;
+         let calls = 0, skipped = 0;
+         for (const wf of this.store.workflows.values()) {
++            this.assertAuthority('recover-workflow');
+             // A settled workflow not decoded (settled.ts): nothing below applies to it (its facts say so).
+             const settled = lazy(wf) ? { settled: { calls: wf.settled.calls, sweep: wf.settled.sweep } } : undefined;
+             const counts = await this.executor.recover(wf.wid, wf.journal, settled ? { ...batch, ...settled } : batch);
+@@ -482,6 +496,9 @@ export class Engine {
+         await this.consume();
+     }
+     async consume() {
++        if (this.closed)
++            return;
++        this.assertAuthority('intake');
+         this.passes.push(Date.now());
+         const scanned = (await scanInbox(orchInbox(this.ledgers.home))).filter(r => r.to === 'orch');
+         const before = this.lifecycle(), staged = new Set();
+@@ -583,6 +600,7 @@ export class Engine {
+         }
+     }
+     async decide(req) {
++        this.assertAuthority('decide');
+         const body = req.body;
+         for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
+             const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
 diff --git a/dist/orchestrator/main.js b/dist/orchestrator/main.js
-index f10b892..9a25f93 100644
+index f10b892..877bbe0 100644
 --- a/dist/orchestrator/main.js
 +++ b/dist/orchestrator/main.js
-@@ -34,6 +34,29 @@ export async function main(options = {}) {
+@@ -34,6 +34,30 @@ export async function main(options = {}) {
          return {};
      let engine, ledgers, watcher;
      let exit = { reason: 'error', error: 'ended before its loop' };
@@ -112,6 +431,7 @@ index f10b892..9a25f93 100644
 +            lockLostDetail = `lock helper exited unexpectedly (code=${info?.code ?? 'null'}, signal=${info?.signal ?? 'null'})`;
 +            exit = { reason: 'error', error: lockLostDetail };
 +            console.error(`durable-subagents: ${lockLostDetail}; revoking writer authority and shutting down`);
++            engine?.revokeAuthority?.();
 +            if (!loopController.signal.aborted)
 +                loopController.abort('lock-lost');
 +        });
@@ -119,7 +439,7 @@ index f10b892..9a25f93 100644
      try {
          let config = options.config, stamp;
          if (!config) {
-@@ -46,7 +69,7 @@ export async function main(options = {}) {
+@@ -46,7 +70,7 @@ export async function main(options = {}) {
                  console.error(`durable-subagents: config.json: ${problem}`);
              config = raw;
          }
@@ -128,7 +448,7 @@ index f10b892..9a25f93 100644
          // Which version runs is visible to every pi session (status; a notice when it differs from the one pi loaded).
          // `start` (Linux and Windows) tells this process from a later one given the same pid after a crash.
          let start = await captureStart(process.pid).catch(() => '');
-@@ -83,24 +106,29 @@ export async function main(options = {}) {
+@@ -83,24 +107,29 @@ export async function main(options = {}) {
          }
          const recovered = await engine.recover();
          await ledgers.orch.append('recovered', { pid: process.pid, ms: Math.round(performance.now() - recoveryStarted), ...recovered });

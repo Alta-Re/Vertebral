@@ -27,6 +27,15 @@ function sha256(buf) {
 	return createHash("sha256").update(buf).digest("hex");
 }
 
+async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 15, label = "condition") {
+	const deadline = performance.now() + timeoutMs;
+	for (;;) {
+		if (await predicate()) return;
+		if (performance.now() >= deadline) throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+		await new Promise((r) => setTimeout(r, intervalMs));
+	}
+}
+
 function hasPinnedVendorBaseline() {
 	try {
 		const pkg = JSON.parse(readFileSync(join(baselineVendorDir, "package.json"), "utf8"));
@@ -182,6 +191,22 @@ test("applicator applies 01..06 cleanly to a fresh temp baseline, stays idempote
 	assert.equal(conflict.status, 1);
 	assert.match(conflict.stderr, /conflict: baseline/);
 	assert.deepEqual(await readFile(join(badVendor, "dist", "kernel", "journal.js")), snapJournalBefore);
+
+	// P2 regression: broken winhide prerequisite MUST fail even when recovery series is already applied.
+	const brokenWinhideAgent = join(tmp, "broken-winhide-agent");
+	const brokenWinhideVendor = join(brokenWinhideAgent, "vendor", "pi-durable-subagents");
+	await mkdir(dirname(brokenWinhideVendor), { recursive: true });
+	await cp(vendorDst, brokenWinhideVendor, { recursive: true });
+	const ptFile = join(brokenWinhideVendor, "dist", "platform", "proctable.js");
+	const ptBefore = await readFile(ptFile, "utf8");
+	const ptBroken = ptBefore.replace('timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true', 'timeout: 10_000, maxBuffer: 32 * 1024 * 1024, brokenWinhide: true');
+	assert.notEqual(ptBroken, ptBefore);
+	await writeFile(ptFile, ptBroken);
+	for (const flags of [["--check"], ["--dry-run"], []]) {
+		const broken = runApplicator(brokenWinhideAgent, flags);
+		assert.equal(broken.status, 1, `expected broken winhide prerequisite to fail with flags ${JSON.stringify(flags)}`);
+		assert.match(broken.stderr, /prerequisite conflict/);
+	}
 });
 
 test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence-timeout starter handoff", async (t) => {
@@ -263,6 +288,54 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 	const ledgerEntries = readJournalSnapshot(orchLedger(handoffHome));
 	assert.ok(ledgerEntries.some((e) => e.type === "orchestrator"));
 	assert.ok(ledgerEntries.some((e) => e.type === "orchestrator-exit" && e.reason === "error" && /Fence timeout/.test(e.error)));
+
+	// 4. P0 regression: revoked authority refuses open-time torn-tail truncation, EventLog mutations, EventPump close flush, and Engine recover/intake.
+	const { EventLog } = await importPatched("dist/events/log.js");
+	const { EventPump } = await importPatched("dist/events/pump.js");
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const { eventsLog } = await importPatched("dist/paths.js");
+	const tornPath = join(home, "torn-open.jsonl");
+	const validLine = frameLine(JSON.stringify({ seq: 1, ts: 1, type: "ev", n: 1 }));
+	const tornBytes = Buffer.from(`${validLine}partial`, "utf8");
+	await writeFile(tornPath, tornBytes);
+	const deadAuthority = { alive: () => false, reason: () => "lock revoked" };
+	await assert.rejects(() => openJournal(tornPath, { authority: deadAuthority }), JournalOwnershipError);
+	assert.deepEqual(await readFile(tornPath), tornBytes, "revoked open must never truncate a torn journal");
+
+	// EventLog open and append must refuse when authority is revoked; EventPump.close skips final flush when revoked.
+	const evHome = join(home, "ev-auth");
+	await mkdir(evHome, { recursive: true });
+	await assert.rejects(() => EventLog.open(eventsLog(evHome), { authority: deadAuthority }), JournalOwnershipError);
+	assert.equal(existsSync(eventsLog(evHome)), false, "revoked EventLog.open must not create events.jsonl");
+
+	let authLive = true;
+	const toggleAuth = { alive: () => authLive, reason: () => "lock lost mid-run" };
+	const authOrch = await openJournal(orchLedger(evHome), { authority: toggleAuth });
+	await authOrch.append("created", { rid: "r-ev", wid: "01MA6AUTH00000000000000001", origin: "main:s1" });
+	const authPump = new EventPump({
+		home: evHome,
+		orch: authOrch,
+		store: { workflows: new Map(), quarantined: new Map(), appended: undefined },
+		authority: toggleAuth,
+		delayMs: 60_000,
+	});
+	await authPump.open();
+	const evBytesBeforeRevoke = await readFile(eventsLog(evHome));
+	authLive = false;
+	await assert.rejects(() => authPump.emit([{ id: "late", type: "waiting", wid: "w", ts: Date.now() }]), JournalOwnershipError);
+	await authPump.close();
+	assert.deepEqual(await readFile(eventsLog(evHome)), evBytesBeforeRevoke, "EventPump.close must not flush after authority loss");
+
+	// Engine.recover and Engine.consume fail closed immediately when authority is revoked.
+	const revokedEngine = new Engine(
+		{ home: evHome, config: {}, orch: authOrch, authority: deadAuthority },
+		{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+		{ evaluator: { async start() {}, send() {}, async close() {} } },
+	);
+	await assert.rejects(() => revokedEngine.recover(), JournalOwnershipError);
+	await assert.rejects(() => revokedEngine.consume(), JournalOwnershipError);
+	await revokedEngine.close();
+	await authOrch.close();
 });
 
 test("BUG-001: synthetic interior-damage fixtures (4 backup shapes), per-WID quarantine, and global ledger fail-closed", async (t) => {
@@ -484,18 +557,35 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	assert.ok(wfJournal.entries().some((e) => e.type === "fenced" && e.exec === orphanExec));
 	await execClean.shutdown();
 
-	// Case C: Single-hold-per-(pool, exec) admission invariant (re-admitting an exec that already holds slot 0 does NOT take slot 1).
+	// Case C: Single-hold-per-(pool, exec) + own-hold-aware local admission under maxRunning:1 + maxWipPerOrigin:1.
+	const localHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-local-ownhold-"));
+	t.after(() => rm(localHome, { recursive: true, force: true }));
+	const localOrch = await openJournal(orchLedger(localHome));
 	const dupWid = "01MA6DUP000000000000000003";
-	const dupExec = `${dupWid}@1/k@1#1.1`;
-	await orch.append("hold", { pool: "memory", slot: 0, exec: dupExec });
-	await orch.append("hold", { pool: "codex", slot: 0, exec: dupExec });
-	const dupJournal = await openJournal(journalPath(home, dupWid));
-	await dupJournal.append("wf-created", { rid: "r3", origin: "main:s1", cwd: home, revision: 1 });
+	await localOrch.append("created", { rid: "r3", wid: dupWid, origin: "main:s1" });
+	const dupJournal = await openJournal(journalPath(localHome, dupWid));
+	await dupJournal.append("wf-created", { rid: "r3", origin: "main:s1", cwd: localHome, revision: 1 });
+	let localSpawned = false;
+	const localContainment = {
+		async scan() { return new Map(); },
+		async fence() {},
+		async spawn() {
+			localSpawned = true;
+			throw Object.assign(new Error("stop-after-local-admit"), { code: "EFAULT" });
+		},
+	};
 	const execDup = createExecutor(
-		{ home, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5" }, orch },
-		{ containment: serialContainment(cleanTable), sweepMs: 60_000, memory: async () => 16_000, pi: join(home, "nonexistent-pi-binary") },
+		{ home: localHome, config: { providers: { codex: { slots: 1 } }, defaultModel: "codex/gpt-5", maxRunning: 1, maxWipPerOrigin: 1 }, orch: localOrch },
+		{ containment: localContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(localHome, "nonexistent-pi-binary") },
 	);
-	const ticket = {
+	dupJournal.onAppend = () => {
+		const last = dupJournal.entries().at(-1);
+		if (last?.type === "exec") {
+			void localOrch.append("hold", { pool: "memory", slot: 0, exec: last.exec });
+			void localOrch.append("hold", { pool: "codex", slot: 0, exec: last.exec });
+		}
+	};
+	const localRes = await execDup.run({
 		wid: dupWid,
 		widRev: `${dupWid}@1`,
 		key: "k",
@@ -503,20 +593,240 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 		callId: `${dupWid}@1/k@1`,
 		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
 		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: home,
+		cwd: localHome,
 		journal: dupJournal,
-	};
-	// Start run; admission runs through ensureHold for dupExec (#1.1), then spawn fails cleanly on nonexistent binary.
-	const runPromise = execDup.run(ticket).catch(() => {});
-	await new Promise((r) => setTimeout(r, 300));
-	await execDup.shutdown();
-	await runPromise;
-	assert.ok(dupJournal.entries().some((e) => e.type === "selected" && e.exec === dupExec), "admission must have selected dupExec");
-	const dupHolds = orch.entries().filter((e) => e.type === "hold" && e.exec === dupExec);
+	});
+	assert.equal(localSpawned, true, "local admission must not self-deadlock on own maxRunning:1/maxWipPerOrigin:1 hold");
+	assert.equal(localRes.status, "failed");
+	const dupExec = dupJournal.entries().find((e) => e.type === "exec")?.exec;
+	assert.ok(dupExec);
+	const dupHolds = localOrch.entries().filter((e) => e.type === "hold" && e.exec === dupExec);
 	assert.equal(dupHolds.filter((e) => e.pool === "codex").length, 1, "codex hold must never be duplicated for the same exec");
 	assert.equal(dupHolds.filter((e) => e.pool === "memory").length, 1, "memory hold must never be duplicated for the same exec");
-
+	await execDup.shutdown();
 	await dupJournal.close();
+	await localOrch.close();
+
+	// Case C1 (P0 #1 regression): Orphan reconciliation reserves reconciled epoch #1.1 durably so new worker gets #1.2 and MUST run its own retirement fence!
+	const orphanEpochWid = "01MA6EP0000000000000000004";
+	const orphanEpochExec = `${orphanEpochWid}@1/k@1#1.1`;
+	await orch.append("hold", { pool: "memory", slot: 0, exec: orphanEpochExec });
+	await orch.append("hold", { pool: "codex", slot: 0, exec: orphanEpochExec });
+	const epJournal = await openJournal(journalPath(home, orphanEpochWid));
+	await epJournal.append("wf-created", { rid: "r4", origin: "main:s1", cwd: home, revision: 1 });
+	await epJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fp4" });
+	const fencedIds = [];
+	const trackingContainment = {
+		async scan() { return new Map(); },
+		async fence(execId) { fencedIds.push(execId); },
+		async spawn() { throw Object.assign(new Error("synthetic fatal spawn"), { code: "EFAULT" }); },
+	};
+	const execEp = createExecutor(
+		{ home, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5" }, orch },
+		{ containment: trackingContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(home, "nonexistent-pi-binary") },
+	);
+	await execEp.recover(orphanEpochWid, epJournal, { batch: true });
+	await execEp.finishRecovery();
+	assert.ok(fencedIds.includes(orphanEpochExec), "orphan #1.1 must be fenced during recovery");
+	const epTicket = {
+		wid: orphanEpochWid,
+		widRev: `${orphanEpochWid}@1`,
+		key: "k",
+		gen: 1,
+		callId: `${orphanEpochWid}@1/k@1`,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: home,
+		journal: epJournal,
+	};
+	const epResult = await execEp.run(epTicket);
+	assert.equal(epResult.status, "failed");
+	const allocatedExec = epJournal.entries().find((e) => e.type === "exec")?.exec;
+	assert.equal(allocatedExec, `${orphanEpochWid}@1/k@1#1.2`, "new worker must allocate strictly newer epoch #1.2, never reuse orphan-fenced #1.1");
+	assert.ok(fencedIds.includes(`${orphanEpochWid}@1/k@1#1.2`), "new worker #1.2 must execute its own retirement fence");
+	await execEp.shutdown();
+	await epJournal.close();
+
+	// Case C2 (P1 #1 regression): Timed-out orphan fence on a LOADED workflow journal retries on sweep and releases holds once healthy.
+	const retryWid = "01MA6RET000000000000000005";
+	const retryExec = `${retryWid}@1/k@1#1.1`;
+	await orch.append("hold", { pool: "memory", slot: 0, exec: retryExec });
+	await orch.append("hold", { pool: "codex", slot: 0, exec: retryExec });
+	const retryJournal = await openJournal(journalPath(home, retryWid));
+	await retryJournal.append("wf-created", { rid: "r5", origin: "main:s1", cwd: home, revision: 1 });
+	let orphanRetryFail = true;
+	const retryTable = {
+		async list() {
+			if (orphanRetryFail) throw new Error("Fence timeout: synthetic loaded orphan stuck");
+			return [];
+		},
+	};
+	const execRetry = createExecutor(
+		{ home, config: { providers: { codex: { slots: 2 } } }, orch },
+		{ containment: serialContainment(retryTable), sweepMs: 40 },
+	);
+	t.after(() => execRetry.shutdown());
+	await execRetry.recover(retryWid, retryJournal, { batch: true });
+	await execRetry.finishRecovery();
+	assert.equal(holdings(foldLedger(emptyLedger(), orch.entries())).filter((h) => h.exec === retryExec).length, 2, "failed loaded orphan must remain held");
+	orphanRetryFail = false;
+	await waitUntil(
+		() => holdings(foldLedger(emptyLedger(), orch.entries())).filter((h) => h.exec === retryExec).length === 0,
+		3000,
+		20,
+		"loaded-journal failed orphan to be retried and released by sweep",
+	);
+	assert.ok(retryJournal.entries().some((e) => e.type === "fenced" && e.exec === retryExec));
+	assert.ok(retryJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${retryExec}`));
+	await execRetry.shutdown();
+	await retryJournal.close();
+
+	// Case C3 (P1 #5 regression): Own-hold-aware admission under maxRunning:1 + maxWipPerOrigin:1 on external router phase1/phase3 paths.
+	const routerWid = "01MA6RTR000000000000000006";
+	const routerHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-router-ownhold-"));
+	t.after(() => rm(routerHome, { recursive: true, force: true }));
+	const routerOrch = await openJournal(orchLedger(routerHome));
+	await routerOrch.append("created", { rid: "rr1", wid: routerWid, origin: "main:s1" });
+	const routerJournal = await openJournal(journalPath(routerHome, routerWid));
+	await routerJournal.append("wf-created", { rid: "rr1", origin: "main:s1", cwd: routerHome, revision: 1 });
+	const routerScript = join(routerHome, "router.mjs");
+	await writeFile(
+		routerScript,
+		'process.stdout.write(JSON.stringify({ action: "proceed", model: "codex/gpt-5" }) + "\\n");\n',
+		"utf8",
+	);
+	let routerSpawned = false;
+	const routerContainment = {
+		async scan() { return new Map(); },
+		async fence() {},
+		async spawn() {
+			routerSpawned = true;
+			throw Object.assign(new Error("stop-after-admit"), { code: "EFAULT" });
+		},
+	};
+	const execRouter = createExecutor(
+		{
+			home: routerHome,
+			config: {
+				maxRunning: 1,
+				maxWipPerOrigin: 1,
+				providers: { codex: { slots: 1 } },
+				router: { command: [process.execPath, routerScript], holdProviderSlots: true, onError: "fail" },
+			},
+			orch: routerOrch,
+		},
+		{ containment: routerContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(routerHome, "nonexistent-pi") },
+	);
+	// Seed own hold right after JT.exec is appended (before router phase1/phase3) to verify phase1 + phase3 own-hold-aware checks.
+	routerJournal.onAppend = () => {
+		const last = routerJournal.entries().at(-1);
+		if (last?.type === "exec") {
+			void routerOrch.append("hold", { pool: "memory", slot: 0, exec: last.exec });
+			void routerOrch.append("hold", { pool: "codex", slot: 0, exec: last.exec });
+		}
+	};
+	const rRes = await execRouter.run({
+		wid: routerWid,
+		widRev: `${routerWid}@1`,
+		key: "k",
+		gen: 1,
+		callId: `${routerWid}@1/k@1`,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: routerHome,
+		journal: routerJournal,
+	});
+	assert.equal(routerSpawned, true, "router phase1 and phase3 must not self-deadlock on own maxRunning:1/maxWipPerOrigin:1 hold");
+	assert.equal(rRes.status, "failed");
+	const rExec = routerJournal.entries().find((e) => e.type === "exec")?.exec;
+	assert.ok(rExec);
+	const rHolds = routerOrch.entries().filter((e) => e.type === "hold" && e.exec === rExec);
+	assert.equal(rHolds.filter((e) => e.pool === "memory").length, 1, "memory hold must not be duplicated on router admission");
+	assert.equal(rHolds.filter((e) => e.pool === "codex").length, 1, "provider hold must not be duplicated on router admission");
+	await execRouter.shutdown();
+	await routerJournal.close();
+	await routerOrch.close();
+
+	// Case D (P1 #2 regression): Quarantined writer hold makes healthy writer wait cleanly without crashing, and prune retains writer hold until retirement is verified.
+	const wHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-quar-writer-"));
+	t.after(() => rm(wHome, { recursive: true, force: true }));
+	const qWriterWid = "01MA6QWR000000000000000007";
+	const hWriterWid = "01MA6HWR000000000000000008";
+	const sharedCwd = join(wHome, "repo");
+	await mkdir(sharedCwd, { recursive: true });
+	const qPath = journalPath(wHome, qWriterWid);
+	await mkdir(dirname(qPath), { recursive: true });
+	await writeFile(qPath, "deadbeef {corrupt}\n00000000 {\"seq\":2}\n", "utf8");
+	const wOrch = await openJournal(orchLedger(wHome));
+	await wOrch.append("create-intent", {
+		rid: "rqw",
+		wid: qWriterWid,
+		origin: "main:s1",
+		cwd: sharedCwd,
+		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
+	});
+	await wOrch.append("hold", { pool: "codex", slot: 0, exec: `${qWriterWid}@1/k@1#1.1` });
+	await wOrch.append("writer-hold", { root: sharedCwd, call: `${qWriterWid}@1/k@1` });
+	const hJournal = await openJournal(journalPath(wHome, hWriterWid));
+	await hJournal.append("wf-created", { rid: "rhw", origin: "main:s1", cwd: sharedCwd, revision: 1 });
+	let qFenceFail = true;
+	const qContainment = {
+		async scan() { return new Map(); },
+		async fence() {
+			if (qFenceFail) throw new Error("Fence timeout: quarantined writer still alive");
+		},
+		async spawn() { throw Object.assign(new Error("spawn-reached"), { code: "EFAULT" }); },
+	};
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const wExec = createExecutor(
+		{ home: wHome, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5", writerLock: "queue" }, orch: wOrch },
+		{ containment: qContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(wHome, "nonexistent-pi") },
+	);
+	const wEngine = new Engine({ home: wHome, config: {}, orch: wOrch }, wExec, { evaluator: { async start() {}, send() {}, async close() {} } });
+	await wEngine.store.recover();
+	assert.ok(wEngine.store.quarantined.has(qWriterWid));
+
+	// Launch a healthy writer in the same cwd: it must record writer-wait (not seal failed with Journal corruption!).
+	const hRun = wExec.run({
+		wid: hWriterWid,
+		widRev: `${hWriterWid}@1`,
+		key: "h",
+		gen: 1,
+		callId: `${hWriterWid}@1/h@1`,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: sharedCwd,
+		journal: hJournal,
+	}).catch(() => {});
+	await waitUntil(
+		() => hJournal.entries().some((e) => e.type === "writer-wait"),
+		3000,
+		15,
+		"healthy writer to wait on quarantined owner without throwing Journal corruption",
+	);
+	assert.equal(hJournal.entries().some((e) => e.type === "sealed"), false, "healthy writer must not fail on quarantined owner's corrupt journal");
+
+	// Prune of quarantined WID while fence fails MUST reject with fence-failed and preserve journal + writer hold!
+	const pruneDenied = await wEngine.decide({ rid: "prune-q-1", kind: "prune", body: { wid: qWriterWid } });
+	assert.deepEqual(pruneDenied, { action: "reject", reason: "fence-failed" });
+	assert.equal(existsSync(qPath), true, "failed quarantined prune must preserve corrupt journal evidence");
+
+	// Once retirement fence succeeds, prune applies, releases writer hold, and healthy writer acquires the writer lock!
+	qFenceFail = false;
+	const pruneOk = await wEngine.decide({ rid: "prune-q-2", kind: "prune", body: { wid: qWriterWid } });
+	assert.deepEqual(pruneOk, { action: "apply" });
+	await waitUntil(
+		() => hJournal.entries().some((e) => e.type === "writer-acquired"),
+		3000,
+		15,
+		"healthy writer to acquire writer lock after verified quarantined prune",
+	);
+	await wExec.shutdown();
+	await hRun;
+	await wEngine.close();
+	await hJournal.close();
+	await wOrch.close();
+
 	await wfJournal.close();
 	await orch.close();
 });
@@ -640,11 +950,51 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 	}).catch((err) => {
 		hookError = err;
 	});
-	await new Promise((r) => setTimeout(r, 20));
+	await waitUntil(() => Boolean(resumeScan), 2000, 10, "slow scan to start");
 	await j2.close();
 	resumeScan?.();
 	await sweepPromise;
 	assert.equal(hookError, undefined, `closing journal mid-sweep must not throw: ${hookError}`);
+
+	// 5. P2 regression: fenceAgent beforeKill async diagnostic callback must not throw Journal closed after journal closes.
+	const { fenceAgent } = await importPatched("dist/orchestrator/executor/ended.js");
+	const j3 = await openJournal(join(tmp, "wf3.jsonl"));
+	await j3.append("tracked", { exec: "w3@1/k@1#1.1", pid: 1001, start: "639000000000000000", child: true });
+	let releaseReadCmd;
+	let readStarted = false;
+	const barrierContainment = {
+		async fence(_exec, _tracked, opts) {
+			await opts.beforeKill(
+				[
+					{ pid: 1001, ppid: 1, start: "639000000000000000" },
+					{ pid: 1002, ppid: 1001, start: "639000000000000010" },
+				],
+				new AbortController().signal,
+			);
+		},
+	};
+	const fenceAgentPromise = fenceAgent(
+		barrierContainment,
+		j3,
+		"w3@1/k@1#1.1",
+		[],
+		undefined,
+		{
+			readCommand: async () => {
+				readStarted = true;
+				await new Promise((r) => {
+					releaseReadCmd = r;
+				});
+				return "child-helper.exe";
+			},
+		},
+	);
+	await waitUntil(() => readStarted, 2000, 10, "beforeKill readCommand to start");
+	await j3.close();
+	releaseReadCmd?.();
+	await fenceAgentPromise;
+	assert.equal(j3.entries().some((e) => e.type === "ended"), false, "closed journal must not receive late ended diagnostic");
+
 	await j.close();
 });
 
@@ -721,6 +1071,97 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 	assert.equal(log.broken, true, "EventLog must mark itself broken on interior corruption during compact");
 	await log.close();
 
+	// 3. P1 #4 regression: EventPump.flush() MUST reject on compaction epoch-replacement failover before backfill completes (protecting prune).
+	const flushHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-flush-"));
+	t.after(() => rm(flushHome, { recursive: true, force: true }));
+	const fWid = "01MA6FL0000000000000000001";
+	const fOrch = await openJournal(orchLedger(flushHome));
+	await fOrch.append("created", { rid: "rf1", wid: fWid, origin: "main:s1" });
+	const fWf = await openJournal(journalPath(flushHome, fWid));
+	await fWf.append("wf-created", { rid: "rf1", origin: "main:s1", cwd: flushHome, revision: 1 });
+	await fWf.append("workflow-done", { status: "done", result: "ok" });
+	const fStore = { workflows: new Map([[fWid, { wid: fWid, journal: fWf }]]), quarantined: new Map(), appended: undefined };
+	const fPump = new EventPump({ home: flushHome, orch: fOrch, store: fStore, delayMs: 60_000, retentionMs: () => 1 });
+	await fPump.open();
+	await fPump.flush();
+	const epochBeforeFailover = fPump.head.epoch;
+	// Corrupt an interior byte of the live events.jsonl and force compaction on next flush().
+	const fLogPath = eventsLog(flushHome);
+	const fRaw = Buffer.from(await readFile(fLogPath));
+	const fNl1 = fRaw.indexOf(10);
+	fRaw[fNl1 + 1] = fRaw[fNl1 + 1] === 0x30 ? 0x31 : 0x30;
+	await writeFile(fLogPath, fRaw);
+	fPump.compactedAt = 0;
+	await assert.rejects(() => fPump.flush(), /event log replaced by a new epoch/);
+	assert.notEqual(fPump.head.epoch, epochBeforeFailover, "failover must switch to a new epoch");
+	// Next flush completes backfill on the new epoch cleanly.
+	await fPump.flush();
+	const fPage = readPage(fLogPath, 0, 100);
+	assert.equal(fPage.epoch, fPump.head.epoch);
+	assert.ok(fPage.events.some((e) => e.wid === fWid), "healthy workflow must be backfilled on new epoch");
+	await fPump.close();
+	await fWf.close();
+	await fOrch.close();
+
+	// 4. P1 #3 regression: Settled lazy journal with same-size interior mutation quarantines on first lazy decode without stalling healthy backfill, and Store.recover never clears existing quarantine via tail-only check.
+	const lazyHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-lazy-"));
+	t.after(() => rm(lazyHome, { recursive: true, force: true }));
+	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { writeSettled } = await importPatched("dist/orchestrator/settled.js");
+	const lBadWid = "01MA6LZ0000000000000000001";
+	const lGoodWid = "01MA6LZ0000000000000000002";
+	const lOrch = await openJournal(orchLedger(lazyHome));
+	await lOrch.append("create-intent", {
+		rid: "rl1",
+		wid: lBadWid,
+		origin: "main:s1",
+		cwd: lazyHome,
+		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
+	});
+	await lOrch.append("create-intent", {
+		rid: "rl2",
+		wid: lGoodWid,
+		origin: "main:s1",
+		cwd: lazyHome,
+		pins: { source: "export default () => 2;", args: null, agents: [], inputs: {} },
+	});
+	const lStoreInit = new Store({ home: lazyHome, config: {}, orch: lOrch });
+	await lStoreInit.recover();
+	const badWf = lStoreInit.workflows.get(lBadWid);
+	await badWf.journal.append("ev", { n: 1 });
+	await badWf.journal.append("workflow-done", { status: "done", result: "ok" });
+	await badWf.journal.append("attention", { item: { id: `finished:${lBadWid}`, rev: 1, kind: "finished", wid: lBadWid, text: "done" } });
+	writeSettled(lazyHome, badWf, () => true);
+	const goodWf = lStoreInit.workflows.get(lGoodWid);
+	await goodWf.journal.append("workflow-done", { status: "done", result: "ok" });
+	await lStoreInit.close();
+
+	// Flip 1 byte in interior line 1 of lBadWid (same file size + intact tail so openLazyJournal accepts it!).
+	const lBadPath = journalPath(lazyHome, lBadWid);
+	const lBadBuf = Buffer.from(await readFile(lBadPath));
+	lBadBuf[0] = lBadBuf[0] === 0x30 ? 0x31 : 0x30;
+	await writeFile(lBadPath, lBadBuf);
+
+	const lStore = new Store({ home: lazyHome, config: {}, orch: lOrch });
+	await lStore.recover();
+	assert.equal(lStore.workflows.get(lBadWid)?.journal.loaded, false, "settled cache loads lazily before decode");
+	const lPump = new EventPump({ home: lazyHome, orch: lOrch, store: lStore, delayMs: 60_000 });
+	await lPump.open();
+	await lPump.flush();
+	assert.ok(lStore.quarantined.has(lBadWid), "lazy decode corruption during backfill must quarantine bad WID");
+	const lPage = readPage(eventsLog(lazyHome), 0, 100);
+	assert.ok(lPage.events.some((e) => e.wid === lGoodWid), "healthy workflow must still backfill despite lazy-corrupt sibling");
+	await lPump.close();
+	await lStore.close();
+
+	// Restarting Store.recover() when wf-quarantined is already in orch MUST open eagerly and MUST NOT clear quarantine via tail-only check!
+	const lStoreRestart = new Store({ home: lazyHome, config: {}, orch: lOrch });
+	await lStoreRestart.recover();
+	assert.ok(lStoreRestart.quarantined.has(lBadWid), "existing quarantine must never be cleared by tail-only settled check");
+	assert.equal(lOrch.entries().filter((e) => e.type === "wf-unquarantined" && e.wid === lBadWid).length, 0);
+	await lStoreRestart.close();
+	await lOrch.close();
+
 	await pump.close();
 	await wfJournal.close();
 	await orch.close();
@@ -732,8 +1173,16 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 	const { observeExecution } = await importPatched("dist/orchestrator/executor/observe.js");
 	const { snapshotFromEntries } = await importPatched("dist/orchestrator/snapshot.js");
 	const { readLive } = await importPatched("dist/agent/child/live.js");
+	const { configProblem, orchestratorSettings } = await importPatched("dist/orchestrator/config.js");
 	const { CT } = await importPatched("dist/types.js");
 	const { callDir } = await importPatched("dist/paths.js");
+
+	// P2 regression: k.readyMs must pass config validation for positive numbers and fail for invalid values.
+	assert.equal(configProblem({ k: { readyMs: 120_000 } }), undefined);
+	assert.match(configProblem({ k: { readyMs: 0 } }) ?? "", /k\.readyMs must be a positive number/);
+	assert.match(configProblem({ k: { readyMs: -10 } }) ?? "", /k\.readyMs must be a positive number/);
+	assert.match(configProblem({ k: { readyMs: "100" } }) ?? "", /k\.readyMs must be a positive number/);
+	assert.equal(orchestratorSettings({ k: { readyMs: 45_000 } }).k.readyMs, 45_000);
 
 	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug007-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
@@ -764,7 +1213,7 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 	const ticket = { wid, widRev: `${wid}@1`, key: "k", gen: 1, callId, spec: { agent: "a", task: "t" }, journal };
 	const obsPromise = observeExecution({
 		home,
-		config: { k: { readyMs: 70, progressMs: 90, stallMs: 90, trackerMs: 25, checkpointMs: 60 } },
+		config: { k: { readyMs: 60, progressMs: 80, stallMs: 80, trackerMs: 20, checkpointMs: 50 } },
 		ticket,
 		exec: execId,
 		child,
@@ -785,9 +1234,24 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 		switched: async () => true,
 		pendingSwitch: () => undefined,
 	});
+	// Unconditional observer cleanup even if an assertion throws mid-test.
+	let settled = false;
+	t.after(async () => {
+		if (!settled) {
+			stdout.end();
+			resolveExit({ code: 0, signal: null });
+			await obsPromise.catch(() => {});
+		}
+		await journal.close().catch(() => {});
+	});
 
-	// 1. Wait past readyMs without model-ready -> handshake alert fires, no noprogress, subphase = awaiting-model-ready.
-	await new Promise((r) => setTimeout(r, 150));
+	// 1. Wait for handshake alert without model-ready -> handshake alert fires, no noprogress, subphase = awaiting-model-ready.
+	await waitUntil(
+		() => journal.entries().some((e) => e.type === "attention" && e.item?.id === `handshake:${callId}`),
+		3000,
+		15,
+		"handshake alert before model-ready",
+	);
 	let snap = snapshotFromEntries(wid, journal.entries());
 	assert.equal(snap.calls[0].subphase, "awaiting-model-ready");
 	assert.ok(snap.calls[0].execPhases?.launchedAt);
@@ -797,38 +1261,57 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 
 	// 2. Late model-ready arrives -> handshake resolves with "model-ready", subphase advances to awaiting-first-output.
 	stdout.write(`${JSON.stringify({ type: CT.modelReady, exec: execId, selected: { provider: "openai", id: "gpt-5" }, model: { provider: "openai", id: "gpt-5" } })}\n`);
-	await new Promise((r) => setTimeout(r, 60));
+	await waitUntil(
+		() => journal.entries().some((e) => e.type === "attention-resolved" && e.id === `handshake:${callId}` && e.resolution === "model-ready"),
+		3000,
+		15,
+		"handshake alert resolution on model-ready",
+	);
 	snap = snapshotFromEntries(wid, journal.entries());
 	assert.equal(snap.calls[0].subphase, "awaiting-first-output");
 	assert.ok(snap.calls[0].execPhases?.modelReadyAt);
-	assert.ok(journal.entries().some((e) => e.type === "attention-resolved" && e.id === `handshake:${callId}` && e.resolution === "model-ready"));
 
 	// 3. Silent long tool control -> tool_execution_start sets subphase = running-tool and suppresses noprogress past progressMs.
 	stdout.write(`${JSON.stringify({ type: "tool_execution_start", toolCallId: "tc1", toolName: "bash", args: { command: "sleep 60" } })}\n`);
-	await new Promise((r) => setTimeout(r, 150));
+	await waitUntil(
+		() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "running-tool",
+		3000,
+		15,
+		"running-tool subphase",
+	);
+	// Wait for at least two time checkpoints past progressMs while tool remains open.
+	const timeBeforeToolWait = journal.entries().filter((e) => e.type === "time").length;
+	await waitUntil(
+		() => journal.entries().filter((e) => e.type === "time").length >= timeBeforeToolWait + 2,
+		3000,
+		15,
+		"two time checkpoints during silent tool",
+	);
 	snap = snapshotFromEntries(wid, journal.entries());
 	assert.equal(snap.calls[0].subphase, "running-tool");
 	assert.ok(snap.calls[0].execPhases?.firstOutputAt);
 	assert.equal(journal.entries().some((e) => e.type === "attention" && e.item?.id === `noprogress:${callId}`), false, "open silent tool must suppress noprogress");
 
-	// 4. End tool and settle cleanly -> subphase streaming on output.
+	// 4. End tool and emit stream output -> subphase transitions to streaming, then settle cleanly.
 	stdout.write(`${JSON.stringify({ type: "tool_execution_end", toolCallId: "tc1", toolName: "bash", isError: false })}\n`);
 	stdout.write(`${JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta" } })}\n`);
-	await new Promise((r) => setTimeout(r, 80));
-	snap = snapshotFromEntries(wid, journal.entries());
-	assert.equal(snap.calls[0].subphase, "streaming");
+	await waitUntil(
+		() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "streaming",
+		3000,
+		15,
+		"streaming subphase after tool_execution_end",
+	);
 	stdout.write(`${JSON.stringify({ type: "agent_settled" })}\n`);
 	stdout.end();
 	resolveExit({ code: 0, signal: null });
 	await obsPromise;
+	settled = true;
 
 	// 5. Exec-scoped live.json: stale exec sidecar is ignored for a newer exec.
 	const livePath = join(home, "live.json");
 	await writeFile(livePath, JSON.stringify({ phase: "streaming", exec: `${callId}#1`, at: Date.now() }), "utf8");
 	assert.equal(readLive(livePath, `${callId}#2`), undefined, "live.json from prior exec must be ignored");
 	assert.equal(readLive(livePath, `${callId}#1`)?.phase, "streaming");
-
-	await journal.close();
 });
 
 test("BUG-008: five-state ledger-only statusView projection and background starter backoff", async (t) => {
@@ -837,6 +1320,8 @@ test("BUG-008: five-state ledger-only statusView projection and background start
 	const { startupFailureBackoffMs } = await importPatched("dist/orchestrator/ledger.js");
 	const { statusView } = await importPatched("dist/orchestrator/snapshot.js");
 	const { start: cliStart } = await importPatched("dist/cli/control.js");
+	const { main: cliMain, parseArgs: cliParseArgs } = await importPatched("dist/cli/main.js");
+	const { serviceFiles } = await importPatched("dist/cli/service.js");
 	const { captureStart } = await importPatched("dist/platform/proctable.js");
 	const { orchInbox, orchLedger } = await importPatched("dist/paths.js");
 
@@ -889,6 +1374,23 @@ test("BUG-008: five-state ledger-only statusView projection and background start
 	const explicitLaunched = await cliStart(home, process.env, stubStarter, { background: false });
 	assert.equal(explicitLaunched, true, "explicit start must bypass background backoff");
 	assert.equal(launchedCount, 1);
+
+	// P1 #6 regression: scheduled service templates invoke `start --background`, CLI `start --background` backs off, interactive `start` launches immediately.
+	for (const platform of ["linux", "darwin", "win32"]) {
+		const files = serviceFiles(home, home, "/path/to/cli.js", platform, "/usr/bin/node");
+		assert.ok(files.some((f) => f.content.includes("start") && f.content.includes("--background")), `${platform} service template must pass --background to start`);
+	}
+	assert.throws(() => cliParseArgs(["status", "--background"]), /--background is only supported by start/);
+	let cliLaunched = 0;
+	const cliStub = async () => {
+		cliLaunched++;
+		return true;
+	};
+	const envWithHome = { ...process.env, DSA_HOME: home };
+	assert.equal(await cliMain(["start", "--background"], { env: envWithHome, starter: cliStub, write() {} }), 0);
+	assert.equal(cliLaunched, 0, "CLI start --background must back off during startup failures");
+	assert.equal(await cliMain(["start"], { env: envWithHome, starter: cliStub, write() {} }), 0);
+	assert.equal(cliLaunched, 1, "interactive CLI start must bypass background backoff");
 
 	// State 4: Recovered after failure -> clears startupFailures.
 	await orch.append("orchestrator", { version: "1.8.1", pid: process.pid, ...(myStart ? { start: myStart } : {}), recovery: true });

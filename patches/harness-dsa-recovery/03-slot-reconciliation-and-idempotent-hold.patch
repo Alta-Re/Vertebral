@@ -1,12 +1,12 @@
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 6898ec7..d87008a 100644
+index 62023d3..48359a9 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -335,14 +335,31 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -335,14 +335,46 @@ export default function createExecutor(ledgers, options = {}) {
      let sweeping;
      // F1: execs whose fence failed in this process; they are retried only by the sweep.
      const failing = new Set();
-+    // Orphaned holds without a live workflow journal whose fence failed and must be retried by sweep.
++    // Orphaned holds (with or without an open workflow journal) whose fence failed and must be retried by sweep.
 +    const orphanFailing = new Map();
      // F2: a sweep error is transient: report it and retry at the next K1; it never blocks dispatch.
      /** The sweep state of settled journals not decoded (recover with `settled`). */
@@ -20,14 +20,29 @@ index 6898ec7..d87008a 100644
 +                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
 +                    // A sweep's own failure never schedules another sweep: the interval is its retry.
 +                    failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) });
-+                for (const [exec] of [...orphanFailing]) {
++                for (const [exec, info] of [...orphanFailing]) {
 +                    if (closed)
 +                        break;
++                    const j = info?.journal;
++                    if (j && j.closed)
++                        continue;
 +                    try {
-+                        await containment.fence(exec, []);
++                        if (j)
++                            await fenceAgent(containment, j, exec, tracked(j, exec));
++                        else
++                            await containment.fence(exec, []);
++                        if (j) {
++                            await serial(async () => {
++                                if (j.closed)
++                                    return;
++                                if (!has(j, JT.fenced, exec))
++                                    await j.append(JT.fenced, { exec, orphan: true });
++                                await resolveFenceAttention(j, exec);
++                            });
++                        }
++                        await release(exec);
 +                        failing.delete(exec);
 +                        orphanFailing.delete(exec);
-+                        await release(exec);
 +                    }
 +                    catch (error) {
 +                        console.error(`durable-subagents: orphan fence retry of ${exec} failed: ${String(error)}`);
@@ -37,7 +52,7 @@ index 6898ec7..d87008a 100644
                  .catch(error => console.error(`durable-subagents: sweep failed, retrying in K1: ${String(error)}`)).finally(() => { sweeping = undefined; });
      };
      const sweepTimer = setInterval(sweep, options.sweepMs ?? 30000);
-@@ -386,6 +403,76 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -386,6 +418,100 @@ export default function createExecutor(ledgers, options = {}) {
              await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
          wake();
      }
@@ -54,6 +69,29 @@ index 6898ec7..d87008a 100644
 +            slot++;
 +        await orch.append("hold", { pool, slot, exec });
 +        return slot;
++    }
++    /** Allocate a strictly newer execution epoch for `callId`, skipping past any exec, fence, fence-failed, or ledger hold epoch. */
++    function nextExecEpoch(journal, callId) {
++        const prefix = `${callId}#1.`;
++        let maxEpoch = 0;
++        const consider = (execId) => {
++            if (typeof execId !== "string" || !execId.startsWith(prefix))
++                return;
++            const n = Number(execId.slice(prefix.length));
++            if (Number.isSafeInteger(n) && n > maxEpoch)
++                maxEpoch = n;
++        };
++        for (const e of journal.entries()) {
++            if (e.type === JT.exec || e.type === JT.fenced || e.type === "fence-failed")
++                consider(e.exec);
++        }
++        for (const h of holdings())
++            consider(h.exec);
++        return maxEpoch + 1;
++    }
++    /** Memory slots held by executions other than `exec` (own non-reserved hold does not block re-admission). */
++    function memHeldExcluding(exec) {
++        return holdings().filter(e => e.pool === "memory" && (e.exec !== exec || e.reserved)).length;
 +    }
 +    /** Reconcile ledger holds whose workflow is pruned, lacks JT.exec, or already fenced/sealed the call. */
 +    async function reconcileOrphanHolds(onlyWid) {
@@ -84,37 +122,54 @@ index 6898ec7..d87008a 100644
 +                await release(exec);
 +                continue;
 +            }
++            const openJournal = journal && journal.loaded !== false ? journal : undefined;
 +            let retired = false;
 +            try {
-+                if (journal && journal.loaded !== false)
-+                    await fenceAgent(containment, journal, exec, tracked(journal, exec));
++                if (openJournal)
++                    await fenceAgent(containment, openJournal, exec, tracked(openJournal, exec));
 +                else
 +                    await containment.fence(exec, []);
 +                retired = true;
 +            }
 +            catch (error) {
 +                failing.add(exec);
-+                if (journal && journal.loaded !== false)
-+                    await fenceFailed(journal, exec, call, error);
++                orphanFailing.set(exec, { call, journal: openJournal });
++                if (openJournal)
++                    await fenceFailed(openJournal, exec, call, error);
 +                else {
 +                    console.error(`durable-subagents: orphan fence of ${exec} failed: ${String(error)}`);
-+                    orphanFailing.set(exec, call);
 +                    sweepNow();
 +                }
 +            }
 +            if (retired) {
++                if (openJournal && !has(openJournal, JT.fenced, exec))
++                    await serial(() => openJournal.append(JT.fenced, { exec, orphan: true }));
++                await release(exec);
 +                failing.delete(exec);
 +                orphanFailing.delete(exec);
-+                if (journal && journal.loaded !== false && !has(journal, JT.fenced, exec))
-+                    await serial(() => journal.append(JT.fenced, { exec }));
-+                await release(exec);
 +            }
 +        }
 +    }
      function tracked(journal, exec) {
          return trackedState(journal, exec).rows;
      }
-@@ -986,8 +1073,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -921,13 +1047,13 @@ export default function createExecutor(ledgers, options = {}) {
+     }
+     const widOf = (exec) => exec.slice(0, exec.indexOf("@"));
+     /** Whether `origin` has reached `maxWipPerOrigin` concurrently running (memory-holding) agent executions. */
+-    function originWipFull(origin) {
++    function originWipFull(origin, excludeExec) {
+         const limit = settings().maxWipPerOrigin;
+         if (limit === undefined || !origin)
+             return false;
+         let held = 0;
+         for (const h of holdings())
+-            if (h.pool === "memory" && originOf(widOf(h.exec)) === origin)
++            if (h.pool === "memory" && !(excludeExec && h.exec === excludeExec && !h.reserved) && originOf(widOf(h.exec)) === origin)
+                 held++;
+         return held >= limit;
+     }
+@@ -1002,10 +1128,12 @@ export default function createExecutor(ledgers, options = {}) {
          const t = a.ticket;
          /** Local pool/slot admission (byte-for-byte identical to 1.7.0 when router, maxRunning & maxWipPerOrigin are absent). Called serially. */
          const admitLocal = async (blocked, tried) => {
@@ -122,12 +177,14 @@ index 6898ec7..d87008a 100644
 +                return;
              const maxRunning = settings().maxRunning;
 -            if (maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning)
-+            const memHeldOther = holdings().filter(e => e.pool === "memory" && (e.exec !== exec || e.reserved)).length;
-+            if (maxRunning !== undefined && memHeldOther >= maxRunning)
++            if (maxRunning !== undefined && memHeldExcluding(exec) >= maxRunning)
                  return;
-             if (originWipFull(originOf(t.wid)))
+-            if (originWipFull(originOf(t.wid)))
++            if (originWipFull(originOf(t.wid), exec))
                  return;
-@@ -1028,8 +1118,10 @@ export default function createExecutor(ledgers, options = {}) {
+             const decision = await decide(), pool = decision.pool;
+             let models = decision.candidates;
+@@ -1044,8 +1172,10 @@ export default function createExecutor(ledgers, options = {}) {
                  // The model's own slots on its provider (when `providers.<p>.models[id]` exists) must have room too.
                  const mpool = provider !== undefined ? modelPool(provider, model.id) : "", mlimit = modelLimit(settings().providers, provider, model.id);
                  const mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -140,7 +197,7 @@ index 6898ec7..d87008a 100644
                  if (providerFull || modelFull) {
                      if (provider) {
                          if (providerFull)
-@@ -1055,22 +1147,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1071,22 +1201,11 @@ export default function createExecutor(ledgers, options = {}) {
                  }
                  if (!admitted)
                      return;
@@ -167,7 +224,16 @@ index 6898ec7..d87008a 100644
                      // After its next try, the first call admitted to a used-up provider is its probe: its first request
                      // either goes through (the provider is available again) or is refused, which uses no quota.
                      if (probe)
-@@ -1262,10 +1343,13 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1197,7 +1316,7 @@ export default function createExecutor(ledgers, options = {}) {
+                     routerRetry = undefined;
+                 }
+                 const maxRunning = settings().maxRunning;
+-                if ((maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning) || originWipFull(originOf(t.wid))) {
++                if ((maxRunning !== undefined && memHeldExcluding(exec) >= maxRunning) || originWipFull(originOf(t.wid), exec)) {
+                     mine.blockedOn = new Set();
+                     mine.tried = new Map();
+                     mine.at = Date.now();
+@@ -1278,12 +1397,14 @@ export default function createExecutor(ledgers, options = {}) {
                      }
                      // route.action === "proceed"
                      try {
@@ -177,12 +243,14 @@ index 6898ec7..d87008a 100644
                              return { kind: "wait" };
                          const maxRunning = settings().maxRunning;
 -                        if (maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning)
-+                        const memHeldOther = holdings().filter(e => e.pool === "memory" && (e.exec !== exec || e.reserved)).length;
-+                        if (maxRunning !== undefined && memHeldOther >= maxRunning)
++                        if (maxRunning !== undefined && memHeldExcluding(exec) >= maxRunning)
                              return { kind: "wait" };
-                         if (originWipFull(originOf(t.wid)))
+-                        if (originWipFull(originOf(t.wid)))
++                        if (originWipFull(originOf(t.wid), exec))
                              return { kind: "wait" };
-@@ -1294,8 +1378,10 @@ export default function createExecutor(ledgers, options = {}) {
+                         const model = route.model, provider = model.provider;
+                         const holdSlots = liveRouterCfg.holdProviderSlots === true;
+@@ -1310,8 +1431,10 @@ export default function createExecutor(ledgers, options = {}) {
                              mpool = modelPool(provider, model.id);
                              mlimit = modelLimit(settings().providers, provider, model.id);
                              mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -195,7 +263,7 @@ index 6898ec7..d87008a 100644
                              if (providerFull || modelFull) {
                                  if (providerFull)
                                      blocked.add(provider);
-@@ -1318,22 +1404,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1334,22 +1457,11 @@ export default function createExecutor(ledgers, options = {}) {
                          }
                          if (!admitted)
                              return { kind: "wait" };
@@ -222,7 +290,25 @@ index 6898ec7..d87008a 100644
                              if (probe)
                                  await orch.append("provider-probe", { provider, exec });
                          }
-@@ -3238,6 +3313,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2384,7 +2496,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 unprepared = String(error);
+             }
+         if (unprepared !== undefined) {
+-            const exec = current(journal, t.callId) ?? `${t.callId}#1.1`;
++            const exec = current(journal, t.callId) ?? `${t.callId}#1.${nextExecEpoch(journal, t.callId)}`;
+             if (!current(journal, t.callId))
+                 await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
+             await fence(journal, exec, { park: a });
+@@ -2575,7 +2687,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 }
+             }
+             const previous = exec;
+-            const epoch = previous ? Number(previous.split(".").at(-1)) + 1 : 1;
++            const epoch = Math.max(previous ? Number(previous.split(".").at(-1)) + 1 : 1, nextExecEpoch(journal, t.callId));
+             exec = `${t.callId}#1.${epoch}`;
+             await serial(() => journal.append(JT.exec, { exec, call: t.callId }));
+             if (interrupted(a)) {
+@@ -3254,6 +3366,7 @@ export default function createExecutor(ledgers, options = {}) {
              if (options.batch)
                  unfinished.push({ journal, calls: ended });
              else {
@@ -230,7 +316,7 @@ index 6898ec7..d87008a 100644
                  await (await outbox).republishPending();
                  await finishCalls(journal, ended);
              }
-@@ -3246,6 +3322,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3262,6 +3375,7 @@ export default function createExecutor(ledgers, options = {}) {
          async finishRecovery() {
              const batch = unfinished.splice(0);
              await serial(() => resolveWorktrees());

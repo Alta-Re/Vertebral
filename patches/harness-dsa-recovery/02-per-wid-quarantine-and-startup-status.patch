@@ -160,11 +160,90 @@ index f768971..eb1db7b 100644
  }
  /** P6, housekeeping: Wait (bounded) until the ledger resolves `rid`; undefined when it is still pending at the deadline. */
  export async function resolution(home, rid, timeoutMs, interval = 100) {
+diff --git a/dist/cli/main.js b/dist/cli/main.js
+index c333584..702bd66 100644
+--- a/dist/cli/main.js
++++ b/dist/cli/main.js
+@@ -77,14 +77,16 @@ export function parseArgs(args) {
+         }
+         rest = [...rest.slice(0, index), ...rest.slice(index + (present ? 2 : 1))];
+     }
+-    const json = rest.includes("--json"), dryRun = rest.includes("--dry-run");
++    const json = rest.includes("--json"), dryRun = rest.includes("--dry-run"), background = rest.includes("--background");
+     if (dryRun && !["install-service", "uninstall-service"].includes(command))
+         throw new Error("--dry-run requires a service command");
++    if (background && command !== "start")
++        throw new Error("--background is only supported by start");
+     if (json && !["status", "events", "tail", "doctor", "leases"].includes(command))
+         throw new Error("--json is only supported by status, events, tail, leases and doctor");
+-    if (rest.filter(a => a === "--json").length > 1 || rest.filter(a => a === "--dry-run").length > 1 || rest.some(a => a.startsWith("-") && a !== "--json" && a !== "--dry-run"))
++    if (rest.filter(a => a === "--json").length > 1 || rest.filter(a => a === "--dry-run").length > 1 || rest.filter(a => a === "--background").length > 1 || rest.some(a => a.startsWith("-") && a !== "--json" && a !== "--dry-run" && a !== "--background"))
+         throw new Error("Unknown or repeated option");
+-    const targets = rest.filter(a => a !== "--json" && a !== "--dry-run");
++    const targets = rest.filter(a => a !== "--json" && a !== "--dry-run" && a !== "--background");
+     const optional = ["status", "tail", "resume", "prune"].includes(command);
+     const required = command === "stop" || command === "events";
+     if (targets.length > (optional || required ? 1 : 0) || (required && targets.length !== 1))
+@@ -98,7 +100,7 @@ export function parseArgs(args) {
+         throw new Error("--tail and --grep select lines of one workflow's outputs: status <wid> --tail <n> --grep <regex>");
+     if (grep !== undefined)
+         outputSelect(undefined, grep); // an invalid regular expression is a usage error
+-    return { command, json, ...(tail !== undefined ? { tail } : {}), ...(grep !== undefined ? { grep } : {}), ...(force !== undefined ? { force } : {}), ...(reason !== undefined ? { reason } : {}), ...(dryRun ? { dryRun } : {}), ...(target ? { target } : {}), ...(olderThanDays !== undefined ? { olderThanDays } : {}) };
++    return { command, json, ...(tail !== undefined ? { tail } : {}), ...(grep !== undefined ? { grep } : {}), ...(force !== undefined ? { force } : {}), ...(reason !== undefined ? { reason } : {}), ...(dryRun ? { dryRun } : {}), ...(background ? { background } : {}), ...(target ? { target } : {}), ...(olderThanDays !== undefined ? { olderThanDays } : {}) };
+ }
+ const clip = (text, n) => text.length > n ? `${text.slice(0, n)}…` : text;
+ /** Notes recorded for a call that is not running (send kind "notify"); its next follow-up carries them. */
+@@ -264,7 +266,7 @@ export async function main(args = process.argv.slice(2), options = {}) {
+         return args[0] === "run" ? requests.runCommand(args.slice(1), ctx) : args[0] === "send" ? requests.sendCommand(args.slice(1), ctx)
+             : args[0] === "stop" ? requests.stopCommand(args.slice(1), ctx) : requests.describeCommand(args.slice(1), ctx);
+     }
+-    const { command, target, json, dryRun, olderThanDays, force, reason, tail: lines, grep } = parseArgs(args), env = options.env ?? process.env;
++    const { command, target, json, dryRun, background, olderThanDays, force, reason, tail: lines, grep } = parseArgs(args), env = options.env ?? process.env;
+     const home = dsaHome(env), write = options.write ?? (line => console.log(line));
+     if (command === "help") {
+         write(HELP);
+@@ -272,7 +274,7 @@ export async function main(args = process.argv.slice(2), options = {}) {
+     }
+     // Quiet when idle: the optional service runs this every K1 and must not fill the system log.
+     if (command === "start") {
+-        if (await start(home, env, options.starter))
++        if (await start(home, env, options.starter, background ? { background: true } : undefined))
+             write("start: work pending; orchestrator started unless already running");
+         return 0;
+     }
+diff --git a/dist/cli/service.js b/dist/cli/service.js
+index bdd1520..4ccd5d3 100644
+--- a/dist/cli/service.js
++++ b/dist/cli/service.js
+@@ -14,12 +14,12 @@ export function serviceFiles(home, dsa, entry, platform = process.platform, node
+     if (platform === "linux") {
+         const dir = join(home, ".config/systemd/user");
+         return [
+-            { path: join(dir, `${name}.service`), content: `[Unit]\nDescription=Durable subagents starter\n\n[Service]\nType=oneshot\n# Keep the detached orchestrator alive after the starter exits.\nKillMode=process\nEnvironment=${quote(`DSA_HOME=${dsa}`, false)}\n${pi ? `Environment=${quote(`DSA_PI_BIN=${pi}`, false)}\n` : ""}ExecStart=${quote(node)} ${quote(entry)} start\n` },
++            { path: join(dir, `${name}.service`), content: `[Unit]\nDescription=Durable subagents starter\n\n[Service]\nType=oneshot\n# Keep the detached orchestrator alive after the starter exits.\nKillMode=process\nEnvironment=${quote(`DSA_HOME=${dsa}`, false)}\n${pi ? `Environment=${quote(`DSA_PI_BIN=${pi}`, false)}\n` : ""}ExecStart=${quote(node)} ${quote(entry)} start --background\n` },
+             { path: join(dir, `${name}.timer`), content: `[Unit]\nDescription=Durable subagents periodic starter\n\n[Timer]\nOnStartupSec=1s\nOnUnitActiveSec=30s\nAccuracySec=1s\nUnit=${name}.service\n\n[Install]\nWantedBy=timers.target\n` },
+         ];
+     }
+     if (platform === "darwin")
+-        return [{ path: join(home, "Library/LaunchAgents", `${name}.plist`), content: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${name}</string>\n<key>ProgramArguments</key><array>${[node, entry, "start"].map(s => `<string>${xml(s)}</string>`).join("")}</array>\n<key>EnvironmentVariables</key><dict><key>DSA_HOME</key><string>${xml(dsa)}</string>${pi ? `<key>DSA_PI_BIN</key><string>${xml(pi)}</string>` : ""}</dict>\n<key>RunAtLoad</key><true/>\n<!-- Keep the detached orchestrator alive after the starter exits. -->\n<key>AbandonProcessGroup</key><true/>\n<key>StartInterval</key><integer>30</integer>\n</dict></plist>\n` }];
++        return [{ path: join(home, "Library/LaunchAgents", `${name}.plist`), content: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${name}</string>\n<key>ProgramArguments</key><array>${[node, entry, "start", "--background"].map(s => `<string>${xml(s)}</string>`).join("")}</array>\n<key>EnvironmentVariables</key><dict><key>DSA_HOME</key><string>${xml(dsa)}</string>${pi ? `<key>DSA_PI_BIN</key><string>${xml(pi)}</string>` : ""}</dict>\n<key>RunAtLoad</key><true/>\n<!-- Keep the detached orchestrator alive after the starter exits. -->\n<key>AbandonProcessGroup</key><true/>\n<key>StartInterval</key><integer>30</integer>\n</dict></plist>\n` }];
+     if (platform === "win32") {
+         // Task Scheduler launches wscript.exe (GUI subsystem) on start.vbs every minute, which runs start.cmd with
+         // SW_HIDE (window style 0) so interactive Windows desktops never flash a console window. The orchestrator itself
+@@ -30,7 +30,7 @@ export function serviceFiles(home, dsa, entry, platform = process.platform, node
+         const bat = (s) => s.replace(/%/g, "%%").replace(/"/g, '""');
+         const vbs = (s) => s.replace(/"/g, '""');
+         return [
+-            { path: cmdPath, content: `@echo off\r\nsetlocal\r\nset "DSA_HOME=${bat(dsa)}"\r\n${pi ? `set "DSA_PI_BIN=${bat(pi)}"\r\n` : ""}"${bat(node)}" "${bat(entry)}" start\r\n` },
++            { path: cmdPath, content: `@echo off\r\nsetlocal\r\nset "DSA_HOME=${bat(dsa)}"\r\n${pi ? `set "DSA_PI_BIN=${bat(pi)}"\r\n` : ""}"${bat(node)}" "${bat(entry)}" start --background\r\n` },
+             { path: vbsPath, content: `CreateObject("WScript.Shell").Run "cmd.exe /d /s /c if 1==1 """ & "${vbs(cmdPath)}" & """", 0, False\r\n` },
+         ];
+     }
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 7769564..d11e0b8 100644
+index 51a1fbc..88380a7 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
-@@ -582,6 +582,11 @@ export class Engine {
+@@ -599,6 +599,11 @@ export class Engine {
              await this.executor.forward(req, this.context(found.wf, found.entry));
          }
      }
@@ -174,9 +253,9 @@ index 7769564..d11e0b8 100644
 +        return q ? { action: 'reject', reason: `quarantined:${wid}: ${q.reason}` } : undefined;
 +    }
      async decide(req) {
+         this.assertAuthority('decide');
          const body = req.body;
-         for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
-@@ -636,6 +641,9 @@ export class Engine {
+@@ -654,6 +659,9 @@ export class Engine {
                  await this.startWorkflow(wf);
          }
          else if (req.kind === 'revise') {
@@ -186,7 +265,7 @@ index 7769564..d11e0b8 100644
              const wf = this.store.workflows.get(req.body?.wid);
              if (!wf)
                  return { action: 'reject', reason: 'unknown-workflow' };
-@@ -650,6 +658,9 @@ export class Engine {
+@@ -668,6 +676,9 @@ export class Engine {
                  await this.startWorkflow(wf);
          }
          else if (req.kind === 'send') {
@@ -196,7 +275,7 @@ index 7769564..d11e0b8 100644
              // A generation, model-choice or live forward that took this request is in the workflow it addresses (see findCall).
              const addressed = this.workflowOf(req.body?.to);
              const existing = addressed?.journal.entries().find(e => e.type === 'generation' && generationRids(e).includes(req.rid));
-@@ -741,6 +752,9 @@ export class Engine {
+@@ -759,6 +770,9 @@ export class Engine {
          }
          else if (req.kind === 'stop') {
              const target = req.body?.target;
@@ -206,7 +285,7 @@ index 7769564..d11e0b8 100644
              const call = this.findCall(target), wf = call?.wf ?? this.store.workflows.get(target);
              if (!wf)
                  return { action: 'reject', reason: 'unknown-workflow' };
-@@ -769,6 +783,9 @@ export class Engine {
+@@ -787,6 +801,9 @@ export class Engine {
          }
          else if (req.kind === 'resume') {
              const { wid, origin } = req.body ?? {};
@@ -216,20 +295,46 @@ index 7769564..d11e0b8 100644
              if (wid && !this.store.workflows.has(wid))
                  return { action: 'reject', reason: 'unknown-workflow' };
              // A resume releases held work in its scope (one workflow, one session's, or all) and continues parked workflows;
-@@ -905,8 +922,26 @@ export class Engine {
+@@ -923,8 +940,52 @@ export class Engine {
          if (this.ledgers.orch.entries().some(e => e.type === 'pruned' && e.rid === req.rid && e.wid === wid))
              return { action: 'apply' };
          const wf = this.store.workflows.get(wid);
 -        if (!wf)
 +        if (!wf) {
 +            if (this.store.quarantined.has(wid)) {
-+                const bytes = await this.store.footprint(wid);
 +                const entries = this.ledgers.orch.entries();
++                // Verify retirement before deleting corrupt evidence or releasing writer/slot holds.
++                if (this.executor.retireQuarantined) {
++                    try {
++                        await this.executor.retireQuarantined(wid);
++                    }
++                    catch {
++                        return { action: 'reject', reason: 'fence-failed' };
++                    }
++                }
++                else {
++                    const held = new Map(), writers = new Map();
++                    for (const e of entries) {
++                        if (e.type === 'hold')
++                            held.set(`${e.pool}:${e.slot}`, String(e.exec));
++                        else if (e.type === 'release' && held.get(`${e.pool}:${e.slot}`) === String(e.exec))
++                            held.delete(`${e.pool}:${e.slot}`);
++                        else if (e.type === 'writer-hold' && !writers.has(String(e.root)))
++                            writers.set(String(e.root), String(e.call));
++                        else if (e.type === 'writer-release' && writers.get(String(e.root)) === String(e.call))
++                            writers.delete(String(e.root));
++                    }
++                    const hasActive = [...held.values()].some(exec => exec.startsWith(`${wid}@`)) ||
++                        [...writers.values()].some(call => call.startsWith(`${wid}@`));
++                    if (hasActive)
++                        return { action: 'reject', reason: 'fence-failed' };
++                }
++                const bytes = await this.store.footprint(wid);
 +                const createdBy = String(entries.find(e => e.type === JT.created && e.wid === wid)?.rid ?? '');
 +                const admitted = requestId(createdBy) !== undefined ? entries.find(e => e.type === 'request' && e.request.rid === createdBy)?.request : undefined;
 +                const identity = admitted ? { request: requestId(createdBy), spec_digest: specDigest(admitted) } : {};
 +                await this.ledgers.orch.append('wf-unquarantined', { wid });
-+                await this.ledgers.orch.append('pruned', { rid: req.rid, wid, endedAt: Date.now(), bytes, status: 'quarantined', ...identity });
++                await this.ledgers.orch.append('pruned', { rid: req.rid, wid, endedAt: Date.now(), bytes, status: 'quarantined', retiredVerified: true, ...identity });
 +                await this.store.drop(wid);
 +                try {
 +                    await this.store.remove(wid);
@@ -244,6 +349,62 @@ index 7769564..d11e0b8 100644
          const reason = this.unprunable(wf, cutoff) ?? await this.pruneWorkflow(req.rid, wf);
          return reason ? { action: 'reject', reason } : { action: 'apply' };
      }
+diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
+index 6898ec7..62023d3 100644
+--- a/dist/orchestrator/executor/index.js
++++ b/dist/orchestrator/executor/index.js
+@@ -827,9 +827,25 @@ export default function createExecutor(ledgers, options = {}) {
+         if (active.has(call))
+             return false;
+         const { wid } = address(call), rev = Number(/^.*@(\d+)\//.exec(call)?.[1]);
+-        const journal = journals.get(wid), entries = journal && !journal.closed ? journal.entries() : readJournalSnapshot(journalPath(home, wid));
+-        if (!entries.length)
++        // Never read a quarantined workflow's journal; retain its writer hold until retirement is proved.
++        if (folded().quarantined?.has(wid))
++            return false;
++        const journal = journals.get(wid);
++        let entries;
++        try {
++            entries = journal && !journal.closed ? journal.entries() : readJournalSnapshot(journalPath(home, wid));
++        }
++        catch (error) {
++            if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++                return false;
++            throw error;
++        }
++        if (!entries.length) {
++            const prunedEntry = orch.entries().findLast(e => e.type === "pruned" && String(e.wid) === wid);
++            if (prunedEntry?.status === "quarantined" && prunedEntry.retiredVerified !== true)
++                return false;
+             return true;
++        }
+         if (!writerFenced(entries, call))
+             return false;
+         const revised = entries.findLastIndex(e => e.type === "revised");
+@@ -3293,6 +3309,23 @@ export default function createExecutor(ledgers, options = {}) {
+                 await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
+             }
+         },
++        /** Fence all recorded executions of a quarantined workflow before pruning and releasing its holds. */
++        async retireQuarantined(wid) {
++            const execs = new Set();
++            for (const h of holdings())
++                if (callWid(callOf(String(h.exec))) === wid)
++                    execs.add(String(h.exec));
++            for (const e of orch.entries())
++                if (e.type === "hold" && callWid(callOf(String(e.exec))) === wid)
++                    execs.add(String(e.exec));
++            for (const exec of execs) {
++                await containment.fence(exec, []);
++                await release(exec);
++            }
++            const writerCalls = [...folded().writers.values()].map(w => w.call).filter(c => callWid(c) === wid);
++            for (const call of new Set(writerCalls))
++                await writerRelease(call);
++        },
+         busy: () => active.size > 0,
+         exclusive: fn => serial(fn),
+         quiesce() {
 diff --git a/dist/orchestrator/ledger.js b/dist/orchestrator/ledger.js
 index f3771ac..eff2cc7 100644
 --- a/dist/orchestrator/ledger.js
@@ -551,7 +712,7 @@ index e8c1103..77a924c 100644
      return { ...wf, calls, ...(wf.origin === undefined && origin.get(wid) !== undefined ? { origin: origin.get(wid) } : {}), ...(existsSync(log) ? { scriptLog: log } : {}),
          ...(isLive(wf) && held.held(wid) ? { paused: true } : {}) };
 diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
-index 3b1a0de..ee1cf7e 100644
+index 3b1a0de..b75d4e1 100644
 --- a/dist/orchestrator/store.js
 +++ b/dist/orchestrator/store.js
 @@ -202,9 +202,16 @@ export async function diskUsage(path) {
@@ -602,36 +763,74 @@ index 3b1a0de..ee1cf7e 100644
          const wf = this.workflows.get(wid);
          this.workflows.delete(wid);
          await wf?.journal.close();
-@@ -621,9 +635,30 @@ export class Store {
+@@ -609,6 +623,28 @@ export class Store {
+                 await rm(join(digestDir(this.ledgers.home), name), { force: true });
+         await rm(join(factsDir(this.ledgers.home), wid), { recursive: true, force: true });
+     }
++    /** Record a workflow as quarantined without touching its journal bytes on disk; returns true if error was corruption. */
++    async quarantine(wid, error, intent) {
++        const byte = journalCorruptionByte(error);
++        if (byte === undefined)
++            return false;
++        clearTimeout(this.pinRest.get(wid));
++        this.pinRest.delete(wid);
++        this.unverified.delete(wid);
++        const existing = this.workflows.get(wid);
++        this.workflows.delete(wid);
++        await existing?.journal.close().catch(() => { });
++        const path = journalPath(this.ledgers.home, wid);
++        const size = await stat(path).then(info => info.size, () => 0);
++        const reason = error instanceof Error ? error.message : String(error);
++        const prior = this.index().quarantined.get(wid);
++        if (!prior || prior.byte !== byte || prior.size !== size || prior.reason !== reason)
++            await this.ledgers.orch.append('wf-quarantined', { wid, byte, size, reason });
++        const meta = intent ?? this.index().createByWid.get(wid);
++        this.quarantined.set(wid, { wid, byte, size, reason, ...(meta?.origin !== undefined ? { origin: meta.origin } : {}), ...(meta?.cwd !== undefined ? { cwd: meta.cwd } : {}), ...(meta?.name !== undefined ? { name: meta.name } : {}) });
++        console.error(`durable-subagents: quarantined workflow ${wid} (${reason}); journal preserved at ${path}`);
++        return true;
++    }
+     /** A1, A5: Restore committed revisions; the engine reconciles pending retirement intents. A pruned wid is never
+      *  materialized again; its interrupted removal is finished here (a failure is reported and retried next start). */
+     async recover() {
+@@ -621,13 +657,28 @@ export class Store {
                  console.error(`durable-subagents: removal of pruned workflow ${wid} failed, retrying at next start: ${String(error)}`);
              }
          }
 -        for (const intent of [...this.index().createIntents])
 -            if (!pruned.has(String(intent.wid)))
+-                await this.materialize(intent);
 +        for (const intent of [...this.index().createIntents]) {
 +            const wid = String(intent.wid);
 +            if (pruned.has(wid))
 +                continue;
++            const wasQuarantined = this.index().quarantined.has(wid);
 +            try {
-                 await this.materialize(intent);
-+                if (this.index().quarantined.has(wid))
++                // Never clear an existing quarantine via a tail-only lazy check: require a full eager interior decode.
++                await this.materialize(intent, wasQuarantined ? { eager: true } : undefined);
++                if (wasQuarantined)
 +                    await this.ledgers.orch.append('wf-unquarantined', { wid });
 +                this.quarantined.delete(wid);
 +            }
 +            catch (error) {
-+                const byte = journalCorruptionByte(error);
-+                if (byte === undefined)
-+                    throw error;
-+                const path = journalPath(this.ledgers.home, wid);
-+                const size = await stat(path).then(info => info.size, () => 0);
-+                const reason = error instanceof Error ? error.message : String(error);
-+                const prior = this.index().quarantined.get(wid);
-+                if (!prior || prior.byte !== byte || prior.size !== size || prior.reason !== reason)
-+                    await this.ledgers.orch.append('wf-quarantined', { wid, byte, size, reason });
-+                this.quarantined.set(wid, { wid, byte, size, reason, origin: intent.origin, cwd: intent.cwd, ...(intent.name !== undefined ? { name: intent.name } : {}) });
-+                console.error(`durable-subagents: quarantined workflow ${wid} (${reason}); journal preserved at ${path}`);
++                if (await this.quarantine(wid, error, intent))
++                    continue;
++                throw error;
 +            }
 +        }
      }
      /** A1: A workflow that already ended (its journal's current revision is terminal) is materialized from its pinned
       *  files' record without verifying them (see ready): a start does not hash the pinned files of finished history. */
+-    async materialize(intent) {
++    async materialize(intent, options = {}) {
+         const wid = intent.wid, existing = this.workflows.get(wid);
+         if (existing)
+             return existing;
+@@ -636,7 +687,7 @@ export class Store {
+         const path = journalPath(this.ledgers.home, wid);
+         const journalOpts = this.ledgers.authority ? { authority: this.ledgers.authority } : undefined;
+         // A settled workflow (settled.ts) whose journal is still what its record describes opens without decoding it.
+-        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
++        const settled = options.eager ? undefined : readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
+         if (settled && lazy) {
+             try {
+                 const current = settled.revised ?? intent, files = await this.pinnedFiles(wid, settled.revision, current, false);
