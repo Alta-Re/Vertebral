@@ -224,10 +224,10 @@ index eff3da9..37dc32c 100644
                  await noProgress();
                  if (performance.now() - checkpoint >= (config.k?.checkpointMs ?? 10000)) {
 diff --git a/dist/orchestrator/snapshot.js b/dist/orchestrator/snapshot.js
-index 77a924c..77dd3d7 100644
+index fdf66ee..37b9717 100644
 --- a/dist/orchestrator/snapshot.js
 +++ b/dist/orchestrator/snapshot.js
-@@ -200,7 +200,17 @@ function snapshotReducer(wid, entries) {
+@@ -202,7 +202,17 @@ function snapshotReducer(wid, entries) {
      // P31: usage per call id, deduplicated by message id; a seal carries the authoritative total.
      const live = new Map(), sealedUsage = new Map(), seen = new Set();
      const tools = new Map();
@@ -245,7 +245,7 @@ index 77a924c..77dd3d7 100644
      // P7, P27: forward / forward-delivered / forward-retired, by destination call; retirements carry only rid2.
      const sends = new Map(), byRid2 = new Map();
      // Pending notes of the current revision by key (notes.ts): recorded rids, and those a generation carried.
-@@ -256,6 +266,8 @@ function snapshotReducer(wid, entries) {
+@@ -258,6 +268,8 @@ function snapshotReducer(wid, entries) {
                  // An execution waits for a provider slot and memory before it launches; it is running once `selected` says so
                  // (otherwise a call still waiting for a slot reads "thinking · 2m").
                  call.exec = String(e.exec);
@@ -254,7 +254,7 @@ index 77a924c..77dd3d7 100644
                  delete call.poolWait;
                  delete call.routerWait;
                  delete call.usedModel;
-@@ -316,11 +328,17 @@ function snapshotReducer(wid, entries) {
+@@ -318,11 +330,17 @@ function snapshotReducer(wid, entries) {
                  if (call)
                      call.modelUnavailable = String(e.reason);
              }
@@ -274,7 +274,7 @@ index 77a924c..77dd3d7 100644
                  }
              }
              else if (e.type === "exact-mode") {
-@@ -401,8 +419,10 @@ function snapshotReducer(wid, entries) {
+@@ -403,8 +421,10 @@ function snapshotReducer(wid, entries) {
                      call.hibernated = true;
              }
              else if (e.type === "selected") {
@@ -287,7 +287,7 @@ index 77a924c..77dd3d7 100644
                      call.model = m.provider ? `${m.provider}/${m.id}` : m.id;
                      call.selectedModel = call.model;
                      delete call.poolWait;
-@@ -427,21 +447,41 @@ function snapshotReducer(wid, entries) {
+@@ -429,21 +449,41 @@ function snapshotReducer(wid, entries) {
                          call.selectedModel = call.model;
                  }
              }
@@ -336,7 +336,7 @@ index 77a924c..77dd3d7 100644
              }
              else if (e.type === "usage") {
                  const id = `${e.call}:${e.id}`, u = e.usage;
-@@ -532,6 +572,25 @@ function snapshotReducer(wid, entries) {
+@@ -534,6 +574,25 @@ function snapshotReducer(wid, entries) {
          const usageOf = (callId) => sealedUsage.get(callId) ?? live.get(callId);
          const counts = { queued: 0, running: 0, asking: 0, sealed: 0 };
          for (const c of list) {
@@ -362,7 +362,7 @@ index 77a924c..77dd3d7 100644
              if (c.phase !== "sealed" && c.phase !== "queued") {
                  delete c.poolWait;
                  delete c.routerWait;
-@@ -1458,7 +1517,7 @@ export function compactWorkflow(wf, leases) {
+@@ -1461,7 +1520,7 @@ export function compactWorkflow(wf, leases) {
          ...(wf.planned !== undefined ? { planned: wf.planned } : {}), done: progress.done,
          calls: wf.calls.map(c => {
              const r = c.result, last = r?.output?.split("\n").map(l => l.trim()).filter(Boolean).at(-1);
@@ -371,7 +371,7 @@ index 77a924c..77dd3d7 100644
                  ...(c.sharedWorktree ? { sharedWorktree: c.sharedWorktree } : {}),
                  ...(c.model ? { model: c.model } : {}), ...(c.tools ? { tools: c.tools } : {}), ...(c.pending ? { pending: c.pending } : {}), ...(c.switching ? { switching: c.switching } : {}), ...(c.switchFailed ? { switchFailed: c.switchFailed } : {}), ...(nonzero(c.usage) ? { usage: c.usage } : {}), ...(c.resources ? { resources: c.resources } : {}),
                  ...(last ? { lastLine: clip(last, 200) } : {}), ...(r?.error ? { error: clip(r.error, 300) } : {}), ...(c.hibernated ? { hibernated: true } : {}),
-@@ -1734,7 +1793,7 @@ export function statusBrief(home, options = {}) {
+@@ -1737,7 +1796,7 @@ export function statusBrief(home, options = {}) {
          const calls = latestCalls(w).filter(c => c.phase !== "sealed" || (c.result && !c.result.ok) || c.notesPending).map((c) => {
              // A command call shows its command, pid and age instead of a model, quiet time and tokens.
              const live = c.phase !== "sealed", quiet = c.lastActivity !== undefined ? now - c.lastActivity : undefined, agent = c.command === undefined;

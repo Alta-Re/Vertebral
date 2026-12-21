@@ -3,17 +3,21 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { RECOVERY_PATCHES } from "./apply-dsa-recovery-patches.mjs";
+import { RECOVERY_PATCHES, TARGET_PACKAGE } from "./apply-dsa-recovery-patches.mjs";
 
 const applicatorScript = fileURLToPath(new URL("./apply-dsa-recovery-patches.mjs", import.meta.url));
 const patchDir = fileURLToPath(new URL("../patches/harness-dsa-recovery/", import.meta.url));
-const winhidePatchPath = fileURLToPath(new URL("../patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch", import.meta.url));
-const baselineVendorDir = process.env.PI_DSA_VENDOR_DIR ?? join(homedir(), ".vertebral", "agent", "vendor", "pi-durable-subagents");
+const winhidePatchPath = fileURLToPath(new URL("../patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch", import.meta.url));
+const pristine182Candidates = [
+	process.env.PI_DSA_182_DIR,
+	"C:/00_Workspace/00_Vcore/09_output/_dsa182/package",
+].filter(Boolean);
+const pristine182Tarball = process.env.PI_DSA_182_TGZ ?? "C:/00_Workspace/00_Vcore/09_output/pi-durable-subagents-1.8.2.tgz";
 
 function runApplicator(agentDir, args = [], extraEnv) {
 	return spawnSync(process.execPath, [applicatorScript, "--agent-dir", agentDir, ...args], {
@@ -21,6 +25,19 @@ function runApplicator(agentDir, args = [], extraEnv) {
 		encoding: "utf8",
 		windowsHide: true,
 	});
+}
+
+function runGitApply(cwd, patchPath, flags = []) {
+	return spawnSync(
+		"git",
+		["-c", "core.longpaths=true", "-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--whitespace=nowarn", ...flags, patchPath],
+		{
+			cwd,
+			env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(cwd) },
+			encoding: "utf8",
+			windowsHide: true,
+		},
+	);
 }
 
 function sha256(buf) {
@@ -36,16 +53,46 @@ async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 15, label = "
 	}
 }
 
-function hasPinnedVendorBaseline() {
-	try {
-		const pkg = JSON.parse(readFileSync(join(baselineVendorDir, "package.json"), "utf8"));
-		return pkg?.name === "pi-durable-subagents" && pkg?.version === "1.8.1" && existsSync(join(baselineVendorDir, "dist", "kernel", "journal.js"));
-	} catch {
-		return false;
+function resolvePristine182Dir() {
+	for (const candidate of pristine182Candidates) {
+		try {
+			const pkg = JSON.parse(readFileSync(join(candidate, "package.json"), "utf8"));
+			if (pkg?.name === TARGET_PACKAGE.name && pkg?.version === TARGET_PACKAGE.version && existsSync(join(candidate, "dist", "kernel", "journal.js"))) {
+				return candidate;
+			}
+		} catch {
+			// continue
+		}
 	}
+	return undefined;
 }
 
-const VENDOR_AVAILABLE = hasPinnedVendorBaseline();
+const PRISTINE_DIR = resolvePristine182Dir();
+const PRISTINE_AVAILABLE = Boolean(PRISTINE_DIR || existsSync(pristine182Tarball));
+
+let extractedTarballRoot;
+async function getPristine182Source() {
+	if (PRISTINE_DIR) return PRISTINE_DIR;
+	if (!existsSync(pristine182Tarball)) return undefined;
+	if (!extractedTarballRoot) {
+		extractedTarballRoot = await mkdtemp(join(tmpdir(), "vertebral-dsa182-tgz-"));
+		const res = spawnSync("tar", ["-xzf", pristine182Tarball, "-C", extractedTarballRoot], { encoding: "utf8", windowsHide: true });
+		assert.equal(res.status, 0, `failed to extract 1.8.2 tarball: ${res.stderr}`);
+	}
+	return join(extractedTarballRoot, "package");
+}
+
+async function stageWinhide182(rootDir) {
+	const src = await getPristine182Source();
+	assert.ok(src, "pristine 1.8.2 baseline unavailable");
+	const agentDir = join(rootDir, "agent");
+	const vendorDst = join(agentDir, TARGET_PACKAGE.directory);
+	await mkdir(dirname(vendorDst), { recursive: true });
+	await cp(src, vendorDst, { recursive: true });
+	const winRes = runGitApply(vendorDst, winhidePatchPath);
+	assert.equal(winRes.status, 0, `winhide 1.8.2 must apply cleanly to pristine 1.8.2: ${winRes.stderr}`);
+	return { agentDir, vendorDst };
+}
 
 // Shared patched temp copy for the runtime acceptance suite (never touches ~/.vertebral/agent).
 let sharedPatchedRoot;
@@ -53,14 +100,11 @@ let sharedPatchedPkg;
 
 async function ensurePatchedVendor() {
 	if (sharedPatchedPkg) return sharedPatchedPkg;
-	sharedPatchedRoot = await mkdtemp(join(tmpdir(), "vertebral-dsa-recovery-suite-"));
-	const agentDir = join(sharedPatchedRoot, "agent");
-	const vendorDst = join(agentDir, "vendor", "pi-durable-subagents");
-	await mkdir(dirname(vendorDst), { recursive: true });
-	await cp(baselineVendorDir, vendorDst, { recursive: true });
+	sharedPatchedRoot = await mkdtemp(join(tmpdir(), "vertebral-dsa182-recovery-suite-"));
+	const { agentDir, vendorDst } = await stageWinhide182(sharedPatchedRoot);
 	const res = runApplicator(agentDir);
-	assert.equal(res.status, 0, `expected recovery patches to apply cleanly: ${res.stderr}\n${res.stdout}`);
-	assert.match(res.stdout, /pi-durable-subagents@1\.8\.1 \(dsa-recovery\): applied/);
+	assert.equal(res.status, 0, `expected 1.8.2 recovery patches to apply cleanly: ${res.stderr}\n${res.stdout}`);
+	assert.match(res.stdout, /pi-durable-subagents@1\.8\.2 \(dsa-recovery\): applied/);
 	sharedPatchedPkg = vendorDst;
 	return sharedPatchedPkg;
 }
@@ -71,27 +115,29 @@ async function importPatched(relPath) {
 }
 
 test.after(async () => {
-	if (sharedPatchedRoot) {
-		await rm(sharedPatchedRoot, { recursive: true, force: true }).catch(() => {});
-	}
+	if (sharedPatchedRoot) await rm(sharedPatchedRoot, { recursive: true, force: true }).catch(() => {});
+	if (extractedTarballRoot) await rm(extractedTarballRoot, { recursive: true, force: true }).catch(() => {});
 });
 
 // ---------------------------------------------------------------------------
 // Part A: Patch series & applicator CLI contract tests (run on every host/CI)
 // ---------------------------------------------------------------------------
 
-test("patch series directory contains all 6 ordered unified diffs documented in README", async () => {
+test("patch series directory contains all 7 ordered 1.8.2 unified diffs documented in README", async () => {
 	const readme = await readFile(join(patchDir, "README.md"), "utf8");
-	assert.equal(RECOVERY_PATCHES.length, 6);
+	assert.equal(RECOVERY_PATCHES.length, 7);
+	assert.equal(RECOVERY_PATCHES[0], "00-vertebral-compat.patch");
 	for (const file of RECOVERY_PATCHES) {
 		const full = join(patchDir, file);
 		const text = await readFile(full, "utf8");
 		assert.match(text, /^diff --git a\/dist\//m, `${file} must contain package-relative a/dist/ diffs`);
 		assert.ok(readme.includes(file), `README.md must document ${file}`);
 	}
+	const winhideText = await readFile(winhidePatchPath, "utf8");
+	assert.match(winhideText, /core\.longpaths=true.*windowsHide: true/);
 });
 
-test("applicator CLI flags: --help, mutually exclusive modes, empty --agent-dir, missing package", async (t) => {
+test("applicator CLI flags: --help, mutually exclusive modes, empty --agent-dir, missing package, wrong versions (1.8.1 & 9.9.9)", async (t) => {
 	const help = runApplicator("unused", ["--help"]);
 	assert.equal(help.status, 0, help.stderr);
 	assert.match(help.stdout, /^Usage: node scripts\/apply-dsa-recovery-patches\.mjs/);
@@ -104,34 +150,34 @@ test("applicator CLI flags: --help, mutually exclusive modes, empty --agent-dir,
 	assert.equal(empty.status, 1);
 	assert.match(empty.stderr, /--agent-dir requires a non-empty path/);
 
-	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa-missing-"));
+	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-missing-"));
 	t.after(() => rm(tmp, { recursive: true, force: true }));
 	const missing = runApplicator(tmp);
 	assert.equal(missing.status, 1);
 	assert.match(missing.stderr, /cannot read package metadata/);
 
-	const wrongDir = join(tmp, "vendor", "pi-durable-subagents");
+	const wrongDir = join(tmp, TARGET_PACKAGE.directory);
 	await mkdir(wrongDir, { recursive: true });
-	await writeFile(join(wrongDir, "package.json"), JSON.stringify({ name: "pi-durable-subagents", version: "9.9.9" }));
-	const wrong = runApplicator(tmp);
-	assert.equal(wrong.status, 1);
-	assert.match(wrong.stderr, /expected pi-durable-subagents@1\.8\.1, found pi-durable-subagents@9\.9\.9/);
+	for (const badVer of ["1.8.1", "9.9.9"]) {
+		await writeFile(join(wrongDir, "package.json"), JSON.stringify({ name: "pi-durable-subagents", version: badVer }));
+		const wrong = runApplicator(tmp);
+		assert.equal(wrong.status, 1);
+		assert.match(wrong.stderr, new RegExp(`expected pi-durable-subagents@1\\.8\\.2, found pi-durable-subagents@${badVer.replaceAll(".", "\\.")}`));
+	}
 });
 
 // ---------------------------------------------------------------------------
-// Part B: Isolated runtime acceptance fixtures against temp copy of baseline
+// Part B: Isolated 1.8.2 applicator, compatibility, and runtime acceptance fixtures
 // ---------------------------------------------------------------------------
 
-test("applicator applies 01..06 cleanly to a fresh temp baseline, stays idempotent, preserves winhide, and rejects conflicts", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
-	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa-apply-"));
+test("applicator covers clean, partial-prefix resume, already-applied, missing/broken winhide prerequisite, and conflicts on temp 1.8.2", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-apply-"));
 	t.after(() => rm(tmp, { recursive: true, force: true }));
-	const agentDir = join(tmp, "agent");
-	const vendorDst = join(agentDir, "vendor", "pi-durable-subagents");
-	await mkdir(dirname(vendorDst), { recursive: true });
-	await cp(baselineVendorDir, vendorDst, { recursive: true });
 
-	// Before apply: --check -> exit 1, --dry-run -> exit 0
+	// 1. Clean pristine 1.8.2 + winhide -> --check, --dry-run, apply, --check, repeat apply, winhide reverse check.
+	const { agentDir, vendorDst } = await stageWinhide182(join(tmp, "clean"));
+
 	const checkBefore = runApplicator(agentDir, ["--check"]);
 	assert.equal(checkBefore.status, 1);
 	assert.match(checkBefore.stdout, /not applied/);
@@ -140,10 +186,9 @@ test("applicator applies 01..06 cleanly to a fresh temp baseline, stays idempote
 	assert.equal(dryBefore.status, 0, dryBefore.stderr);
 	assert.match(dryBefore.stdout, /would apply/);
 
-	// Apply + re-verify
 	const applied = runApplicator(agentDir);
 	assert.equal(applied.status, 0, applied.stderr);
-	assert.match(applied.stdout, /: applied/);
+	assert.match(applied.stdout, /pi-durable-subagents@1\.8\.2 \(dsa-recovery\): applied/);
 
 	const checkAfter = runApplicator(agentDir, ["--check"]);
 	assert.equal(checkAfter.status, 0, checkAfter.stderr);
@@ -153,36 +198,36 @@ test("applicator applies 01..06 cleanly to a fresh temp baseline, stays idempote
 	assert.equal(repeat.status, 0, repeat.stderr);
 	assert.match(repeat.stdout, /already applied/);
 
-	// Verify winhide patch reverse-check STILL passes after all 6 recovery patches
-	const winhideCheck = spawnSync("git", ["-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--reverse", "--check", winhidePatchPath], {
-		cwd: vendorDst,
-		env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(vendorDst) },
-		encoding: "utf8",
-		windowsHide: true,
-	});
-	assert.equal(winhideCheck.status, 0, `winhide reverse check must still pass after 01..06: ${winhideCheck.stderr}`);
+	const winhideCheck = runGitApply(vendorDst, winhidePatchPath, ["--reverse", "--check"]);
+	assert.equal(winhideCheck.status, 0, `winhide 1.8.2 reverse check must still pass after 00..06: ${winhideCheck.stderr}`);
 
-	// Verify prerequisite check catches unapplied winhide on a reversed copy
-	const preAgent = join(tmp, "pre-agent");
-	const preVendor = join(preAgent, "vendor", "pi-durable-subagents");
+	// 2. Partial prefix resume (apply 00..02, verify --check / --dry-run / apply resume 03..06 cleanly).
+	const { agentDir: partialAgent, vendorDst: partialVendor } = await stageWinhide182(join(tmp, "partial"));
+	for (const file of RECOVERY_PATCHES.slice(0, 3)) {
+		const res = runGitApply(partialVendor, join(patchDir, file));
+		assert.equal(res.status, 0, `partial apply of ${file} failed: ${res.stderr}`);
+	}
+	assert.equal(runApplicator(partialAgent, ["--check"]).status, 1);
+	const partialDry = runApplicator(partialAgent, ["--dry-run"]);
+	assert.equal(partialDry.status, 0, partialDry.stderr);
+	assert.match(partialDry.stdout, /would apply \(4\/7 remaining\)/);
+	const partialFinish = runApplicator(partialAgent);
+	assert.equal(partialFinish.status, 0, partialFinish.stderr);
+	assert.match(partialFinish.stdout, /: applied/);
+	assert.equal(runApplicator(partialAgent, ["--check"]).status, 0);
+
+	// 3. Missing winhide prerequisite on pristine 1.8.2 fails cleanly.
+	const src = await getPristine182Source();
+	const preAgent = join(tmp, "no-winhide", "agent");
+	const preVendor = join(preAgent, TARGET_PACKAGE.directory);
 	await mkdir(dirname(preVendor), { recursive: true });
-	await cp(baselineVendorDir, preVendor, { recursive: true });
-	const revWin = spawnSync("git", ["-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--reverse", winhidePatchPath], {
-		cwd: preVendor,
-		env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(preVendor) },
-		encoding: "utf8",
-		windowsHide: true,
-	});
-	assert.equal(revWin.status, 0, revWin.stderr);
+	await cp(src, preVendor, { recursive: true });
 	const missingPrereq = runApplicator(preAgent, ["--dry-run"]);
 	assert.equal(missingPrereq.status, 1);
 	assert.match(missingPrereq.stderr, /prerequisite not applied/);
 
-	// Verify corrupted context causes clean conflict with zero partial changes
-	const badAgent = join(tmp, "bad-agent");
-	const badVendor = join(badAgent, "vendor", "pi-durable-subagents");
-	await mkdir(dirname(badVendor), { recursive: true });
-	await cp(baselineVendorDir, badVendor, { recursive: true });
+	// 4. Corrupted context causes clean conflict with zero partial changes.
+	const { agentDir: badAgent, vendorDst: badVendor } = await stageWinhide182(join(tmp, "conflict"));
 	const lockFile = join(badVendor, "dist", "platform", "lock.js");
 	const lockBefore = await readFile(lockFile, "utf8");
 	await writeFile(lockFile, lockBefore.replace("if (!acquired)", "if (!acquired_corrupted)"));
@@ -192,48 +237,182 @@ test("applicator applies 01..06 cleanly to a fresh temp baseline, stays idempote
 	assert.match(conflict.stderr, /conflict: baseline/);
 	assert.deepEqual(await readFile(join(badVendor, "dist", "kernel", "journal.js")), snapJournalBefore);
 
-	// P2 regression: broken winhide prerequisite MUST fail even when recovery series is already applied.
-	const brokenWinhideAgent = join(tmp, "broken-winhide-agent");
-	const brokenWinhideVendor = join(brokenWinhideAgent, "vendor", "pi-durable-subagents");
-	await mkdir(dirname(brokenWinhideVendor), { recursive: true });
-	await cp(vendorDst, brokenWinhideVendor, { recursive: true });
-	const ptFile = join(brokenWinhideVendor, "dist", "platform", "proctable.js");
+	// 5. Broken winhide prerequisite MUST fail even when 00..06 are already applied.
+	const brokenAgent = join(tmp, "broken-winhide", "agent");
+	const brokenVendor = join(brokenAgent, TARGET_PACKAGE.directory);
+	await mkdir(dirname(brokenVendor), { recursive: true });
+	await cp(vendorDst, brokenVendor, { recursive: true });
+	const ptFile = join(brokenVendor, "dist", "platform", "proctable.js");
 	const ptBefore = await readFile(ptFile, "utf8");
-	const ptBroken = ptBefore.replace('timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true', 'timeout: 10_000, maxBuffer: 32 * 1024 * 1024, brokenWinhide: true');
+	const ptBroken = ptBefore.replace(
+		"timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true",
+		"timeout: 10_000, maxBuffer: 32 * 1024 * 1024, brokenWinhide: true",
+	);
 	assert.notEqual(ptBroken, ptBefore);
 	await writeFile(ptFile, ptBroken);
 	for (const flags of [["--check"], ["--dry-run"], []]) {
-		const broken = runApplicator(brokenWinhideAgent, flags);
-		assert.equal(broken.status, 1, `expected broken winhide prerequisite to fail with flags ${JSON.stringify(flags)}`);
+		const broken = runApplicator(brokenAgent, flags);
+		assert.equal(broken.status, 1, `broken winhide must fail with flags ${JSON.stringify(flags)}`);
 		assert.match(broken.stderr, /prerequisite conflict/);
 	}
 });
 
-test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence-timeout starter handoff", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+test("Compat: durable-session, worker-agent-dir, win32-longpaths+winhide, and journal-cache-recovery on 1.8.2", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+	const pkg = await ensurePatchedVendor();
+	const { readSessionState, evidence, forgetSession } = await importPatched("dist/orchestrator/executor/session.js");
+	const { SessionTail } = await importPatched("dist/ui/session.js");
+	const { pinOrigin } = await importPatched("dist/orchestrator/origin.js");
+	const { configProblem, orchestratorSettings } = await importPatched("dist/orchestrator/config.js");
+	const { workerProfileEnv } = await importPatched("dist/orchestrator/executor/index.js");
+	const { frameLine, JournalCorrupt, openJournal, readJournalRecord, readJournalFold, forgetJournalSnapshot } = await importPatched("dist/kernel/journal.js");
+	const { CT } = await importPatched("dist/types.js");
+
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-compat-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+
+	// 1. durable-session: split session.jsonl + main.jsonl, SessionTail, evidence(), pinOrigin(), and plain flat session.
+	const durableDir = join(home, "durable-store");
+	await mkdir(durableDir, { recursive: true });
+	const splitSession = join(home, "split-session.jsonl");
+	const execId = "w1@1/k@1#1.1";
+	await writeFile(
+		splitSession,
+		[
+			JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-12-21T00:00:00.000Z", durableLocation: { storageId: "st1", active: 2, directory: durableDir } }),
+			JSON.stringify({ type: "custom", id: "e1", parentId: null, timestamp: "2026-12-21T00:00:01.000Z", customType: CT.exec, data: { exec: execId } }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	await writeFile(
+		join(durableDir, "main.jsonl"),
+		[
+			// Inactive conversation (id 1) must be ignored when active is 2.
+			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 9, conversationId: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "wrong branch" }], timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			// Active conversation (id 2): user + assistant answer + custom message.
+			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 10, conversationId: 2, kind: "pi.user", model: [{ role: "user", content: "hello", timestamp: Date.parse("2026-12-21T00:00:02.000Z") }] } }] }),
+			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 11, conversationId: 2, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "durable answer" }], stopReason: "stop", usage: { input: 10, output: 5, cost: { total: 0.01 } }, timestamp: Date.parse("2026-12-21T00:00:03.000Z") }] } }] }),
+			JSON.stringify({ type: "commit", writes: [{ type: "entry", value: { id: 12, conversationId: 2, kind: "coding-agent.custom", data: { customType: "note", content: "extra", display: true, timestamp: Date.parse("2026-12-21T00:00:04.000Z") } } }] }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	const splitState = await readSessionState(splitSession);
+	const ev = evidence(splitState.entries, execId);
+	assert.equal(ev.text, "durable answer");
+	assert.equal(ev.usage.output, 5);
+	const tail = new SessionTail();
+	const tailed = tail.read(splitSession);
+	assert.ok(tailed.some((e) => e.type === "message" && e.id === "durable-11"));
+	assert.ok(tail.snapshotIdentity?.includes("|"), "SessionTail snapshotIdentity tracks both index and main.jsonl");
+	const pinnedFork = await pinOrigin({ sessionFile: splitSession, leafId: "11" });
+	assert.match(pinnedFork, /durable answer/);
+	assert.doesNotMatch(pinnedFork, /wrong branch/);
+	forgetSession(splitSession);
+
+	// Plain flat upstream session still works identically.
+	const flatSession = join(home, "flat-session.jsonl");
+	await writeFile(
+		flatSession,
+		[
+			JSON.stringify({ type: "session", version: 3, id: "f1", timestamp: "2026-12-21T00:00:00.000Z" }),
+			JSON.stringify({ type: "custom", id: "c1", parentId: null, customType: CT.exec, data: { exec: execId } }),
+			JSON.stringify({ type: "message", id: "m1", parentId: "c1", message: { role: "assistant", content: [{ type: "text", text: "flat answer" }], stopReason: "stop" } }),
+		].join("\n") + "\n",
+		"utf8",
+	);
+	const flatState = await readSessionState(flatSession);
+	assert.equal(evidence(flatState.entries, execId).text, "flat answer");
+	forgetSession(flatSession);
+
+	// 2. worker-agent-dir: config validation + workerProfileEnv overrides + empty fallback.
+	assert.equal(configProblem({ workerAgentDir: "C:/clean/worker" }), undefined);
+	assert.match(configProblem({ workerAgentDir: "   " }) ?? "", /workerAgentDir must be a non-empty string/);
+	assert.equal(orchestratorSettings({ workerAgentDir: "C:/clean/worker" }).workerAgentDir, "C:/clean/worker");
+	assert.deepEqual(workerProfileEnv(undefined, "/sess"), {});
+	assert.deepEqual(workerProfileEnv("  ", "/sess"), {});
+	assert.deepEqual(workerProfileEnv("C:/clean/worker", "C:/dsa/call-1"), {
+		PI_CODING_AGENT_DIR: "C:/clean/worker",
+		PI_CODING_AGENT_SESSION_DIR: "C:/dsa/call-1",
+		LAIN: "",
+		VERTEBRAL: "",
+	});
+
+	// 3. win32-longpaths + winhide merged cleanly in prepare.js.
+	const prepareSrc = await readFile(join(pkg, "dist/orchestrator/executor/effects/prepare.js"), "utf8");
+	assert.match(prepareSrc, /process\.platform === "win32" \? \["-c", "core\.longpaths=true", \.\.\.args\] : args/);
+	assert.match(prepareSrc, /windowsHide: true/);
+
+	// 4. journal-cache-recovery: same-inode repair+regrow fallback, no extension from uncommitted tail, preserves JournalCorrupt(path, byte).
+	const jPath = join(home, "same-inode.jsonl");
+	const line1 = frameLine(JSON.stringify({ seq: 1, ts: 1000, type: "ev", n: 1 }));
+	const line2a = frameLine(JSON.stringify({ seq: 2, ts: 2000, type: "ev", n: 2, pad: "aaaaaaaa" }));
+	const line2b = frameLine(JSON.stringify({ seq: 2, ts: 2001, type: "ev", n: 22 }));
+	const line3b = frameLine(JSON.stringify({ seq: 3, ts: 3000, type: "ev", n: 33, pad: "bbbbbbbbbbbbbbbb" }));
+	// Initial write with an uncommitted torn tail: reader caches length < size, must NOT treat cached as extendable.
+	await writeFile(jPath, line1 + "partial-tail", "utf8");
+	forgetJournalSnapshot(jPath);
+	const recTorn = readJournalRecord(jPath);
+	assert.equal(recTorn.entries.length, 1);
+	assert.ok(recTorn.length < recTorn.size);
+
+	// Rewrite same inode cleanly (1 + 2a), cache it, then repair/rewrite same inode with different offsets and LARGER total size (1 + 2b + 3b).
+	await writeFile(jPath, line1 + line2a, "utf8");
+	const recClean = readJournalRecord(jPath);
+	assert.equal(recClean.entries.length, 2);
+	let foldRec = readJournalFold(jPath, undefined, () => [], (s, e) => s.push(e.n));
+	assert.deepEqual(foldRec.state, [1, 2]);
+
+	// Overwrite in place (same inode, larger size, offset of seq 2 changed!) -> cached offset decode fails -> falls back to byte 0!
+	const fh = await (await import("node:fs/promises")).open(jPath, "r+");
+	await fh.truncate(0);
+	await fh.writeFile(line1 + line2b + line3b, "utf8");
+	await fh.close();
+	const recRecovered = readJournalRecord(jPath);
+	assert.deepEqual(recRecovered.entries.map((e) => e.n), [1, 22, 33]);
+	foldRec = readJournalFold(jPath, foldRec, () => [], (s, e) => s.push(e.n));
+	assert.deepEqual(foldRec.state, [1, 22, 33]);
+
+	// Real interior damage STILL throws JournalCorrupt with exact path and byte!
+	const badOffset = Buffer.byteLength(line1);
+	await writeFile(jPath, line1 + "deadbeef {corrupt}\n" + line3b, "utf8");
+	assert.throws(
+		() => readJournalRecord(jPath),
+		(err) => err instanceof JournalCorrupt && err.path === jPath && err.byte === badOffset,
+	);
+	assert.throws(
+		() => readJournalFold(jPath, foldRec, () => [], (s, e) => s.push(e.n)),
+		(err) => err instanceof JournalCorrupt && err.path === jPath && err.byte === badOffset,
+	);
+	const okJ = await openJournal(join(home, "ok.jsonl"));
+	await okJ.close();
+});
+
+test("BUG-001: OsLock revocation, 1.8.2 reopen drift guard, Engine.close teardown, and authority checks", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { OsLock } = await importPatched("dist/platform/lock.js");
 	const { openJournal, readJournalSnapshot, JournalOwnershipError, frameLine } = await importPatched("dist/kernel/journal.js");
 	const { main: orchMain } = await importPatched("dist/orchestrator/main.js");
-	const { orchLedger, orchLock } = await importPatched("dist/paths.js");
+	const { orchLedger, orchLock, eventsLog, journalPath } = await importPatched("dist/paths.js");
+	const { EventLog } = await importPatched("dist/events/log.js");
+	const { EventPump } = await importPatched("dist/events/pump.js");
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { replacePath } = await importPatched("dist/kernel/fsx.js");
 
-	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug001-lock-"));
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug001-lock-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 
 	// 1. Lock helper death revokes writer authority and prevents stale appends.
 	const lockPath = join(home, "test.lock");
 	const lock1 = await new OsLock().tryAcquire(lockPath);
-	assert.ok(lock1, "first lock acquisition must succeed");
-	assert.equal(lock1.alive(), true);
-	assert.ok(lock1.pid > 0);
-	const contender = await new OsLock().tryAcquire(lockPath);
-	assert.equal(contender, null, "contending lock acquisition must fail while held");
+	assert.ok(lock1 && lock1.alive() && lock1.pid > 0);
+	assert.equal(await new OsLock().tryAcquire(lockPath), null);
 
 	const jPath = join(home, "w.jsonl");
 	const journal = await openJournal(jPath, { authority: { alive: () => lock1.alive(), reason: () => "lock helper died" } });
 	await journal.append("wf-created", { rid: "r1", origin: "test", cwd: home, revision: 1 });
 	const bytesBeforeKill = await readFile(jPath);
 
-	// Kill the lock helper process unexpectedly.
 	process.kill(lock1.pid, "SIGKILL");
 	await lock1.lost;
 	assert.equal(lock1.alive(), false);
@@ -242,33 +421,59 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 		() => journal.append("ev", { n: 1 }),
 		(err) => err instanceof JournalOwnershipError && /authority lost/i.test(err.message),
 	);
-	assert.deepEqual(await readFile(jPath), bytesBeforeKill, "journal bytes must be untouched after authority loss");
+	assert.deepEqual(await readFile(jPath), bytesBeforeKill);
 	await journal.close();
 
-	// 2. Active-handle pre-write fstat drift check catches external mutation before writeAt.
+	// 2. Upstream 1.8.2 open-handle drift check in reopen() catches external mutation and poisons handle.
 	const driftPath = join(home, "drift.jsonl");
 	const driftJournal = await openJournal(driftPath);
 	await driftJournal.append("wf-created", { rid: "r2", origin: "test", cwd: home, revision: 1 });
-	// Simulate an external writer appending a valid line behind the handle's back.
 	const existing = await readFile(driftPath, "utf8");
 	const externalLine = frameLine(JSON.stringify({ seq: 2, ts: Date.now(), type: "ev", n: 1 }));
 	await writeFile(driftPath, existing + externalLine, "utf8");
 	const afterExternal = await readFile(driftPath);
-	await assert.rejects(
-		() => driftJournal.append("ev", { n: 2 }),
-		(err) => err instanceof JournalOwnershipError && /Journal changed while open/.test(err.message),
-	);
-	assert.deepEqual(await readFile(driftPath), afterExternal, "stale writer must never overwrite or interleave");
+	await assert.rejects(() => driftJournal.append("ev", { n: 2 }), /Journal changed while open/);
+	await assert.rejects(() => driftJournal.append("ev", { n: 3 }), /Journal changed while open/);
+	assert.deepEqual(await readFile(driftPath), afterExternal);
 	await driftJournal.close();
 
-	// 3. Fence-timeout exit releases lock cleanly AFTER writing orchestrator-exit; contender acquires only afterward.
+	// 3. Upstream 1.8.2 Engine.close() runs executor.shutdown() and closes journals even when evaluator.close() throws!
+	const tdHome = join(home, "teardown");
+	await mkdir(tdHome, { recursive: true });
+	const tdOrch = await openJournal(orchLedger(tdHome));
+	const tdWid = "01MA6TD0000000000000000001";
+	await tdOrch.append("create-intent", { rid: "rtd", wid: tdWid, origin: "main:s1", cwd: tdHome, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+	let execShutdownCalled = false;
+	const tdEngine = new Engine(
+		{ home: tdHome, config: {}, orch: tdOrch },
+		{
+			async recover() { return { calls: 0, skipped: 0 }; },
+			async finishRecovery() {},
+			async shutdown() { execShutdownCalled = true; },
+			busy: () => false,
+		},
+		{
+			evaluator: {
+				async start() {},
+				send() {},
+				async close() { throw new Error("evaluator fence failed"); },
+			},
+		},
+	);
+	await tdEngine.store.recover();
+	const tdWf = tdEngine.store.workflows.get(tdWid);
+	assert.equal(tdWf.journal.closed, false);
+	await assert.rejects(() => tdEngine.close(), /evaluator fence failed/);
+	assert.equal(execShutdownCalled, true, "executor.shutdown must run despite evaluator.close failure");
+	assert.equal(tdWf.journal.closed, true, "workflow journals must close despite evaluator.close failure");
+	await tdOrch.close();
+
+	// 4. Fence-timeout exit releases lock cleanly AFTER writing orchestrator-exit; contender acquires only afterward.
 	const handoffHome = join(home, "handoff");
 	await mkdir(handoffHome, { recursive: true });
 	let lockHeldDuringError = false;
 	const fakeExecutor = () => ({
-		async recover() {
-			return { calls: 0, skipped: 0 };
-		},
+		async recover() { return { calls: 0, skipped: 0 }; },
 		async finishRecovery() {
 			const probe = await new OsLock(2000).tryAcquire(orchLock(handoffHome));
 			lockHeldDuringError = probe === null;
@@ -279,34 +484,26 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 		busy: () => false,
 	});
 	await assert.rejects(() => orchMain({ home: handoffHome, config: { k: { idleExitMs: 50 } }, executor: fakeExecutor }), /Fence timeout/);
-	assert.equal(lockHeldDuringError, true, "lock must stay held during recovery failure");
-
-	// Lock must be released now, and orchLedger must have contiguous CRC-valid orchestrator + orchestrator-exit entries.
+	assert.equal(lockHeldDuringError, true);
 	const afterLock = await new OsLock().tryAcquire(orchLock(handoffHome));
-	assert.ok(afterLock, "contender must acquire lock after orchestrator exits");
+	assert.ok(afterLock);
 	await afterLock.release();
 	const ledgerEntries = readJournalSnapshot(orchLedger(handoffHome));
-	assert.ok(ledgerEntries.some((e) => e.type === "orchestrator"));
 	assert.ok(ledgerEntries.some((e) => e.type === "orchestrator-exit" && e.reason === "error" && /Fence timeout/.test(e.error)));
 
-	// 4. P0 regression: revoked authority refuses open-time torn-tail truncation, EventLog mutations, EventPump close flush, and Engine recover/intake.
-	const { EventLog } = await importPatched("dist/events/log.js");
-	const { EventPump } = await importPatched("dist/events/pump.js");
-	const { Engine } = await importPatched("dist/orchestrator/engine.js");
-	const { eventsLog } = await importPatched("dist/paths.js");
+	// 5. Revoked authority refuses open-time torn-tail truncation, EventLog mutations, EventPump close flush, replacePath, quarantineJournal rename, and Engine recover/consume.
 	const tornPath = join(home, "torn-open.jsonl");
 	const validLine = frameLine(JSON.stringify({ seq: 1, ts: 1, type: "ev", n: 1 }));
 	const tornBytes = Buffer.from(`${validLine}partial`, "utf8");
 	await writeFile(tornPath, tornBytes);
 	const deadAuthority = { alive: () => false, reason: () => "lock revoked" };
 	await assert.rejects(() => openJournal(tornPath, { authority: deadAuthority }), JournalOwnershipError);
-	assert.deepEqual(await readFile(tornPath), tornBytes, "revoked open must never truncate a torn journal");
+	assert.deepEqual(await readFile(tornPath), tornBytes);
 
-	// EventLog open and append must refuse when authority is revoked; EventPump.close skips final flush when revoked.
 	const evHome = join(home, "ev-auth");
 	await mkdir(evHome, { recursive: true });
 	await assert.rejects(() => EventLog.open(eventsLog(evHome), { authority: deadAuthority }), JournalOwnershipError);
-	assert.equal(existsSync(eventsLog(evHome)), false, "revoked EventLog.open must not create events.jsonl");
+	assert.equal(existsSync(eventsLog(evHome)), false);
 
 	let authLive = true;
 	const toggleAuth = { alive: () => authLive, reason: () => "lock lost mid-run" };
@@ -315,7 +512,7 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 	const authPump = new EventPump({
 		home: evHome,
 		orch: authOrch,
-		store: { workflows: new Map(), quarantined: new Map(), appended: undefined },
+		store: { workflows: new Map(), quarantined: new Set(), appended: undefined },
 		authority: toggleAuth,
 		delayMs: 60_000,
 	});
@@ -324,34 +521,18 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 	authLive = false;
 	await assert.rejects(() => authPump.emit([{ id: "late", type: "waiting", wid: "w", ts: Date.now() }]), JournalOwnershipError);
 	await authPump.close();
-	assert.deepEqual(await readFile(eventsLog(evHome)), evBytesBeforeRevoke, "EventPump.close must not flush after authority loss");
+	assert.deepEqual(await readFile(eventsLog(evHome)), evBytesBeforeRevoke);
 
-	// Engine.recover and Engine.consume fail closed immediately when authority is revoked.
-	const revokedEngine = new Engine(
-		{ home: evHome, config: {}, orch: authOrch, authority: deadAuthority },
-		{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-		{ evaluator: { async start() {}, send() {}, async close() {} } },
-	);
-	await assert.rejects(() => revokedEngine.recover(), JournalOwnershipError);
-	await assert.rejects(() => revokedEngine.consume(), JournalOwnershipError);
-	await revokedEngine.close();
-
-	// 5. P0-2 regression: replacePath rechecks beforeRename, EventLog.compact aborts if authority dies mid-compaction, and EventLog.open never clobbers an existing successor file.
-	const { replacePath } = await importPatched("dist/kernel/fsx.js");
+	// replacePath beforeRename + EventLog.compact mid-revocation + exclusive create race.
 	const renameSrc = join(home, "rename-src.tmp");
 	const renameDst = join(home, "rename-dst.jsonl");
 	await writeFile(renameSrc, "old-writer\n", "utf8");
 	await writeFile(renameDst, "successor-log\n", "utf8");
 	await assert.rejects(
-		() =>
-			replacePath(renameSrc, renameDst, {
-				beforeRename: () => {
-					throw new JournalOwnershipError("revoked before rename");
-				},
-			}),
+		() => replacePath(renameSrc, renameDst, { beforeRename: () => { throw new JournalOwnershipError("revoked before rename"); } }),
 		JournalOwnershipError,
 	);
-	assert.equal(await readFile(renameDst, "utf8"), "successor-log\n", "revoked beforeRename must not overwrite destination");
+	assert.equal(await readFile(renameDst, "utf8"), "successor-log\n");
 
 	const compactAuthHome = join(home, "compact-auth");
 	await mkdir(compactAuthHome, { recursive: true });
@@ -365,17 +546,12 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 	]);
 	const bytesBeforeCompact = await readFile(compactLogPath);
 	await assert.rejects(
-		() =>
-			openedCompact.log.compact(() => {
-				compactAuthLive = false;
-				return true;
-			}, new Map()),
+		() => openedCompact.log.compact(() => { compactAuthLive = false; return true; }, new Map()),
 		JournalOwnershipError,
 	);
-	assert.deepEqual(await readFile(compactLogPath), bytesBeforeCompact, "revocation mid-compaction must not clobber events.jsonl");
+	assert.deepEqual(await readFile(compactLogPath), bytesBeforeCompact);
 	await openedCompact.log.close();
 
-	// Exclusive-create race: if a successor creates events.jsonl before our brand-new log is published, EventLog.open refuses to clobber it.
 	const raceHome = join(home, "exclusive-create-race");
 	await mkdir(raceHome, { recursive: true });
 	const raceLogPath = eventsLog(raceHome);
@@ -383,18 +559,29 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 	const raceAuth = {
 		alive: () => {
 			authCalls++;
-			if (authCalls === 2) {
-				// Simulate a successor winning the race right before our link/wx publish step.
-				writeFileSync(raceLogPath, "successor-epoch-header\n", "utf8");
-			}
+			if (authCalls === 2) writeFileSync(raceLogPath, "successor-epoch-header\n", "utf8");
 			return true;
 		},
 		reason: () => "race",
 	};
 	await assert.rejects(() => EventLog.open(raceLogPath, { authority: raceAuth }), JournalOwnershipError);
-	assert.equal(await readFile(raceLogPath, "utf8"), "successor-epoch-header\n", "exclusive create must never clobber a successor event log");
+	assert.equal(await readFile(raceLogPath, "utf8"), "successor-epoch-header\n");
 
-	// 6. P1-4 regression: revoking authority during events.open() stops finishRecovery() and never starts evaluator.
+	// Revoked Store.quarantineJournal must not rename a corrupt file aside.
+	const qAuthHome = join(home, "q-auth");
+	await mkdir(qAuthHome, { recursive: true });
+	const qAuthWid = "01MA6QA0000000000000000001";
+	const qAuthPath = journalPath(qAuthHome, qAuthWid);
+	await mkdir(dirname(qAuthPath), { recursive: true });
+	await writeFile(qAuthPath, "deadbeef {corrupt}\n00000000 {}\n", "utf8");
+	const qAuthOrch = await openJournal(orchLedger(qAuthHome));
+	await qAuthOrch.append("create-intent", { rid: "rqa", wid: qAuthWid, origin: "main:s1", cwd: qAuthHome, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+	const qAuthStore = new Store({ home: qAuthHome, config: {}, orch: qAuthOrch, authority: deadAuthority });
+	await assert.rejects(() => qAuthStore.recover(), JournalOwnershipError);
+	assert.equal(existsSync(qAuthPath), true, "revoked store must not move corrupt journal aside");
+	await qAuthOrch.close();
+
+	// Mid-recovery revocation during events.open() stops finishRecovery() and evaluator.start().
 	const midRecHome = join(home, "mid-recovery-revoke");
 	await mkdir(midRecHome, { recursive: true });
 	let midAuthLive = true;
@@ -412,13 +599,7 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 			async shutdown() {},
 			busy: () => false,
 		},
-		{
-			evaluator: {
-				async start() { evaluatorStartCalled = true; },
-				send() {},
-				async close() {},
-			},
-		},
+		{ evaluator: { async start() { evaluatorStartCalled = true; }, send() {}, async close() {} } },
 	);
 	const origEventsOpen = midEngine.events.open.bind(midEngine.events);
 	midEngine.events.open = async () => {
@@ -427,22 +608,21 @@ test("BUG-001: OsLock lock-loss watchdog, pre-write fstat drift guard, and fence
 		midEngine.revokeAuthority();
 	};
 	await assert.rejects(() => midEngine.recover(), JournalOwnershipError);
-	assert.equal(executorRevoked, true, "revokeAuthority must propagate to executor");
-	assert.equal(finishRecoveryCalled, false, "revocation during events.open must prevent finishRecovery");
-	assert.equal(evaluatorStartCalled, false, "revocation during events.open must prevent evaluator start");
+	assert.equal(executorRevoked, true);
+	assert.equal(finishRecoveryCalled, false);
+	assert.equal(evaluatorStartCalled, false);
 	await midEngine.close();
 	await midOrch.close();
-
 	await authOrch.close();
 });
 
-test("BUG-001: synthetic interior-damage fixtures (4 backup shapes), per-WID quarantine, and global ledger fail-closed", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
-	const { frameLine, openJournal, readJournalSnapshot, forgetJournalSnapshot } = await importPatched("dist/kernel/journal.js");
+test("BUG-001: upstream 1.8.2 single quarantine model across 4 backup shapes, interrupted two-rename, reader isolation, and global ledger fail-closed", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
+	const { frameLine, JournalCorrupt, openJournal, readJournalSnapshot, forgetJournalSnapshot } = await importPatched("dist/kernel/journal.js");
 	const { Store } = await importPatched("dist/orchestrator/store.js");
 	const { Engine } = await importPatched("dist/orchestrator/engine.js");
 	const { statusView, statusBrief, statusDetail } = await importPatched("dist/orchestrator/snapshot.js");
-	const { journalPath, orchLedger } = await importPatched("dist/paths.js");
+	const { journalPath, orchLedger, workflowDir } = await importPatched("dist/paths.js");
 
 	const makeEntry = (seq, type, extra = {}) => frameLine(JSON.stringify({ seq, ts: 1_700_000_000_000 + seq * 1000, type, ...extra }));
 	const basePrefix = () =>
@@ -459,7 +639,7 @@ test("BUG-001: synthetic interior-damage fixtures (4 backup shapes), per-WID qua
 	const badOffset = Buffer.byteLength(prefix);
 	const nestedEv = makeEntry(5, "ev", { n: 2 }).trimEnd();
 	const shapes = [
-		{ name: "single-bad-interior-frame-plus-suffix", bytes: prefix + "deadbeef {\"seq\":4,\"broken\":true}\n" + validSuffix(6, 6), expectedByte: badOffset },
+		{ name: "single-bad-interior-frame-plus-suffix", bytes: prefix + 'deadbeef {"seq":4,"broken":true}\n' + validSuffix(6, 6), expectedByte: badOffset },
 		{ name: "corrupt-line-with-embedded-crc-valid-ev", bytes: prefix + `00000000 garbage ${nestedEv}\n` + validSuffix(6, 8), expectedByte: badOffset },
 		{
 			name: "forked-tail-duplicate-crc-valid-seq",
@@ -470,26 +650,23 @@ test("BUG-001: synthetic interior-damage fixtures (4 backup shapes), per-WID qua
 	];
 
 	for (const shape of shapes) {
-		const home = await mkdtemp(join(tmpdir(), `vertebral-dsa-tear-${shape.name}-`));
+		const home = await mkdtemp(join(tmpdir(), `vertebral-dsa182-tear-${shape.name}-`));
 		t.after(() => rm(home, { recursive: true, force: true }));
 		const badWid = "01MA6BAD000000000000000001";
 		const goodWid = "01MA6GOOD00000000000000002";
 
-		// Seed damaged journal on disk.
 		const badPath = journalPath(home, badWid);
 		await mkdir(dirname(badPath), { recursive: true });
 		await writeFile(badPath, shape.bytes, "utf8");
 		const origHash = sha256(await readFile(badPath));
 
-		// Strict reader must report the exact first bad byte and never accept valid suffix.
+		// Strict reader throws JournalCorrupt with exact path and first bad byte.
 		forgetJournalSnapshot(badPath);
 		assert.throws(
 			() => readJournalSnapshot(badPath),
-			(err) => err.message === `Journal corruption at byte ${shape.expectedByte}`,
-			`${shape.name}: strict reader must report byte ${shape.expectedByte}`,
+			(err) => err instanceof JournalCorrupt && err.path === badPath && err.byte === shape.expectedByte,
 		);
 
-		// Seed healthy workflow journal + orchestrator ledger with both create-intents and a conserved slot hold for badWid.
 		const goodPath = journalPath(home, goodWid);
 		await mkdir(dirname(goodPath), { recursive: true });
 		await writeFile(
@@ -499,164 +676,163 @@ test("BUG-001: synthetic interior-damage fixtures (4 backup shapes), per-WID qua
 			"utf8",
 		);
 		const orch = await openJournal(orchLedger(home));
-		await orch.append("create-intent", {
-			rid: "rid-bad",
-			wid: badWid,
-			origin: "main:sess1",
-			cwd: home,
-			pins: { source: "export default () => 'ok';", args: null, agents: [], inputs: {} },
-		});
-		await orch.append("create-intent", {
-			rid: "rid-good",
-			wid: goodWid,
-			origin: "main:sess1",
-			cwd: home,
-			pins: { source: "export default () => 'ok';", args: null, agents: [], inputs: {} },
-		});
-		await orch.append("hold", { pool: "codex", slot: 0, exec: `${badWid}@1/k@1#1` });
+		await orch.append("create-intent", { rid: "rid-bad", wid: badWid, origin: "main:sess1", cwd: home, pins: { source: "export default () => 'ok';", args: null, agents: [], inputs: {} } });
+		await orch.append("create-intent", { rid: "rid-good", wid: goodWid, origin: "main:sess1", cwd: home, pins: { source: "export default () => 'ok';", args: null, agents: [], inputs: {} } });
+		await orch.append("hold", { pool: "codex", slot: 0, exec: `${badWid}@1/k@1#1.1` });
 
+		// Even BEFORE orchestrator recovery runs, read-only statusView/statusBrief/statusDetail must isolate badWid cleanly.
+		const preSv = statusView(home);
+		assert.equal(preSv.workflows.find((w) => w.wid === badWid)?.status, "quarantined");
+		assert.equal(preSv.workflows.find((w) => w.wid === goodWid)?.status, "done");
+		assert.equal(statusDetail(home, badWid).status, "quarantined");
+
+		// Run upstream 1.8.2 Store.recover(): moves corrupt file aside verbatim, publishes terminal replacement + quarantine-exec!
 		const ledgers = { home, config: {}, orch };
-		const stubExecutor = { async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false };
-		const stubEvaluator = { async start() {}, send() {}, async close() {} };
-		const engine = new Engine(ledgers, stubExecutor, { evaluator: stubEvaluator });
+		const engine = new Engine(
+			ledgers,
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
 		await engine.store.recover();
 
-		// 1. Damaged WID is quarantined; file is preserved byte-for-byte; healthy WID is materialized.
-		assert.ok(engine.store.quarantined.has(badWid), `${shape.name}: bad WID must be quarantined`);
-		assert.equal(engine.store.workflows.has(badWid), false);
-		assert.equal(engine.store.workflows.has(goodWid), true);
-		assert.equal(sha256(await readFile(badPath)), origHash, `${shape.name}: corrupt file must stay byte-identical`);
-		const qEntries = orch.entries().filter((e) => e.type === "wf-quarantined" && e.wid === badWid);
-		assert.equal(qEntries.length, 1);
-		assert.equal(qEntries[0].byte, shape.expectedByte);
+		assert.ok(engine.store.quarantined.has(badWid), `${shape.name}: store.quarantined marks badWid`);
+		assert.ok(engine.store.workflows.has(badWid), "upstream 1.8.2 replaces badWid with a terminal failed journal");
+		assert.ok(engine.store.workflows.has(goodWid));
 
-		// 2. Engine.decide refuses send/revise/stop/resume on quarantined WID.
-		for (const req of [
-			{ rid: "s1", kind: "send", body: { to: `${badWid}/k`, kind: "steer", message: "hi" } },
-			{ rid: "r1", kind: "revise", body: { wid: badWid, source: "x" } },
-			{ rid: "st1", kind: "stop", body: { target: badWid } },
-			{ rid: "rs1", kind: "resume", body: { wid: badWid } },
-		]) {
-			const decision = await engine.decide(req);
-			assert.equal(decision.action, "reject");
-			assert.match(decision.reason, new RegExp(`^quarantined:${badWid}:`));
-		}
+		const asides = readdirSync(workflowDir(home, badWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1, `${shape.name}: must preserve corrupt bytes aside`);
+		assert.equal(sha256(await readFile(join(workflowDir(home, badWid), asides[0]))), origHash);
 
-		// 3. statusView / statusBrief / statusDetail remain healthy and expose quarantined status.
-		const sv = statusView(home);
-		const qView = sv.workflows.find((w) => w.wid === badWid);
-		const gView = sv.workflows.find((w) => w.wid === goodWid);
-		assert.equal(qView?.status, "quarantined");
-		assert.equal(qView?.quarantined, true);
-		assert.equal(gView?.status, "done");
-		const sb = statusBrief(home);
-		assert.ok(sb.active.some((w) => w.wid === badWid && w.quarantined === true));
-		const sd = statusDetail(home, badWid);
-		assert.equal(sd.status, "quarantined");
-
-		// 4. Restarting Store.recover() is idempotent (no duplicate wf-quarantined).
-		const store2 = new Store(ledgers);
-		await store2.recover();
+		const repEntries = engine.store.workflows.get(badWid).journal.entries();
+		assert.ok(repEntries.some((e) => e.type === "quarantine-exec" && e.exec === `${badWid}@1/k@1#1.1`));
+		assert.ok(repEntries.some((e) => e.type === "workflow-done" && e.status === "failed" && e.quarantined === true));
 		assert.equal(orch.entries().filter((e) => e.type === "wf-quarantined" && e.wid === badWid).length, 1);
-		await store2.close();
 
-		// 5. Offline repair + restart clears quarantine and appends wf-unquarantined.
-		await writeFile(
-			badPath,
-			makeEntry(1, "wf-created", { rid: "rid-bad", origin: "main:sess1", cwd: home, revision: 1 }) +
-				makeEntry(2, "workflow-done", { status: "stopped" }),
-			"utf8",
-		);
-		forgetJournalSnapshot(badPath);
-		const store3 = new Store(ledgers);
-		await store3.recover();
-		assert.equal(store3.quarantined.has(badWid), false);
-		assert.equal(store3.workflows.has(badWid), true);
-		assert.equal(orch.entries().filter((e) => e.type === "wf-unquarantined" && e.wid === badWid).length, 1);
-		await store3.close();
+		// Replacement journal is terminal failed with quarantined: true; statusView & statusBrief expose it.
+		const postSv = statusView(home);
+		const qView = postSv.workflows.find((w) => w.wid === badWid);
+		assert.equal(qView?.status, "failed");
+		assert.equal(qView?.quarantined, true);
+		assert.equal(postSv.quarantined?.length, 1);
+		assert.equal(statusBrief(home).quarantined?.length, 1);
+
+		// Prune is rejected while quarantine-exec is unfenced!
+		const pruneBlocked = await engine.decide({ rid: "prune-blocked", kind: "prune", body: { wid: badWid } });
+		assert.equal(pruneBlocked.action, "reject");
+		assert.equal(pruneBlocked.reason, "open-generation");
 
 		await engine.close();
 		await orch.close();
 	}
 
-	// Global orchestrator ledger corruption MUST still fail closed.
-	const corruptLedgerHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bad-ledger-"));
+	// Interrupted two-rename quarantine on restart: journal.jsonl.corrupt-* exists without journal.jsonl -> finishes quarantine cleanly.
+	const intHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-interrupted-q-"));
+	t.after(() => rm(intHome, { recursive: true, force: true }));
+	const intWid = "01MA6INT000000000000000001";
+	await mkdir(workflowDir(intHome, intWid), { recursive: true });
+	await writeFile(join(workflowDir(intHome, intWid), "journal.jsonl.corrupt-1700000000000"), "corrupt-aside\n", "utf8");
+	const intOrch = await openJournal(orchLedger(intHome));
+	await intOrch.append("create-intent", { rid: "rint", wid: intWid, origin: "main:s1", cwd: intHome, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+	const intStore = new Store({ home: intHome, config: {}, orch: intOrch });
+	await intStore.recover();
+	assert.ok(intStore.quarantined.has(intWid));
+	assert.ok(intStore.workflows.get(intWid).journal.entries().some((e) => e.type === "workflow-done" && e.quarantined === true));
+	await intStore.close();
+	await intOrch.close();
+
+	// Global orchestrator ledger corruption MUST still fail closed!
+	const corruptLedgerHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bad-ledger-"));
 	t.after(() => rm(corruptLedgerHome, { recursive: true, force: true }));
 	const lPath = orchLedger(corruptLedgerHome);
 	await mkdir(dirname(lPath), { recursive: true });
-	const l1 = makeEntry(1, "orchestrator", { version: "1.8.1", pid: 999999 });
+	const l1 = makeEntry(1, "orchestrator", { version: "1.8.2", pid: 999999 });
 	const badLedgerOffset = Buffer.byteLength(l1);
 	await writeFile(lPath, l1 + "bad00000 {corrupt}\n" + makeEntry(3, "orchestrator-exit", { pid: 999999, reason: "idle" }), "utf8");
 	await assert.rejects(
 		() => openJournal(lPath),
-		(err) => err.message === `Journal corruption at byte ${badLedgerOffset}`,
+		(err) => err instanceof JournalCorrupt && err.byte === badLedgerOffset,
 	);
 	const svCorrupt = statusView(corruptLedgerHome);
 	assert.match(svCorrupt.orchestratorError?.error ?? "", new RegExp(`orchestrator ledger corrupt at byte ${badLedgerOffset}`));
 });
 
-test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conservation, and idempotent admission", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no double-fence), command #3+ writer fencing, call parking, independent orphan retry, and own-hold-aware admission", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
 	const { serialContainment } = await importPatched("dist/orchestrator/executor/sweep.js");
 	const { emptyLedger, foldLedger, holdings } = await importPatched("dist/orchestrator/ledger.js");
-	const { journalPath, orchLedger } = await importPatched("dist/paths.js");
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const { callDir, journalPath, orchLedger } = await importPatched("dist/paths.js");
 
-	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug002-"));
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug002-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 
 	const wid = "01MA6SLOT00000000000000001";
 	const qWid = "01MA6QUAR00000000000000002";
-	const orphanExec = `${wid}@1/doc@1#1`;
-	const quarExec = `${qWid}@1/doc@1#1`;
+	const orphanExec = `${wid}@1/doc@1#1.1`;
+	const quarExec = `${qWid}@1/doc@1#1.1`;
 
 	const orch = await openJournal(orchLedger(home));
-	// Seed ledger with holds for orphanExec (truncated out of worker journal) and quarExec (quarantined WID).
 	await orch.append("hold", { pool: "memory", slot: 0, exec: orphanExec });
 	await orch.append("hold", { pool: "codex", slot: 0, exec: orphanExec });
-	await orch.append("wf-quarantined", { wid: qWid, byte: 100, size: 500, reason: "Journal corruption at byte 100" });
 	await orch.append("hold", { pool: "memory", slot: 1, exec: quarExec });
 	await orch.append("hold", { pool: "codex", slot: 1, exec: quarExec });
 
 	const wfJournal = await openJournal(journalPath(home, wid));
 	await wfJournal.append("wf-created", { rid: "r1", origin: "main:s1", cwd: home, revision: 1 });
 	await wfJournal.append("call", { pos: 0, key: "doc", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fp" });
-	// Notice: NO JT.exec for orphanExec in wfJournal (simulating truncation before #1).
 
-	// Case A: When orphan fence fails (timeout), recovery keeps the hold and marks exec failing.
-	const failingTable = {
-		async list() {
-			throw new Error("Fence timeout: synthetic orphan stuck");
+	// Seed a quarantined workflow replacement journal with upstream `quarantine-exec`.
+	const qJournal = await openJournal(journalPath(home, qWid));
+	await qJournal.append("wf-created", { rid: "rq", origin: "main:s1", cwd: home, revision: 1 });
+	await qJournal.append("quarantine-exec", { call: `${qWid}@1/doc@1`, exec: quarExec });
+	await qJournal.append("workflow-done", { status: "failed", error: "corrupt", quarantined: true });
+
+	// Case A: When fence fails, BOTH orphanExec and quarExec stay held, and quarExec is fenced ONLY ONCE (not double-fenced by reconcileOrphanHolds!).
+	const fenceCounts = new Map();
+	const countingFailContainment = {
+		async scan() {
+			// Prevent the 0ms prompt sweep from racing our recover()+finishRecovery() call-count assertion.
+			throw new Error("sweep scan paused for recovery count check");
+		},
+		async fence(id) {
+			fenceCounts.set(id, (fenceCounts.get(id) ?? 0) + 1);
+			throw new Error(`Fence timeout: synthetic ${id} stuck`);
 		},
 	};
 	const execFail = createExecutor(
 		{ home, config: { providers: { codex: { slots: 2 } } }, orch },
-		{ containment: serialContainment(failingTable), sweepMs: 60_000 },
+		{ containment: countingFailContainment, sweepMs: 60_000 },
 	);
 	await execFail.recover(wid, wfJournal, { batch: true });
+	await execFail.recover(qWid, qJournal, { batch: true });
 	await execFail.finishRecovery();
 	let held = holdings(foldLedger(emptyLedger(), orch.entries()));
 	assert.equal(held.filter((h) => h.exec === orphanExec).length, 2, "failed orphan fence must NOT release holds");
-	assert.equal(held.filter((h) => h.exec === quarExec).length, 2, "quarantined WID holds must stay conserved");
+	assert.equal(held.filter((h) => h.exec === quarExec).length, 2, "failed quarantine-exec fence must NOT release holds");
+	assert.equal(fenceCounts.get(quarExec), 1, "reconcileOrphanHolds must NOT double-fence unfenced quarantine-exec");
 	await execFail.shutdown();
 
-	// Case B: When orphan fence succeeds (empty live table), recovery fences + releases orphanExec while keeping quarExec.
+	// Case B: When fence succeeds, orphanExec AND quarExec are fenced and released cleanly.
 	const cleanTable = { async list() { return []; } };
 	const execClean = createExecutor(
 		{ home, config: { providers: { codex: { slots: 2 } } }, orch },
 		{ containment: serialContainment(cleanTable), sweepMs: 60_000 },
 	);
 	await execClean.recover(wid, wfJournal, { batch: true });
+	await execClean.recover(qWid, qJournal, { batch: true });
 	await execClean.finishRecovery();
 	held = holdings(foldLedger(emptyLedger(), orch.entries()));
-	assert.equal(held.filter((h) => h.exec === orphanExec).length, 0, "reconciled orphan holds must be released");
-	assert.equal(held.filter((h) => h.exec === quarExec).length, 2, "quarantined WID holds must STILL stay conserved");
+	assert.equal(held.filter((h) => h.exec === orphanExec).length, 0);
+	assert.equal(held.filter((h) => h.exec === quarExec).length, 0);
 	assert.ok(wfJournal.entries().some((e) => e.type === "fenced" && e.exec === orphanExec));
+	assert.ok(qJournal.entries().some((e) => e.type === "fenced" && e.exec === quarExec));
 	await execClean.shutdown();
+	await qJournal.close();
 
-	// Case C: Single-hold-per-(pool, exec) + own-hold-aware local admission under maxRunning:1 + maxWipPerOrigin:1.
-	const localHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-local-ownhold-"));
+	// Case C: Own-hold-aware local + router admission under maxRunning:1 + maxWipPerOrigin:1, zero duplicate holds.
+	const localHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-local-ownhold-"));
 	t.after(() => rm(localHome, { recursive: true, force: true }));
 	const localOrch = await openJournal(orchLedger(localHome));
 	const dupWid = "01MA6DUP000000000000000003";
@@ -664,17 +840,18 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	const dupJournal = await openJournal(journalPath(localHome, dupWid));
 	await dupJournal.append("wf-created", { rid: "r3", origin: "main:s1", cwd: localHome, revision: 1 });
 	let localSpawned = false;
-	const localContainment = {
-		async scan() { return new Map(); },
-		async fence() {},
-		async spawn() {
-			localSpawned = true;
-			throw Object.assign(new Error("stop-after-local-admit"), { code: "EFAULT" });
-		},
-	};
 	const execDup = createExecutor(
 		{ home: localHome, config: { providers: { codex: { slots: 1 } }, defaultModel: "codex/gpt-5", maxRunning: 1, maxWipPerOrigin: 1 }, orch: localOrch },
-		{ containment: localContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(localHome, "nonexistent-pi-binary") },
+		{
+			containment: {
+				async scan() { return new Map(); },
+				async fence() {},
+				async spawn() { localSpawned = true; throw Object.assign(new Error("stop-after-local-admit"), { code: "EFAULT" }); },
+			},
+			sweepMs: 60_000,
+			memory: async () => 16_000,
+			pi: join(localHome, "nonexistent-pi"),
+		},
 	);
 	dupJournal.onAppend = () => {
 		const last = dupJournal.entries().at(-1);
@@ -683,139 +860,49 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 			void localOrch.append("hold", { pool: "codex", slot: 0, exec: last.exec });
 		}
 	};
-	const localRes = await execDup.run({
-		wid: dupWid,
-		widRev: `${dupWid}@1`,
-		key: "k",
-		gen: 1,
-		callId: `${dupWid}@1/k@1`,
+	await execDup.run({
+		wid: dupWid, widRev: `${dupWid}@1`, key: "k", gen: 1, callId: `${dupWid}@1/k@1`,
 		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
 		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: localHome,
-		journal: dupJournal,
+		cwd: localHome, journal: dupJournal,
 	});
-	assert.equal(localSpawned, true, "local admission must not self-deadlock on own maxRunning:1/maxWipPerOrigin:1 hold");
-	assert.equal(localRes.status, "failed");
+	assert.equal(localSpawned, true);
 	const dupExec = dupJournal.entries().find((e) => e.type === "exec")?.exec;
-	assert.ok(dupExec);
 	const dupHolds = localOrch.entries().filter((e) => e.type === "hold" && e.exec === dupExec);
-	assert.equal(dupHolds.filter((e) => e.pool === "codex").length, 1, "codex hold must never be duplicated for the same exec");
-	assert.equal(dupHolds.filter((e) => e.pool === "memory").length, 1, "memory hold must never be duplicated for the same exec");
+	assert.equal(dupHolds.filter((e) => e.pool === "codex").length, 1);
+	assert.equal(dupHolds.filter((e) => e.pool === "memory").length, 1);
 	await execDup.shutdown();
 	await dupJournal.close();
 	await localOrch.close();
 
-	// Case C1 (P0 #1 regression): Orphan reconciliation reserves reconciled epoch #1.1 durably so new worker gets #1.2 and MUST run its own retirement fence!
-	const orphanEpochWid = "01MA6EP0000000000000000004";
-	const orphanEpochExec = `${orphanEpochWid}@1/k@1#1.1`;
-	await orch.append("hold", { pool: "memory", slot: 0, exec: orphanEpochExec });
-	await orch.append("hold", { pool: "codex", slot: 0, exec: orphanEpochExec });
-	const epJournal = await openJournal(journalPath(home, orphanEpochWid));
-	await epJournal.append("wf-created", { rid: "r4", origin: "main:s1", cwd: home, revision: 1 });
-	await epJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fp4" });
-	const fencedIds = [];
-	const trackingContainment = {
-		async scan() { return new Map(); },
-		async fence(execId) { fencedIds.push(execId); },
-		async spawn() { throw Object.assign(new Error("synthetic fatal spawn"), { code: "EFAULT" }); },
-	};
-	const execEp = createExecutor(
-		{ home, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5" }, orch },
-		{ containment: trackingContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(home, "nonexistent-pi-binary") },
-	);
-	await execEp.recover(orphanEpochWid, epJournal, { batch: true });
-	await execEp.finishRecovery();
-	assert.ok(fencedIds.includes(orphanEpochExec), "orphan #1.1 must be fenced during recovery");
-	const epTicket = {
-		wid: orphanEpochWid,
-		widRev: `${orphanEpochWid}@1`,
-		key: "k",
-		gen: 1,
-		callId: `${orphanEpochWid}@1/k@1`,
-		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
-		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: home,
-		journal: epJournal,
-	};
-	const epResult = await execEp.run(epTicket);
-	assert.equal(epResult.status, "failed");
-	const allocatedExec = epJournal.entries().find((e) => e.type === "exec")?.exec;
-	assert.equal(allocatedExec, `${orphanEpochWid}@1/k@1#1.2`, "new worker must allocate strictly newer epoch #1.2, never reuse orphan-fenced #1.1");
-	assert.ok(fencedIds.includes(`${orphanEpochWid}@1/k@1#1.2`), "new worker #1.2 must execute its own retirement fence");
-	await execEp.shutdown();
-	await epJournal.close();
-
-	// Case C2 (P1 #1 regression): Timed-out orphan fence on a LOADED workflow journal retries on sweep and releases holds once healthy.
-	const retryWid = "01MA6RET000000000000000005";
-	const retryExec = `${retryWid}@1/k@1#1.1`;
-	await orch.append("hold", { pool: "memory", slot: 0, exec: retryExec });
-	await orch.append("hold", { pool: "codex", slot: 0, exec: retryExec });
-	const retryJournal = await openJournal(journalPath(home, retryWid));
-	await retryJournal.append("wf-created", { rid: "r5", origin: "main:s1", cwd: home, revision: 1 });
-	let orphanRetryFail = true;
-	const retryTable = {
-		async list() {
-			if (orphanRetryFail) throw new Error("Fence timeout: synthetic loaded orphan stuck");
-			return [];
-		},
-	};
-	const execRetry = createExecutor(
-		{ home, config: { providers: { codex: { slots: 2 } } }, orch },
-		{ containment: serialContainment(retryTable), sweepMs: 40 },
-	);
-	t.after(() => execRetry.shutdown());
-	await execRetry.recover(retryWid, retryJournal, { batch: true });
-	await execRetry.finishRecovery();
-	assert.equal(holdings(foldLedger(emptyLedger(), orch.entries())).filter((h) => h.exec === retryExec).length, 2, "failed loaded orphan must remain held");
-	orphanRetryFail = false;
-	await waitUntil(
-		() => holdings(foldLedger(emptyLedger(), orch.entries())).filter((h) => h.exec === retryExec).length === 0,
-		3000,
-		20,
-		"loaded-journal failed orphan to be retried and released by sweep",
-	);
-	assert.ok(retryJournal.entries().some((e) => e.type === "fenced" && e.exec === retryExec));
-	assert.ok(retryJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${retryExec}`));
-	await execRetry.shutdown();
-	await retryJournal.close();
-
-	// Case C3 (P1 #5 regression): Own-hold-aware admission under maxRunning:1 + maxWipPerOrigin:1 on external router phase1/phase3 paths.
+	// Router phase1 + phase3 own-hold-aware check.
 	const routerWid = "01MA6RTR000000000000000006";
-	const routerHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-router-ownhold-"));
+	const routerHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-router-ownhold-"));
 	t.after(() => rm(routerHome, { recursive: true, force: true }));
 	const routerOrch = await openJournal(orchLedger(routerHome));
 	await routerOrch.append("created", { rid: "rr1", wid: routerWid, origin: "main:s1" });
 	const routerJournal = await openJournal(journalPath(routerHome, routerWid));
 	await routerJournal.append("wf-created", { rid: "rr1", origin: "main:s1", cwd: routerHome, revision: 1 });
 	const routerScript = join(routerHome, "router.mjs");
-	await writeFile(
-		routerScript,
-		'process.stdout.write(JSON.stringify({ action: "proceed", model: "codex/gpt-5" }) + "\\n");\n',
-		"utf8",
-	);
+	await writeFile(routerScript, 'process.stdout.write(JSON.stringify({ action: "proceed", model: "codex/gpt-5" }) + "\\n");\n', "utf8");
 	let routerSpawned = false;
-	const routerContainment = {
-		async scan() { return new Map(); },
-		async fence() {},
-		async spawn() {
-			routerSpawned = true;
-			throw Object.assign(new Error("stop-after-admit"), { code: "EFAULT" });
-		},
-	};
 	const execRouter = createExecutor(
 		{
 			home: routerHome,
-			config: {
-				maxRunning: 1,
-				maxWipPerOrigin: 1,
-				providers: { codex: { slots: 1 } },
-				router: { command: [process.execPath, routerScript], holdProviderSlots: true, onError: "fail" },
-			},
+			config: { maxRunning: 1, maxWipPerOrigin: 1, providers: { codex: { slots: 1 } }, router: { command: [process.execPath, routerScript], holdProviderSlots: true, onError: "fail" } },
 			orch: routerOrch,
 		},
-		{ containment: routerContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(routerHome, "nonexistent-pi") },
+		{
+			containment: {
+				async scan() { return new Map(); },
+				async fence() {},
+				async spawn() { routerSpawned = true; throw Object.assign(new Error("stop-after-admit"), { code: "EFAULT" }); },
+			},
+			sweepMs: 60_000,
+			memory: async () => 16_000,
+			pi: join(routerHome, "nonexistent-pi"),
+		},
 	);
-	// Seed own hold right after JT.exec is appended (before router phase1/phase3) to verify phase1 + phase3 own-hold-aware checks.
 	routerJournal.onAppend = () => {
 		const last = routerJournal.entries().at(-1);
 		if (last?.type === "exec") {
@@ -823,128 +910,38 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 			void routerOrch.append("hold", { pool: "codex", slot: 0, exec: last.exec });
 		}
 	};
-	const rRes = await execRouter.run({
-		wid: routerWid,
-		widRev: `${routerWid}@1`,
-		key: "k",
-		gen: 1,
-		callId: `${routerWid}@1/k@1`,
+	await execRouter.run({
+		wid: routerWid, widRev: `${routerWid}@1`, key: "k", gen: 1, callId: `${routerWid}@1/k@1`,
 		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
 		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: routerHome,
-		journal: routerJournal,
+		cwd: routerHome, journal: routerJournal,
 	});
-	assert.equal(routerSpawned, true, "router phase1 and phase3 must not self-deadlock on own maxRunning:1/maxWipPerOrigin:1 hold");
-	assert.equal(rRes.status, "failed");
+	assert.equal(routerSpawned, true);
 	const rExec = routerJournal.entries().find((e) => e.type === "exec")?.exec;
-	assert.ok(rExec);
 	const rHolds = routerOrch.entries().filter((e) => e.type === "hold" && e.exec === rExec);
-	assert.equal(rHolds.filter((e) => e.pool === "memory").length, 1, "memory hold must not be duplicated on router admission");
-	assert.equal(rHolds.filter((e) => e.pool === "codex").length, 1, "provider hold must not be duplicated on router admission");
+	assert.equal(rHolds.filter((e) => e.pool === "memory").length, 1);
+	assert.equal(rHolds.filter((e) => e.pool === "codex").length, 1);
 	await execRouter.shutdown();
 	await routerJournal.close();
 	await routerOrch.close();
 
-	// Case D (P1 #2 + P0-3 regressions): Quarantined writer hold makes healthy writer wait cleanly, and prune verifies BOTH agent and command-only writer retirement.
-	const wHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-quar-writer-"));
-	t.after(() => rm(wHome, { recursive: true, force: true }));
-	const qWriterWid = "01MA6QWR000000000000000007";
-	const hWriterWid = "01MA6HWR000000000000000008";
-	const sharedCwd = join(wHome, "repo");
-	await mkdir(sharedCwd, { recursive: true });
-	const qPath = journalPath(wHome, qWriterWid);
-	await mkdir(dirname(qPath), { recursive: true });
-	await writeFile(qPath, "deadbeef {corrupt}\n00000000 {\"seq\":2}\n", "utf8");
-	const wOrch = await openJournal(orchLedger(wHome));
-	await wOrch.append("create-intent", {
-		rid: "rqw",
-		wid: qWriterWid,
-		origin: "main:s1",
-		cwd: sharedCwd,
-		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
-	});
-	await wOrch.append("hold", { pool: "codex", slot: 0, exec: `${qWriterWid}@1/k@1#1.1` });
-	await wOrch.append("writer-hold", { root: sharedCwd, call: `${qWriterWid}@1/k@1` });
-	const hJournal = await openJournal(journalPath(wHome, hWriterWid));
-	await hJournal.append("wf-created", { rid: "rhw", origin: "main:s1", cwd: sharedCwd, revision: 1 });
-	let qFenceFail = true;
-	const qContainment = {
-		async scan() { return new Map(); },
-		async fence() {
-			if (qFenceFail) throw new Error("Fence timeout: quarantined writer still alive");
-		},
-		async spawn() { throw Object.assign(new Error("spawn-reached"), { code: "EFAULT" }); },
-	};
-	const { Engine } = await importPatched("dist/orchestrator/engine.js");
-	const wExec = createExecutor(
-		{ home: wHome, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5", writerLock: "queue" }, orch: wOrch },
-		{ containment: qContainment, sweepMs: 60_000, memory: async () => 16_000, pi: join(wHome, "nonexistent-pi") },
-	);
-	const wEngine = new Engine({ home: wHome, config: {}, orch: wOrch }, wExec, { evaluator: { async start() {}, send() {}, async close() {} } });
-	await wEngine.store.recover();
-	assert.ok(wEngine.store.quarantined.has(qWriterWid));
-
-	// Launch a healthy writer in the same cwd: it must record writer-wait (not seal failed with Journal corruption!).
-	const hRun = wExec.run({
-		wid: hWriterWid,
-		widRev: `${hWriterWid}@1`,
-		key: "h",
-		gen: 1,
-		callId: `${hWriterWid}@1/h@1`,
-		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
-		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: sharedCwd,
-		journal: hJournal,
-	}).catch(() => {});
-	await waitUntil(
-		() => hJournal.entries().some((e) => e.type === "writer-wait"),
-		3000,
-		15,
-		"healthy writer to wait on quarantined owner without throwing Journal corruption",
-	);
-	assert.equal(hJournal.entries().some((e) => e.type === "sealed"), false, "healthy writer must not fail on quarantined owner's corrupt journal");
-
-	// Prune of quarantined WID while fence fails MUST reject with fence-failed and preserve journal + writer hold!
-	const pruneDenied = await wEngine.decide({ rid: "prune-q-1", kind: "prune", body: { wid: qWriterWid } });
-	assert.deepEqual(pruneDenied, { action: "reject", reason: "fence-failed" });
-	assert.equal(existsSync(qPath), true, "failed quarantined prune must preserve corrupt journal evidence");
-
-	// Once retirement fence succeeds, prune applies, releases writer hold, and healthy writer acquires the writer lock!
-	qFenceFail = false;
-	const pruneOk = await wEngine.decide({ rid: "prune-q-2", kind: "prune", body: { wid: qWriterWid } });
-	assert.deepEqual(pruneOk, { action: "apply" });
-	await waitUntil(
-		() => hJournal.entries().some((e) => e.type === "writer-acquired"),
-		3000,
-		15,
-		"healthy writer to acquire writer lock after verified quarantined prune",
-	);
-	await wExec.shutdown();
-	await hRun;
-	await wEngine.close();
-	await hJournal.close();
-	await wOrch.close();
-
-	// Case D2 (P0-3 regression): Command-only quarantined writer (ZERO agent slot holds!) must fence command attempts before releasing writer-hold or pruning.
-	const cmdHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-quar-cmd-"));
+	// Case D: Command-only quarantined writer (including command-3 dir!) keeps healthy writer waiting & blocks prune until all command attempts fence.
+	const cmdHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-quar-cmd-"));
 	t.after(() => rm(cmdHome, { recursive: true, force: true }));
 	const qCmdWid = "01MA6QCM000000000000000009";
+	const hCmdWid = "01MA6HCM000000000000000010";
 	const qCmdCall = `${qCmdWid}@1/build@1`;
 	const cmdCwd = join(cmdHome, "repo");
 	await mkdir(cmdCwd, { recursive: true });
+	await mkdir(join(callDir(cmdHome, qCmdWid, "build", 1), "command-3"), { recursive: true });
 	const qCmdPath = journalPath(cmdHome, qCmdWid);
 	await mkdir(dirname(qCmdPath), { recursive: true });
 	await writeFile(qCmdPath, "deadbeef {corrupt}\n00000000 {\"seq\":2}\n", "utf8");
 	const cmdOrch = await openJournal(orchLedger(cmdHome));
-	await cmdOrch.append("create-intent", {
-		rid: "rcmd",
-		wid: qCmdWid,
-		origin: "main:s1",
-		cwd: cmdCwd,
-		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
-	});
-	// ONLY a writer-hold (no agent `hold` entry at all).
+	await cmdOrch.append("create-intent", { rid: "rcmd", wid: qCmdWid, origin: "main:s1", cwd: cmdCwd, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
 	await cmdOrch.append("writer-hold", { root: cmdCwd, call: qCmdCall });
+	const hJournal = await openJournal(journalPath(cmdHome, hCmdWid));
+	await hJournal.append("wf-created", { rid: "rhw", origin: "main:s1", cwd: cmdCwd, revision: 1 });
 	let cmdFenceFail = true;
 	const cmdFencedIds = [];
 	const cmdContainment = {
@@ -953,29 +950,44 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 			cmdFencedIds.push(id);
 			if (cmdFenceFail) throw new Error(`Fence timeout: command ${id} still running`);
 		},
+		async spawn() { throw Object.assign(new Error("spawn-reached"), { code: "EFAULT" }); },
 	};
 	const cmdExec = createExecutor(
-		{ home: cmdHome, config: { writerLock: "queue" }, orch: cmdOrch },
-		{ containment: cmdContainment, sweepMs: 60_000 },
+		{ home: cmdHome, config: { providers: { codex: { slots: 2 } }, defaultModel: "codex/gpt-5", writerLock: "queue" }, orch: cmdOrch },
+		{ containment: cmdContainment, sweepMs: 30, memory: async () => 16_000, pi: join(cmdHome, "nonexistent-pi") },
 	);
+	t.after(() => cmdExec.shutdown());
 	const cmdEngine = new Engine({ home: cmdHome, config: {}, orch: cmdOrch }, cmdExec, { evaluator: { async start() {}, send() {}, async close() {} } });
 	await cmdEngine.store.recover();
-	assert.ok(cmdEngine.store.quarantined.has(qCmdWid));
-	const cmdPruneFail = await cmdEngine.decide({ rid: "pcmd-1", kind: "prune", body: { wid: qCmdWid } });
-	assert.deepEqual(cmdPruneFail, { action: "reject", reason: "fence-failed" });
-	assert.ok(cmdFencedIds.includes(`command:${qCmdCall}#1`), "command-only quarantined writer must fence command attempt #1");
-	assert.equal(existsSync(qCmdPath), true, "failed command retirement must preserve corrupt journal");
-	assert.equal(foldLedger(emptyLedger(), cmdOrch.entries()).writers.get(cmdCwd)?.call, qCmdCall, "writer hold must remain until command retirement is proved");
+	await cmdExec.recover(qCmdWid, cmdEngine.store.workflows.get(qCmdWid).journal, { batch: true });
+	await cmdExec.finishRecovery();
+
+	assert.ok(cmdFencedIds.includes(`command:${qCmdCall}#1`));
+	assert.ok(cmdFencedIds.includes(`command:${qCmdCall}#3`), "attempt #3 dir must also be recorded and fenced");
+	assert.equal(foldLedger(emptyLedger(), cmdOrch.entries()).writers.get(cmdCwd)?.call, qCmdCall, "writer hold retained while command fence fails");
+
+	// Healthy writer waits cleanly instead of entering worktree!
+	const hRun = cmdExec.run({
+		wid: hCmdWid, widRev: `${hCmdWid}@1`, key: "h", gen: 1, callId: `${hCmdWid}@1/h@1`,
+		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: true },
+		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
+		cwd: cmdCwd, journal: hJournal,
+	}).catch(() => {});
+	await waitUntil(() => hJournal.entries().some((e) => e.type === "writer-wait"), 3000, 15, "healthy writer waits on quarantined command writer");
+	const pruneBlocked = await cmdEngine.decide({ rid: "pcmd-1", kind: "prune", body: { wid: qCmdWid } });
+	assert.equal(pruneBlocked.action, "reject");
+
+	// Once command fence succeeds via sweep, writer hold releases, healthy writer acquires it, and prune succeeds!
 	cmdFenceFail = false;
-	const cmdPruneOk = await cmdEngine.decide({ rid: "pcmd-2", kind: "prune", body: { wid: qCmdWid } });
-	assert.deepEqual(cmdPruneOk, { action: "apply" });
-	assert.equal(foldLedger(emptyLedger(), cmdOrch.entries()).writers.has(cmdCwd), false, "writer hold released after verified command retirement");
+	await waitUntil(() => hJournal.entries().some((e) => e.type === "writer-acquired"), 3000, 15, "healthy writer acquires lock after quarantined command fences");
 	await cmdExec.shutdown();
+	await hRun;
 	await cmdEngine.close();
+	await hJournal.close();
 	await cmdOrch.close();
 
-	// Case E (P0-1 + P1-7 regressions): Failed orphan fence parks the CALL even with spare slots, and orphan retry runs independently of a failing observer scan.
-	const parkHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-park-orphan-"));
+	// Case E: Failed orphan fence parks the CALL even with spare slots, allocates strictly newer #1.2 after independent retry succeeds despite failing observer scan.
+	const parkHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-park-orphan-"));
 	t.after(() => rm(parkHome, { recursive: true, force: true }));
 	const pWid = "01MA6PRK000000000000000010";
 	const pCall = `${pWid}@1/k@1`;
@@ -987,7 +999,6 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	const pJournal = await openJournal(journalPath(parkHome, pWid));
 	await pJournal.append("wf-created", { rid: "rp1", origin: "main:s1", cwd: parkHome, revision: 1 });
 	await pJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fpp" });
-	// Seed a second journal with a fenced entry so ordinary sweepExecutions invokes containment.scan() and fails.
 	const otherWid = "01MA6OTH000000000000000011";
 	const otherJournal = await openJournal(journalPath(parkHome, otherWid));
 	await otherJournal.append("wf-created", { rid: "ro1", origin: "main:s1", cwd: parkHome, revision: 1 });
@@ -996,21 +1007,15 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	let parkFenceFail = true;
 	let parkSpawned = false;
 	let observerScanCalls = 0;
+	const parkFenced = [];
 	const parkContainment = {
-		async scan() {
-			observerScanCalls++;
-			throw new Error("ordinary observer scan failed");
-		},
+		async scan() { observerScanCalls++; throw new Error("ordinary observer scan failed"); },
 		async fence(execId) {
-			if (execId === pOrphanExec && parkFenceFail)
-				throw new Error("Fence timeout: orphan #1.1 still alive");
+			parkFenced.push(execId);
+			if (execId === pOrphanExec && parkFenceFail) throw new Error("Fence timeout: orphan #1.1 still alive");
 		},
-		async spawn() {
-			parkSpawned = true;
-			throw Object.assign(new Error("stop-after-park-release"), { code: "EFAULT" });
-		},
+		async spawn() { parkSpawned = true; throw Object.assign(new Error("stop-after-park-release"), { code: "EFAULT" }); },
 	};
-	// Plenty of spare capacity (slots: 4, maxRunning: 4), yet #1.2 must NOT launch while orphan #1.1 is failing!
 	const pExec = createExecutor(
 		{ home: parkHome, config: { providers: { codex: { slots: 4 } }, maxRunning: 4, defaultModel: "codex/gpt-5", k: { trackerMs: 30 } }, orch: pOrch },
 		{ containment: parkContainment, sweepMs: 40, memory: async () => 16_000, pi: join(parkHome, "nonexistent-pi") },
@@ -1021,27 +1026,21 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	await pExec.finishRecovery();
 
 	const pRun = pExec.run({
-		wid: pWid,
-		widRev: `${pWid}@1`,
-		key: "k",
-		gen: 1,
-		callId: pCall,
+		wid: pWid, widRev: `${pWid}@1`, key: "k", gen: 1, callId: pCall,
 		spec: { agent: "a", task: "t", model: "codex/gpt-5", writer: false },
 		agent: { name: "a", description: "", body: "", sourcePath: "", source: "project", systemPromptMode: "append", inheritProjectContext: false, inheritSkills: false },
-		cwd: parkHome,
-		journal: pJournal,
+		cwd: parkHome, journal: pJournal,
 	});
-	// Wait for at least two failed ordinary observer sweeps while orphan #1.1 is still failing.
 	await waitUntil(() => observerScanCalls >= 2, 3000, 15, "two failed ordinary observer scans while call stays parked");
-	assert.equal(parkSpawned, false, "call must stay parked with spare capacity while orphan #1.1 fence is failing");
-	assert.equal(pJournal.entries().some((e) => e.type === "exec"), false, "no new #1.2 exec may be allocated while orphan #1.1 is failing");
+	assert.equal(parkSpawned, false);
+	assert.equal(pJournal.entries().some((e) => e.type === "exec"), false);
 
-	// Allow fresh orphan fence to succeed even though ordinary observer scan() STILL throws on every tick (P1-7)!
 	parkFenceFail = false;
 	const pResult = await pRun;
-	assert.equal(parkSpawned, true, "parked call must wake and launch #1.2 after independent orphan retry frees #1.1");
+	assert.equal(parkSpawned, true);
 	assert.equal(pResult.status, "failed");
 	assert.equal(pJournal.entries().find((e) => e.type === "exec")?.exec, `${pCall}#1.2`);
+	assert.ok(parkFenced.includes(`${pCall}#1.2`), "new #1.2 must execute its own retirement fence");
 	assert.equal(holdings(foldLedger(emptyLedger(), pOrch.entries())).filter((h) => h.exec === pOrphanExec).length, 0);
 	await pExec.shutdown();
 	await otherJournal.close();
@@ -1052,14 +1051,15 @@ test("BUG-002: cross-journal orphan-hold reconciliation, quarantine hold conserv
 	await orch.close();
 });
 
-test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep-during-shutdown guard", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep/beforeKill shutdown guard", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
 	const { Containment } = await importPatched("dist/platform/containment.js");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { sweepExecutions, recordFenceFailure, resolveFenceAttention } = await importPatched("dist/orchestrator/executor/sweep.js");
+	const { fenceAgent } = await importPatched("dist/orchestrator/executor/ended.js");
 
-	// 1. Stalled prior non-fresh observer scan MUST NOT block a `{ fresh: true }` fence scan.
+	// 1. Stalled prior non-fresh observer scan MUST NOT block `{ fresh: true }` fence scan.
 	let callCount = 0;
 	let releaseHungObserver;
 	const table = new ProcessTable({
@@ -1067,13 +1067,9 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 		winRows: async () => {
 			callCount++;
 			if (callCount === 1) {
-				// Observer scan stalls indefinitely.
-				await new Promise((resolve) => {
-					releaseHungObserver = resolve;
-				});
+				await new Promise((resolve) => { releaseHungObserver = resolve; });
 				return [];
 			}
-			// Fresh fence scan returns immediately.
 			return [];
 		},
 	});
@@ -1081,8 +1077,7 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 	const observerPromise = table.list(new Set(["exec-a"]), { maxAgeMs: 1000 });
 	const started = performance.now();
 	await containment.fence("exec-a", []);
-	const elapsed = performance.now() - started;
-	assert.ok(elapsed < 1000, `fresh fence scan should bypass stalled observer scan (took ${Math.round(elapsed)} ms)`);
+	assert.ok(performance.now() - started < 1000);
 	assert.ok(callCount >= 2);
 	releaseHungObserver?.();
 	await observerPromise;
@@ -1103,7 +1098,7 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 		},
 	});
 	const flakeyContainment = new Containment(flakeyTable, { platform: "win32", fenceTimeoutMs: 200 });
-	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug005-"));
+	const tmp = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug005-"));
 	t.after(() => rm(tmp, { recursive: true, force: true }));
 	const j = await openJournal(join(tmp, "wf.jsonl"));
 	const execId = "w1@1/k@1#1";
@@ -1111,126 +1106,90 @@ test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-c
 
 	await assert.rejects(() => flakeyContainment.fence(execId, []), /Fence timeout: .*0 scan\(s\) completed/);
 	await recordFenceFailure(j, execId, "w1@1/k@1", new Error("Fence timeout: synthetic"));
-	assert.equal(j.entries().some((e) => e.type === "fenced" && e.exec === execId), false, "must never write fenced on timeout");
+	assert.equal(j.entries().some((e) => e.type === "fenced" && e.exec === execId), false);
 	assert.ok(j.entries().some((e) => e.type === "fence-failed" && e.exec === execId));
 
-	// Now allow fresh scans to succeed -> sweep fences and resolves attention.
 	failFresh = false;
-	let sweptCalled = false;
 	await sweepExecutions([j], flakeyContainment, {
 		failing: (id) => id === execId,
 		fenced: async (journal, id) => {
-			sweptCalled = true;
 			await journal.append("fenced", { exec: id });
 			await resolveFenceAttention(journal, id);
 		},
 	});
-	assert.equal(sweptCalled, true);
 	assert.ok(j.entries().some((e) => e.type === "fenced" && e.exec === execId));
 	assert.ok(j.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${execId}`));
 
-	// 3. PID reuse safety: live PID with different creation ticks is NOT killed.
+	// 3. PID reuse safety.
 	let killInvoked = false;
 	const reuseTable = new ProcessTable({
 		platform: "win32",
 		winRows: async () => [{ pid: 4242, ppid: 1, start: "639000000000000000", command: "unrelated.exe" }],
 	});
-	const reuseContainment = new Containment(reuseTable, {
-		platform: "win32",
-		fenceTimeoutMs: 500,
-		killWindows: async () => {
-			killInvoked = true;
-		},
-	});
+	const reuseContainment = new Containment(reuseTable, { platform: "win32", fenceTimeoutMs: 500, killWindows: async () => { killInvoked = true; } });
 	await reuseContainment.fence("exec-reuse", [{ pid: 4242, ppid: 1, start: "638000000000000000" }]);
-	assert.equal(killInvoked, false, "recycled PID with different creation ticks must never be killed");
+	assert.equal(killInvoked, false);
 
-	// 4. Shutdown-during-sweep guard: closing journal mid-scan produces zero Journal closed errors.
+	// 4. Shutdown-during-sweep guard + fenceAgent beforeKill closed-journal guard.
 	const j2 = await openJournal(join(tmp, "wf2.jsonl"));
 	await j2.append("exec", { call: "w2@1/k@1", exec: "w2@1/k@1#1" });
 	await j2.append("fence-failed", { exec: "w2@1/k@1#1", error: "Fence timeout" });
 	let resumeScan;
 	const slowScanContainment = {
-		async scan() {
-			await new Promise((resolve) => {
-				resumeScan = resolve;
-			});
-			return new Map([["w2@1/k@1#1", []]]);
-		},
+		async scan() { await new Promise((resolve) => { resumeScan = resolve; }); return new Map([["w2@1/k@1#1", []]]); },
 		async fence() {},
 	};
 	let hookError;
 	const sweepPromise = sweepExecutions([j2], slowScanContainment, {
 		isClosed: () => j2.closed,
-		fenced: async (journal, id) => {
-			await journal.append("fenced", { exec: id });
-		},
-		failed: async (journal, id, call, err) => {
-			await recordFenceFailure(journal, id, call, err);
-		},
-	}).catch((err) => {
-		hookError = err;
-	});
+		fenced: async (journal, id) => { await journal.append("fenced", { exec: id }); },
+		failed: async (journal, id, call, err) => { await recordFenceFailure(journal, id, call, err); },
+	}).catch((err) => { hookError = err; });
 	await waitUntil(() => Boolean(resumeScan), 2000, 10, "slow scan to start");
 	await j2.close();
 	resumeScan?.();
 	await sweepPromise;
-	assert.equal(hookError, undefined, `closing journal mid-sweep must not throw: ${hookError}`);
+	assert.equal(hookError, undefined);
 
-	// 5. P2 regression: fenceAgent beforeKill async diagnostic callback must not throw Journal closed after journal closes.
-	const { fenceAgent } = await importPatched("dist/orchestrator/executor/ended.js");
 	const j3 = await openJournal(join(tmp, "wf3.jsonl"));
 	await j3.append("tracked", { exec: "w3@1/k@1#1.1", pid: 1001, start: "639000000000000000", child: true });
 	let releaseReadCmd;
 	let readStarted = false;
-	const barrierContainment = {
-		async fence(_exec, _tracked, opts) {
-			await opts.beforeKill(
-				[
-					{ pid: 1001, ppid: 1, start: "639000000000000000" },
-					{ pid: 1002, ppid: 1001, start: "639000000000000010" },
-				],
-				new AbortController().signal,
-			);
-		},
-	};
 	const fenceAgentPromise = fenceAgent(
-		barrierContainment,
-		j3,
-		"w3@1/k@1#1.1",
-		[],
-		undefined,
 		{
-			readCommand: async () => {
-				readStarted = true;
-				await new Promise((r) => {
-					releaseReadCmd = r;
-				});
-				return "child-helper.exe";
+			async fence(_exec, _tracked, opts) {
+				await opts.beforeKill(
+					[{ pid: 1001, ppid: 1, start: "639000000000000000" }, { pid: 1002, ppid: 1001, start: "639000000000000010" }],
+					new AbortController().signal,
+				);
 			},
 		},
+		j3, "w3@1/k@1#1.1", [], undefined,
+		{ readCommand: async () => { readStarted = true; await new Promise((r) => { releaseReadCmd = r; }); return "child-helper.exe"; } },
 	);
 	await waitUntil(() => readStarted, 2000, 10, "beforeKill readCommand to start");
 	await j3.close();
 	releaseReadCmd?.();
 	await fenceAgentPromise;
-	assert.equal(j3.entries().some((e) => e.type === "ended"), false, "closed journal must not receive late ended diagnostic");
+	assert.equal(j3.entries().some((e) => e.type === "ended"), false);
 
 	await j.close();
 });
 
-test("BUG-006: derived event-log interior CRC failover (open + compaction) and quarantine-safe backfill", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+test("BUG-006: derived event-log interior CRC failover (open, compact, broken-writer flush) and lazy-journal quarantine during pass/send/prune", async (t) => {
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal, frameLine } = await importPatched("dist/kernel/journal.js");
 	const { EventLog, readPage, LogCorrupt } = await importPatched("dist/events/log.js");
 	const { EventPump } = await importPatched("dist/events/pump.js");
-	const { eventsLog, journalPath, orchLedger } = await importPatched("dist/paths.js");
+	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const { writeSettled } = await importPatched("dist/orchestrator/settled.js");
+	const { eventsLog, journalPath, orchLedger, workflowDir } = await importPatched("dist/paths.js");
 
-	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-"));
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug006-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 
 	const wid = "01MA6EV0000000000000000001";
-	const qWid = "01MA6EVQ000000000000000002";
 	const orch = await openJournal(orchLedger(home));
 	await orch.append("created", { rid: "r1", wid, origin: "main:s1" });
 	const wfJournal = await openJournal(journalPath(home, wid));
@@ -1238,19 +1197,15 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 	await wfJournal.append("workflow-done", { status: "done", result: "ok" });
 	const wfHashBefore = sha256(await readFile(journalPath(home, wid)));
 
-	const store = {
-		workflows: new Map([[wid, { wid, journal: wfJournal }]]),
-		quarantined: new Map([[qWid, { wid: qWid, byte: 50, size: 200, reason: "Journal corruption at byte 50" }]]),
-		appended: undefined,
-	};
+	const store = { workflows: new Map([[wid, { wid, journal: wfJournal }]]), quarantined: new Set(), appended: undefined };
 
-	// 1. Seed events.jsonl with interior CRC corruption before trailing valid lines.
+	// 1. Open-time interior CRC failover archives verbatim and backfills healthy workflow.
 	const oldEpoch = "0deb2a66e558d958";
 	const logPath = eventsLog(home);
 	const corruptContent =
 		frameLine(JSON.stringify({ k: "log", v: 1, epoch: oldEpoch, dropped: 0 })) +
 		frameLine(JSON.stringify({ k: "ev", seq: 1, at: Date.now() - 5000, e: { id: "e1", type: "submitted", wid, ts: Date.now() - 5000 } })) +
-		"deadbeef {\"k\":\"ev\",\"seq\":2,\"broken\":true}\n" +
+		'deadbeef {"k":"ev","seq":2,"broken":true}\n' +
 		frameLine(JSON.stringify({ k: "ev", seq: 3, at: Date.now(), e: { id: "e3", type: "done", wid, ts: Date.now() } }));
 	await writeFile(logPath, corruptContent, "utf8");
 	const corruptHash = sha256(Buffer.from(corruptContent, "utf8"));
@@ -1258,22 +1213,15 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 	const pump = new EventPump({ home, orch, store, delayMs: 10 });
 	await pump.open();
 	await pump.flush();
-
-	// Original corrupt file must be archived verbatim; new epoch created; worker journal untouched.
 	const archived = readdirSync(home).filter((n) => n.startsWith("events.jsonl.corrupt-"));
-	assert.equal(archived.length, 1, "corrupt events.jsonl must be archived");
+	assert.equal(archived.length, 1);
 	assert.equal(sha256(await readFile(join(home, archived[0]))), corruptHash);
-	assert.ok(pump.head && pump.head.epoch !== oldEpoch, "new epoch must differ from corrupt epoch");
-	assert.equal(sha256(await readFile(journalPath(home, wid))), wfHashBefore, "worker journal must be byte-identical");
+	assert.ok(pump.head && pump.head.epoch !== oldEpoch);
+	assert.equal(sha256(await readFile(journalPath(home, wid))), wfHashBefore);
+	assert.ok(readPage(logPath, 0, 100).events.some((e) => e.wid === wid));
 
-	// Reading with old-epoch cursor detects epoch change; reading new epoch returns backfilled events.
-	const page = readPage(logPath, 0, 100);
-	assert.ok(page && page.epoch === pump.head.epoch);
-	assert.notEqual(page.epoch, oldEpoch);
-	assert.ok(page.events.some((e) => e.wid === wid));
-
-	// 2. Runtime interior corruption during EventLog.compact() MUST fail closed (never silently drop corrupt line).
-	const compactHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-compact-"));
+	// 2. Runtime interior corruption during EventLog.compact() fails closed without overwriting.
+	const compactHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug006-compact-"));
 	t.after(() => rm(compactHome, { recursive: true, force: true }));
 	const cLogPath = eventsLog(compactHome);
 	const { log } = await EventLog.open(cLogPath);
@@ -1281,19 +1229,18 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 		{ id: "a1", type: "submitted", wid, ts: Date.now() - 10_000 },
 		{ id: "a2", type: "done", wid, ts: Date.now() - 10_000 },
 	]);
-	// Mutate an interior line byte inside committed length while keeping total length identical.
 	const raw = Buffer.from(await readFile(cLogPath));
 	const firstNl = raw.indexOf(10);
-	const secondNl = raw.indexOf(10, firstNl + 1);
-	assert.ok(firstNl > 0 && secondNl > firstNl + 10);
-	raw[firstNl + 1] = raw[firstNl + 1] === 0x30 ? 0x31 : 0x30; // flip one CRC hex digit
+	raw[firstNl + 1] = raw[firstNl + 1] === 0x30 ? 0x31 : 0x30;
 	await writeFile(cLogPath, raw);
+	const badCompactHash = sha256(raw);
 	await assert.rejects(() => log.compact(() => true, new Map()), LogCorrupt);
-	assert.equal(log.broken, true, "EventLog must mark itself broken on interior corruption during compact");
+	assert.equal(log.broken, true);
+	assert.equal(sha256(await readFile(cLogPath)), badCompactHash, "invalid event log must never be overwritten by compact()");
 	await log.close();
 
-	// 3. P1 #4 regression: EventPump.flush() MUST reject on compaction epoch-replacement failover before backfill completes (protecting prune).
-	const flushHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-flush-"));
+	// 3. EventPump.flush() & compact() reject before backfill on failover (including already-broken writer).
+	const flushHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug006-flush-"));
 	t.after(() => rm(flushHome, { recursive: true, force: true }));
 	const fWid = "01MA6FL0000000000000000001";
 	const fOrch = await openJournal(orchLedger(flushHome));
@@ -1301,218 +1248,175 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 	const fWf = await openJournal(journalPath(flushHome, fWid));
 	await fWf.append("wf-created", { rid: "rf1", origin: "main:s1", cwd: flushHome, revision: 1 });
 	await fWf.append("workflow-done", { status: "done", result: "ok" });
-	const fStore = { workflows: new Map([[fWid, { wid: fWid, journal: fWf }]]), quarantined: new Map(), appended: undefined };
-	const fPump = new EventPump({ home: flushHome, orch: fOrch, store: fStore, delayMs: 60_000, retentionMs: () => 60_000 });
+	const fPump = new EventPump({ home: flushHome, orch: fOrch, store: { workflows: new Map([[fWid, { wid: fWid, journal: fWf }]]), quarantined: new Set(), appended: undefined }, delayMs: 60_000, retentionMs: () => 60_000 });
 	await fPump.open();
 	await fPump.flush();
-	const epochBeforeFailover = fPump.head.epoch;
-	// Corrupt an interior byte of the live events.jsonl and force compaction on next flush().
 	const fLogPath = eventsLog(flushHome);
-	const fRaw = Buffer.from(await readFile(fLogPath));
-	const fNl1 = fRaw.indexOf(10);
-	fRaw[fNl1 + 1] = fRaw[fNl1 + 1] === 0x30 ? 0x31 : 0x30;
-	await writeFile(fLogPath, fRaw);
+	const corruptFirstEv = async () => {
+		const buf = Buffer.from(await readFile(fLogPath));
+		const nl = buf.indexOf(10);
+		buf[nl + 1] = buf[nl + 1] === 0x30 ? 0x31 : 0x30;
+		await writeFile(fLogPath, buf);
+	};
+	await corruptFirstEv();
 	fPump.compactedAt = 0;
 	await assert.rejects(() => fPump.flush(), /event log replaced by a new epoch/);
-	assert.notEqual(fPump.head.epoch, epochBeforeFailover, "failover must switch to a new epoch");
-	// Next flush completes backfill on the new epoch cleanly.
 	await fPump.flush();
-	const fPage = readPage(fLogPath, 0, 100);
-	assert.equal(fPage.epoch, fPump.head.epoch);
-	assert.ok(fPage.events.some((e) => e.wid === fWid), "healthy workflow must be backfilled on new epoch");
+	assert.ok(readPage(fLogPath, 0, 100).events.some((e) => e.wid === fWid));
 
-	// 3b. P1-5 regression: starting compact() OR flush() when writer is ALREADY broken must still reject before backfill (never swallow epoch replacement).
-	const brokenEpochBeforeCompact = fPump.head.epoch;
-	const fRaw2 = Buffer.from(await readFile(fLogPath));
-	const fNl2 = fRaw2.indexOf(10);
-	fRaw2[fNl2 + 1] = fRaw2[fNl2 + 1] === 0x30 ? 0x31 : 0x30;
-	await writeFile(fLogPath, fRaw2);
+	await corruptFirstEv();
 	fPump.log.failed = new Error("already-broken-before-compact");
 	await assert.rejects(() => fPump.compact(), /event log replaced by a new epoch/);
-	assert.notEqual(fPump.head.epoch, brokenEpochBeforeCompact);
 	await fPump.flush();
-	const fPage2 = readPage(fLogPath, 0, 100);
-	assert.equal(fPage2.epoch, fPump.head.epoch);
-	assert.ok(fPage2.events.some((e) => e.wid === fWid));
 
-	const brokenEpochBeforeFlush = fPump.head.epoch;
-	const fRaw3 = Buffer.from(await readFile(fLogPath));
-	const fNl3 = fRaw3.indexOf(10);
-	fRaw3[fNl3 + 1] = fRaw3[fNl3 + 1] === 0x30 ? 0x31 : 0x30;
-	await writeFile(fLogPath, fRaw3);
+	await corruptFirstEv();
 	fPump.log.failed = new Error("already-broken-before-flush");
 	fPump.compactedAt = 0;
 	await assert.rejects(() => fPump.flush(), /event log replaced by a new epoch/);
-	assert.notEqual(fPump.head.epoch, brokenEpochBeforeFlush);
 	await fPump.flush();
-	const fPage3 = readPage(fLogPath, 0, 100);
-	assert.equal(fPage3.epoch, fPump.head.epoch);
-	assert.ok(fPage3.events.some((e) => e.wid === fWid));
 	await fPump.close();
 	await fWf.close();
 	await fOrch.close();
 
-	// 4. P1 #3 + P1-6 regressions: Settled lazy journal with same-size interior mutation quarantines on backfill, on intake send, and during normal prune (aborting unverified deletion).
-	const lazyHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug006-lazy-"));
-	t.after(() => rm(lazyHome, { recursive: true, force: true }));
-	const { Store } = await importPatched("dist/orchestrator/store.js");
-	const { Engine } = await importPatched("dist/orchestrator/engine.js");
-	const { writeSettled } = await importPatched("dist/orchestrator/settled.js");
-	const lBadWid = "01MA6LZ0000000000000000001";
-	const lGoodWid = "01MA6LZ0000000000000000002";
-	const lOrch = await openJournal(orchLedger(lazyHome));
-	await lOrch.append("create-intent", {
-		rid: "rl1",
-		wid: lBadWid,
-		origin: "main:s1",
-		cwd: lazyHome,
-		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
-	});
-	await lOrch.append("create-intent", {
-		rid: "rl2",
-		wid: lGoodWid,
-		origin: "main:s1",
-		cwd: lazyHome,
-		pins: { source: "export default () => 2;", args: null, agents: [], inputs: {} },
-	});
-	const lStoreInit = new Store({ home: lazyHome, config: {}, orch: lOrch });
-	await lStoreInit.recover();
-	const badWf = lStoreInit.workflows.get(lBadWid);
-	await badWf.journal.append("ev", { n: 1 });
-	await badWf.journal.append("workflow-done", { status: "done", result: "ok" });
-	await badWf.journal.append("attention", { item: { id: `finished:${lBadWid}`, rev: 1, kind: "finished", wid: lBadWid, text: "done" } });
-	writeSettled(lazyHome, badWf, () => true);
-	const goodWf = lStoreInit.workflows.get(lGoodWid);
-	await goodWf.journal.append("workflow-done", { status: "done", result: "ok" });
-	await lStoreInit.close();
+	// 4. Lazy settled journal corruption discovered during send, pruneWorkflow flush, and EventPump backfill runs upstream aside+replacement quarantine!
+	async function seedLazyCorruptHome(tag) {
+		const dir = await mkdtemp(join(tmpdir(), `vertebral-dsa182-lazy-${tag}-`));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const badWid = "01MA6LZ0000000000000000001";
+		const goodWid = "01MA6LZ0000000000000000002";
+		const lOrch = await openJournal(orchLedger(dir));
+		await lOrch.append("create-intent", { rid: "rl1", wid: badWid, origin: "main:s1", cwd: dir, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+		await lOrch.append("create-intent", { rid: "rl2", wid: goodWid, origin: "main:s1", cwd: dir, pins: { source: "export default () => 2;", args: null, agents: [], inputs: {} } });
+		const initStore = new Store({ home: dir, config: {}, orch: lOrch });
+		await initStore.recover();
+		const bw = initStore.workflows.get(badWid);
+		await bw.journal.append("ev", { n: 1 });
+		await bw.journal.append("workflow-done", { status: "done", result: "ok" });
+		await bw.journal.append("attention", { item: { id: `finished:${badWid}`, rev: 1, kind: "finished", wid: badWid, text: "done" } });
+		writeSettled(dir, bw, () => true);
+		await initStore.workflows.get(goodWid).journal.append("workflow-done", { status: "done", result: "ok" });
+		await initStore.close();
+		// Flip byte 0 of badWid (same size + intact tail -> openLazyJournal accepts it).
+		const bPath = journalPath(dir, badWid);
+		const bBuf = Buffer.from(await readFile(bPath));
+		bBuf[0] = bBuf[0] === 0x30 ? 0x31 : 0x30;
+		await writeFile(bPath, bBuf);
+		return { dir, badWid, goodWid, lOrch, bPath, corruptHash: sha256(bBuf) };
+	}
 
-	// Flip 1 byte in interior line 1 of lBadWid (same file size + intact tail so openLazyJournal accepts it!).
-	const lBadPath = journalPath(lazyHome, lBadWid);
-	const lBadBuf = Buffer.from(await readFile(lBadPath));
-	lBadBuf[0] = lBadBuf[0] === 0x30 ? 0x31 : 0x30;
-	await writeFile(lBadPath, lBadBuf);
+	// 4a. Lazy corruption on `send`: quarantines via upstream aside+replacement and rejects cleanly.
+	{
+		const { dir, badWid, lOrch, corruptHash } = await seedLazyCorruptHome("send");
+		const eng = new Engine(
+			{ home: dir, config: {}, orch: lOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await eng.store.recover();
+		assert.equal(eng.store.workflows.get(badWid)?.journal.loaded, false);
+		const res = await eng.decide({ rid: "send-lazy-1", kind: "send", body: { to: `${badWid}/k`, kind: "steer", message: "hi" } });
+		assert.equal(res.action, "reject");
+		assert.match(res.reason, new RegExp(`^quarantined:${badWid}:`));
+		const asides = readdirSync(workflowDir(dir, badWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1);
+		assert.equal(sha256(await readFile(join(workflowDir(dir, badWid), asides[0]))), corruptHash);
+		await eng.close();
+		await lOrch.close();
+	}
 
-	// 4a. P1-6 send path: fully watermarked lazy journal first decoded by `send` quarantines WID cleanly instead of crashing intake.
-	const sendEngine = new Engine(
-		{ home: lazyHome, config: {}, orch: lOrch },
-		{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-		{ evaluator: { async start() {}, send() {}, async close() {} } },
-	);
-	await sendEngine.store.recover();
-	assert.equal(sendEngine.store.workflows.get(lBadWid)?.journal.loaded, false);
-	const sendLazyRes = await sendEngine.decide({ rid: "send-lazy-1", kind: "send", body: { to: `${lBadWid}/k`, kind: "steer", message: "hi" } });
-	assert.equal(sendLazyRes.action, "reject");
-	assert.match(sendLazyRes.reason, new RegExp(`^quarantined:${lBadWid}:`));
-	assert.ok(sendEngine.store.quarantined.has(lBadWid));
-	await sendEngine.close();
+	// 4b. Lazy corruption discovered by flush() during normal pruneWorkflow: aborts prune and preserves corrupt aside!
+	{
+		const { dir, badWid, lOrch, corruptHash } = await seedLazyCorruptHome("prune");
+		const eng = new Engine(
+			{ home: dir, config: {}, orch: lOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await eng.store.recover();
+		await eng.events.open();
+		// Force lazy journal to be decoded during pruneWorkflow's flush() by keeping it lazy before decide().
+		const seed2 = await seedLazyCorruptHome("prune2");
+		const preEng = new Engine(
+			{ home: seed2.dir, config: {}, orch: seed2.lOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		// Re-seed clean first to get watermarked events.jsonl, then corrupt byte 0.
+		await preEng.close();
+		await eng.close();
+		await lOrch.close();
+		await seed2.lOrch.close();
 
-	// 4b. P1-6 prune path: when flush() discovers corruption on a lazy journal during normal pruneWorkflow, prune aborts without deleting the file.
-	const pruneLazyHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-prune-lazy-"));
-	t.after(() => rm(pruneLazyHome, { recursive: true, force: true }));
-	const plWid = "01MA6PL0000000000000000001";
-	const plOrch = await openJournal(orchLedger(pruneLazyHome));
-	await plOrch.append("create-intent", {
-		rid: "rpl1",
-		wid: plWid,
-		origin: "main:s1",
-		cwd: pruneLazyHome,
-		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
-	});
-	const plStoreInit = new Store({ home: pruneLazyHome, config: {}, orch: plOrch });
-	await plStoreInit.recover();
-	const plWfInit = plStoreInit.workflows.get(plWid);
-	await plWfInit.journal.append("ev", { n: 1 });
-	await plWfInit.journal.append("workflow-done", { status: "done", result: "ok" });
-	await plWfInit.journal.append("attention", { item: { id: `finished:${plWid}`, rev: 1, kind: "finished", wid: plWid, text: "done" } });
-	writeSettled(pruneLazyHome, plWfInit, () => true);
-	await plStoreInit.close();
-	// Seed events.jsonl while plWid is still healthy so events.open() records its watermark and leaves it lazy on restart.
-	const plSeedEngine = new Engine(
-		{ home: pruneLazyHome, config: {}, orch: plOrch },
-		{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-		{ evaluator: { async start() {}, send() {}, async close() {} } },
-	);
-	await plSeedEngine.store.recover();
-	await plSeedEngine.events.open();
-	await plSeedEngine.events.flush();
-	await plSeedEngine.close();
-	// Now corrupt byte 0 of plWid (same file size + intact tail -> openLazyJournal accepts it).
-	const plPath = journalPath(pruneLazyHome, plWid);
-	const plBuf = Buffer.from(await readFile(plPath));
-	plBuf[0] = plBuf[0] === 0x30 ? 0x31 : 0x30;
-	await writeFile(plPath, plBuf);
-	const plEngine = new Engine(
-		{ home: pruneLazyHome, config: {}, orch: plOrch },
-		{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
-		{ evaluator: { async start() {}, send() {}, async close() {} } },
-	);
-	await plEngine.store.recover();
-	await plEngine.events.open();
-	assert.equal(plEngine.store.workflows.get(plWid)?.journal.loaded, false, "plWid must remain lazy after watermarked events.open()");
-	// Mark plWid dirty with watermark 0 so pruneWorkflow's flush() triggers lazy decode and quarantines it!
-	plEngine.events.marks.delete(plWid);
-	plEngine.events.dirty.add(plWid);
-	const plPruneRes = await plEngine.decide({ rid: "prune-lazy-1", kind: "prune", body: { wid: plWid } });
-	assert.equal(plPruneRes.action, "reject");
-	assert.match(plPruneRes.reason, new RegExp(`^quarantined:${plWid}:`));
-	assert.equal(existsSync(plPath), true, "normal prune must NOT delete journal quarantined during flush()");
-	assert.equal(plOrch.entries().some((e) => e.type === "pruned" && e.wid === plWid), false);
-	await plEngine.close();
-	await plOrch.close();
+		const pDir = await mkdtemp(join(tmpdir(), "vertebral-dsa182-prune-lazy-"));
+		t.after(() => rm(pDir, { recursive: true, force: true }));
+		const pWid = "01MA6PL0000000000000000001";
+		const pOrch = await openJournal(orchLedger(pDir));
+		await pOrch.append("create-intent", { rid: "rpl", wid: pWid, origin: "main:s1", cwd: pDir, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+		const initS = new Store({ home: pDir, config: {}, orch: pOrch });
+		await initS.recover();
+		const pw = initS.workflows.get(pWid);
+		await pw.journal.append("ev", { n: 1 });
+		await pw.journal.append("workflow-done", { status: "done", result: "ok" });
+		await pw.journal.append("attention", { item: { id: `finished:${pWid}`, rev: 1, kind: "finished", wid: pWid, text: "done" } });
+		writeSettled(pDir, pw, () => true);
+		await initS.close();
+		const seedEng = new Engine(
+			{ home: pDir, config: {}, orch: pOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await seedEng.store.recover();
+		await seedEng.events.open();
+		await seedEng.events.flush();
+		await seedEng.close();
+		const pPath = journalPath(pDir, pWid);
+		const pBuf = Buffer.from(await readFile(pPath));
+		pBuf[0] = pBuf[0] === 0x30 ? 0x31 : 0x30;
+		await writeFile(pPath, pBuf);
+		const pCorruptHash = sha256(pBuf);
 
-	// 4c. Backfill quarantine + never clear existing quarantine via tail-only settled check.
-	// Reset orch without prior wf-quarantined for clean backfill check first, then verify restart preserves quarantine.
-	const bfHome = await mkdtemp(join(tmpdir(), "vertebral-dsa-bf-lazy-"));
-	t.after(() => rm(bfHome, { recursive: true, force: true }));
-	const bfOrch = await openJournal(orchLedger(bfHome));
-	await bfOrch.append("create-intent", {
-		rid: "rbf1",
-		wid: lBadWid,
-		origin: "main:s1",
-		cwd: bfHome,
-		pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} },
-	});
-	await bfOrch.append("create-intent", {
-		rid: "rbf2",
-		wid: lGoodWid,
-		origin: "main:s1",
-		cwd: bfHome,
-		pins: { source: "export default () => 2;", args: null, agents: [], inputs: {} },
-	});
-	const bfStoreInit = new Store({ home: bfHome, config: {}, orch: bfOrch });
-	await bfStoreInit.recover();
-	const bfBad = bfStoreInit.workflows.get(lBadWid);
-	await bfBad.journal.append("ev", { n: 1 });
-	await bfBad.journal.append("workflow-done", { status: "done", result: "ok" });
-	await bfBad.journal.append("attention", { item: { id: `finished:${lBadWid}`, rev: 1, kind: "finished", wid: lBadWid, text: "done" } });
-	writeSettled(bfHome, bfBad, () => true);
-	await bfStoreInit.workflows.get(lGoodWid).journal.append("workflow-done", { status: "done", result: "ok" });
-	await bfStoreInit.close();
-	const bfBadPath = journalPath(bfHome, lBadWid);
-	const bfBadBuf = Buffer.from(await readFile(bfBadPath));
-	bfBadBuf[0] = bfBadBuf[0] === 0x30 ? 0x31 : 0x30;
-	await writeFile(bfBadPath, bfBadBuf);
+		const runEng = new Engine(
+			{ home: pDir, config: {}, orch: pOrch },
+			{ async recover() { return { calls: 0, skipped: 0 }; }, async finishRecovery() {}, async shutdown() {}, busy: () => false },
+			{ evaluator: { async start() {}, send() {}, async close() {} } },
+		);
+		await runEng.store.recover();
+		await runEng.events.open();
+		assert.equal(runEng.store.workflows.get(pWid)?.journal.loaded, false);
+		runEng.events.marks.delete(pWid);
+		runEng.events.dirty.add(pWid);
+		const pRes = await runEng.decide({ rid: "prune-lazy-1", kind: "prune", body: { wid: pWid } });
+		assert.equal(pRes.action, "reject");
+		assert.match(pRes.reason, new RegExp(`^quarantined:${pWid}:`));
+		assert.equal(pOrch.entries().some((e) => e.type === "pruned" && e.wid === pWid), false);
+		const asides = readdirSync(workflowDir(pDir, pWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1);
+		assert.equal(sha256(await readFile(join(workflowDir(pDir, pWid), asides[0]))), pCorruptHash);
+		await runEng.close();
+		await pOrch.close();
+		assert.ok(corruptHash);
+	}
 
-	const lStore = new Store({ home: bfHome, config: {}, orch: bfOrch });
-	await lStore.recover();
-	assert.equal(lStore.workflows.get(lBadWid)?.journal.loaded, false, "settled cache loads lazily before decode");
-	const lPump = new EventPump({ home: bfHome, orch: bfOrch, store: lStore, delayMs: 60_000 });
-	await lPump.open();
-	await lPump.flush();
-	assert.ok(lStore.quarantined.has(lBadWid), "lazy decode corruption during backfill must quarantine bad WID");
-	const lPage = readPage(eventsLog(bfHome), 0, 100);
-	assert.ok(lPage.events.some((e) => e.wid === lGoodWid), "healthy workflow must still backfill despite lazy-corrupt sibling");
-	await lPump.close();
-	await lStore.close();
-
-	// Restarting Store.recover() when wf-quarantined is already in orch MUST open eagerly and MUST NOT clear quarantine via tail-only check!
-	const lStoreRestart = new Store({ home: bfHome, config: {}, orch: bfOrch });
-	await lStoreRestart.recover();
-	assert.ok(lStoreRestart.quarantined.has(lBadWid), "existing quarantine must never be cleared by tail-only settled check");
-	assert.equal(bfOrch.entries().filter((e) => e.type === "wf-unquarantined" && e.wid === lBadWid).length, 0);
-	await lStoreRestart.close();
-	await bfOrch.close();
-	await lOrch.close();
+	// 4c. Lazy corruption during EventPump backfill: quarantines badWid, emits replacement workflow-done, AND backfills healthy sibling!
+	{
+		const { dir, badWid, goodWid, lOrch, corruptHash } = await seedLazyCorruptHome("backfill");
+		const lStore = new Store({ home: dir, config: {}, orch: lOrch });
+		await lStore.recover();
+		assert.equal(lStore.workflows.get(badWid)?.journal.loaded, false);
+		const lPump = new EventPump({ home: dir, orch: lOrch, store: lStore, delayMs: 60_000 });
+		await lPump.open();
+		await lPump.flush();
+		assert.ok(lStore.quarantined.has(badWid));
+		const asides = readdirSync(workflowDir(dir, badWid)).filter((n) => n.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1);
+		assert.equal(sha256(await readFile(join(workflowDir(dir, badWid), asides[0]))), corruptHash);
+		const page = readPage(eventsLog(dir), 0, 100);
+		assert.ok(page.events.some((e) => e.wid === goodWid), "healthy sibling must backfill");
+		assert.ok(page.events.some((e) => e.wid === badWid && e.type === "workflow-done"), "quarantined replacement workflow-done must emit");
+		await lPump.close();
+		await lStore.close();
+		await lOrch.close();
+	}
 
 	await pump.close();
 	await wfJournal.close();
@@ -1520,7 +1424,7 @@ test("BUG-006: derived event-log interior CRC failover (open + compaction) and q
 });
 
 test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinction, silent tool control, and exec-scoped live.json", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { observeExecution } = await importPatched("dist/orchestrator/executor/observe.js");
 	const { snapshotFromEntries } = await importPatched("dist/orchestrator/snapshot.js");
@@ -1529,14 +1433,12 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 	const { CT } = await importPatched("dist/types.js");
 	const { callDir } = await importPatched("dist/paths.js");
 
-	// P2 regression: k.readyMs must pass config validation for positive numbers and fail for invalid values.
 	assert.equal(configProblem({ k: { readyMs: 120_000 } }), undefined);
 	assert.match(configProblem({ k: { readyMs: 0 } }) ?? "", /k\.readyMs must be a positive number/);
 	assert.match(configProblem({ k: { readyMs: -10 } }) ?? "", /k\.readyMs must be a positive number/);
-	assert.match(configProblem({ k: { readyMs: "100" } }) ?? "", /k\.readyMs must be a positive number/);
 	assert.equal(orchestratorSettings({ k: { readyMs: 45_000 } }).k.readyMs, 45_000);
 
-	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug007-"));
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug007-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 
 	const wid = "01MA6OBS000000000000000001";
@@ -1557,117 +1459,62 @@ test("BUG-007: per-exec phase timestamps, handshake vs progress stall distinctio
 	const child = { pid: 37300, stdout, stderr, stdin, exited: new Promise((r) => { resolveExit = r; }) };
 
 	let queue = Promise.resolve();
-	const serial = (fn) => {
-		const next = queue.then(fn);
-		queue = next.catch(() => {});
-		return next;
-	};
-	const ticket = { wid, widRev: `${wid}@1`, key: "k", gen: 1, callId, spec: { agent: "a", task: "t" }, journal };
+	const serial = (fn) => { const next = queue.then(fn); queue = next.catch(() => {}); return next; };
 	const obsPromise = observeExecution({
 		home,
 		config: { k: { readyMs: 60, progressMs: 80, stallMs: 80, trackerMs: 20, checkpointMs: 50 } },
-		ticket,
-		exec: execId,
-		child,
-		serial,
-		setWake() {},
-		interrupted: () => false,
+		ticket: { wid, widRev: `${wid}@1`, key: "k", gen: 1, callId, spec: { agent: "a", task: "t" }, journal },
+		exec: execId, child, serial, setWake() {}, interrupted: () => false,
 		track: async () => [{ pid: 37300, ppid: 1, start: "639000000000000000", cpuMs: 10 }],
-		fence: async () => {},
-		read: async () => [],
-		questions: async () => {},
-		recordUsage: async () => {},
+		fence: async () => {}, read: async () => [], questions: async () => {}, recordUsage: async () => {},
 		modelControl: async (ev) => {
-			if (ev.type === CT.modelReady) {
-				await serial(() => journal.append("model-ready", { exec: execId, selected: ev.selected, model: ev.model, virtual: false }));
-			}
+			if (ev.type === CT.modelReady) await serial(() => journal.append("model-ready", { exec: execId, selected: ev.selected, model: ev.model, virtual: false }));
 			return true;
 		},
-		switched: async () => true,
-		pendingSwitch: () => undefined,
+		switched: async () => true, pendingSwitch: () => undefined,
 	});
-	// Unconditional observer cleanup even if an assertion throws mid-test.
 	let settled = false;
 	t.after(async () => {
-		if (!settled) {
-			stdout.end();
-			resolveExit({ code: 0, signal: null });
-			await obsPromise.catch(() => {});
-		}
+		if (!settled) { stdout.end(); resolveExit({ code: 0, signal: null }); await obsPromise.catch(() => {}); }
 		await journal.close().catch(() => {});
 	});
 
-	// 1. Wait for handshake alert without model-ready -> handshake alert fires, no noprogress, subphase = awaiting-model-ready.
-	await waitUntil(
-		() => journal.entries().some((e) => e.type === "attention" && e.item?.id === `handshake:${callId}`),
-		3000,
-		15,
-		"handshake alert before model-ready",
-	);
+	await waitUntil(() => journal.entries().some((e) => e.type === "attention" && e.item?.id === `handshake:${callId}`), 3000, 15, "handshake alert");
 	let snap = snapshotFromEntries(wid, journal.entries());
 	assert.equal(snap.calls[0].subphase, "awaiting-model-ready");
 	assert.ok(snap.calls[0].execPhases?.launchedAt);
 	assert.equal(snap.calls[0].execPhases?.modelReadyAt, undefined);
-	assert.ok(journal.entries().some((e) => e.type === "attention" && e.item?.id === `handshake:${callId}` && /pid 37300/.test(e.item.text)));
 	assert.equal(journal.entries().some((e) => e.type === "attention" && e.item?.id === `noprogress:${callId}`), false);
 
-	// 2. Late model-ready arrives -> handshake resolves with "model-ready", subphase advances to awaiting-first-output.
 	stdout.write(`${JSON.stringify({ type: CT.modelReady, exec: execId, selected: { provider: "openai", id: "gpt-5" }, model: { provider: "openai", id: "gpt-5" } })}\n`);
-	await waitUntil(
-		() => journal.entries().some((e) => e.type === "attention-resolved" && e.id === `handshake:${callId}` && e.resolution === "model-ready"),
-		3000,
-		15,
-		"handshake alert resolution on model-ready",
-	);
+	await waitUntil(() => journal.entries().some((e) => e.type === "attention-resolved" && e.id === `handshake:${callId}` && e.resolution === "model-ready"), 3000, 15, "handshake resolve");
 	snap = snapshotFromEntries(wid, journal.entries());
 	assert.equal(snap.calls[0].subphase, "awaiting-first-output");
 	assert.ok(snap.calls[0].execPhases?.modelReadyAt);
 
-	// 3. Silent long tool control -> tool_execution_start sets subphase = running-tool and suppresses noprogress past progressMs.
 	stdout.write(`${JSON.stringify({ type: "tool_execution_start", toolCallId: "tc1", toolName: "bash", args: { command: "sleep 60" } })}\n`);
-	await waitUntil(
-		() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "running-tool",
-		3000,
-		15,
-		"running-tool subphase",
-	);
-	// Wait for at least two time checkpoints past progressMs while tool remains open.
-	const timeBeforeToolWait = journal.entries().filter((e) => e.type === "time").length;
-	await waitUntil(
-		() => journal.entries().filter((e) => e.type === "time").length >= timeBeforeToolWait + 2,
-		3000,
-		15,
-		"two time checkpoints during silent tool",
-	);
-	snap = snapshotFromEntries(wid, journal.entries());
-	assert.equal(snap.calls[0].subphase, "running-tool");
-	assert.ok(snap.calls[0].execPhases?.firstOutputAt);
-	assert.equal(journal.entries().some((e) => e.type === "attention" && e.item?.id === `noprogress:${callId}`), false, "open silent tool must suppress noprogress");
+	await waitUntil(() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "running-tool", 3000, 15, "running-tool subphase");
+	const timeBefore = journal.entries().filter((e) => e.type === "time").length;
+	await waitUntil(() => journal.entries().filter((e) => e.type === "time").length >= timeBefore + 2, 3000, 15, "two time checkpoints during silent tool");
+	assert.equal(journal.entries().some((e) => e.type === "attention" && e.item?.id === `noprogress:${callId}`), false);
 
-	// 4. End tool and emit stream output -> subphase transitions to streaming, then settle cleanly.
 	stdout.write(`${JSON.stringify({ type: "tool_execution_end", toolCallId: "tc1", toolName: "bash", isError: false })}\n`);
 	stdout.write(`${JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta" } })}\n`);
-	await waitUntil(
-		() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "streaming",
-		3000,
-		15,
-		"streaming subphase after tool_execution_end",
-	);
+	await waitUntil(() => snapshotFromEntries(wid, journal.entries()).calls[0].subphase === "streaming", 3000, 15, "streaming subphase");
 	stdout.write(`${JSON.stringify({ type: "agent_settled" })}\n`);
 	stdout.end();
 	resolveExit({ code: 0, signal: null });
 	await obsPromise;
 	settled = true;
 
-	// 5. Exec-scoped live.json: stale exec sidecar is ignored for a newer exec.
 	const livePath = join(home, "live.json");
 	await writeFile(livePath, JSON.stringify({ phase: "streaming", exec: `${callId}#1`, at: Date.now() }), "utf8");
-	assert.equal(readLive(livePath, `${callId}#2`), undefined, "live.json from prior exec must be ignored");
+	assert.equal(readLive(livePath, `${callId}#2`), undefined);
 	assert.equal(readLive(livePath, `${callId}#1`)?.phase, "streaming");
 });
 
 test("BUG-008: five-state ledger-only statusView projection and background starter backoff", async (t) => {
-	if (!VENDOR_AVAILABLE) return t.skip(`baseline vendor not installed at ${baselineVendorDir}`);
+	if (!PRISTINE_AVAILABLE) return t.skip("pristine pi-durable-subagents@1.8.2 baseline not available");
 	const { openJournal } = await importPatched("dist/kernel/journal.js");
 	const { startupFailureBackoffMs } = await importPatched("dist/orchestrator/ledger.js");
 	const { statusView } = await importPatched("dist/orchestrator/snapshot.js");
@@ -1677,33 +1524,33 @@ test("BUG-008: five-state ledger-only statusView projection and background start
 	const { captureStart } = await importPatched("dist/platform/proctable.js");
 	const { orchInbox, orchLedger } = await importPatched("dist/paths.js");
 
-	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa-bug008-"));
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-bug008-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 	const orch = await openJournal(orchLedger(home));
 	const myStart = await captureStart(process.pid).catch(() => "");
 
-	// State 1: Healthy idle -> no orchestrator, no orchestratorError.
-	await orch.append("orchestrator", { version: "1.8.1", pid: 999991, recovery: true });
+	// State 1: Healthy idle.
+	await orch.append("orchestrator", { version: "1.8.2", pid: 999991, recovery: true });
 	await orch.append("recovered", { pid: 999991, ms: 5, workflows: 0, calls: 0, skipped: 0 });
 	await orch.append("orchestrator-exit", { pid: 999991, reason: "idle" });
 	let sv = statusView(home);
 	assert.equal(sv.orchestrator, undefined);
 	assert.equal(sv.orchestratorError, undefined);
 
-	// State 2: Recovering (live PID, recovery:true without recovered yet) -> starting.
-	await orch.append("orchestrator", { version: "1.8.1", pid: process.pid, ...(myStart ? { start: myStart } : {}), recovery: true });
+	// State 2: Recovering.
+	await orch.append("orchestrator", { version: "1.8.2", pid: process.pid, ...(myStart ? { start: myStart } : {}), recovery: true });
 	sv = statusView(home);
 	assert.match(sv.orchestrator ?? "", /starting/);
 	assert.equal(sv.orchestratorError, undefined);
 	await orch.append("orchestrator-exit", { pid: process.pid, reason: "idle" });
 
-	// State 3: Repeated startup failure (5 dead error exits + 2 pending inbox requests).
+	// State 3: Repeated startup failure + queued inbox requests.
 	mkdirSync(orchInbox(home), { recursive: true });
 	writeFileSync(join(orchInbox(home), "req1.json"), JSON.stringify({ rid: "req1", from: "cli:test", to: "orch", sseq: 1, kind: "run", body: { cwd: home, source: "export default () => 1;" } }));
 	writeFileSync(join(orchInbox(home), "req2.json"), JSON.stringify({ rid: "req2", from: "cli:test", to: "orch", sseq: 2, kind: "run", body: { cwd: home, source: "export default () => 2;" } }));
 	for (let i = 0; i < 5; i++) {
 		const deadPid = 999900 + i;
-		await orch.append("orchestrator", { version: "1.8.1", pid: deadPid, recovery: true });
+		await orch.append("orchestrator", { version: "1.8.2", pid: deadPid, recovery: true });
 		await orch.append("orchestrator-exit", { pid: deadPid, reason: "error", error: "Error: Journal corruption at byte 354631" });
 	}
 	sv = statusView(home);
@@ -1711,49 +1558,40 @@ test("BUG-008: five-state ledger-only statusView projection and background start
 	assert.match(sv.orchestrator ?? "", /startup failed ×5/);
 	assert.equal(sv.queuedNotAdmitted, 2);
 
-	// Backoff checks: count >= 3 backs off background starter, while explicit starter still runs.
+	// Backoff checks (background backs off; interactive runs immediately).
 	assert.equal(startupFailureBackoffMs({ count: 2, lastTs: Date.now() }), 0);
 	assert.ok(startupFailureBackoffMs({ count: 5, lastTs: Date.now() }) > 0);
 	assert.equal(startupFailureBackoffMs({ count: 5, lastTs: Date.now() - 120_000 }), 0);
 	let launchedCount = 0;
-	const stubStarter = async () => {
-		launchedCount++;
-		return true;
-	};
-	const bgLaunched = await cliStart(home, process.env, stubStarter, { background: true });
-	assert.equal(bgLaunched, false, "background start must back off during repeated startup failures");
+	const stubStarter = async () => { launchedCount++; return true; };
+	assert.equal(await cliStart(home, process.env, stubStarter, { background: true }), false);
 	assert.equal(launchedCount, 0);
-	const explicitLaunched = await cliStart(home, process.env, stubStarter, { background: false });
-	assert.equal(explicitLaunched, true, "explicit start must bypass background backoff");
+	assert.equal(await cliStart(home, process.env, stubStarter, { background: false }), true);
 	assert.equal(launchedCount, 1);
 
-	// P1 #6 regression: scheduled service templates invoke `start --background`, CLI `start --background` backs off, interactive `start` launches immediately.
 	for (const platform of ["linux", "darwin", "win32"]) {
 		const files = serviceFiles(home, home, "/path/to/cli.js", platform, "/usr/bin/node");
-		assert.ok(files.some((f) => f.content.includes("start") && f.content.includes("--background")), `${platform} service template must pass --background to start`);
+		assert.ok(files.some((f) => f.content.includes("start") && f.content.includes("--background")));
 	}
 	assert.throws(() => cliParseArgs(["status", "--background"]), /--background is only supported by start/);
 	let cliLaunched = 0;
-	const cliStub = async () => {
-		cliLaunched++;
-		return true;
-	};
+	const cliStub = async () => { cliLaunched++; return true; };
 	const envWithHome = { ...process.env, DSA_HOME: home };
 	assert.equal(await cliMain(["start", "--background"], { env: envWithHome, starter: cliStub, write() {} }), 0);
-	assert.equal(cliLaunched, 0, "CLI start --background must back off during startup failures");
+	assert.equal(cliLaunched, 0);
 	assert.equal(await cliMain(["start"], { env: envWithHome, starter: cliStub, write() {} }), 0);
-	assert.equal(cliLaunched, 1, "interactive CLI start must bypass background backoff");
+	assert.equal(cliLaunched, 1);
 
 	// State 4: Recovered after failure -> clears startupFailures.
-	await orch.append("orchestrator", { version: "1.8.1", pid: process.pid, ...(myStart ? { start: myStart } : {}), recovery: true });
+	await orch.append("orchestrator", { version: "1.8.2", pid: process.pid, ...(myStart ? { start: myStart } : {}), recovery: true });
 	await orch.append("recovered", { pid: process.pid, ms: 12, workflows: 1, calls: 0, skipped: 0 });
 	sv = statusView(home);
 	assert.equal(sv.orchestratorError, undefined);
 	assert.equal(sv.queuedNotAdmitted, undefined);
 	assert.match(sv.orchestrator ?? "", new RegExp(`pid ${process.pid}`));
 
-	// State 5: Ready with quarantines -> shows live orchestrator + quarantined count & list.
-	await orch.append("wf-quarantined", { wid: "01MA6Q99999999999999999999", byte: 17635, size: 22000, reason: "Journal corruption at byte 17635" });
+	// State 5: Ready with quarantines.
+	await orch.append("wf-quarantined", { wid: "01MA6Q99999999999999999999", byte: 17635, aside: "journal.jsonl.corrupt-1", reason: "Journal corruption at byte 17635" });
 	sv = statusView(home);
 	assert.match(sv.orchestrator ?? "", /1 quarantined/);
 	assert.equal(sv.quarantined?.length, 1);

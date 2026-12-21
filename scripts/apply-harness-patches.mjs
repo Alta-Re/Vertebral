@@ -18,9 +18,9 @@ const patches = [
 	},
 	{
 		name: "pi-durable-subagents",
-		version: "1.8.1",
+		version: "1.8.2",
 		directory: "vendor/pi-durable-subagents",
-		file: "durable-subagents-1.8.1-winhide.patch",
+		file: "durable-subagents-1.8.2-winhide.patch",
 	},
 ];
 
@@ -111,7 +111,7 @@ function gitApply(cwd, patchPath, flags) {
 	// In a parent worktree Git could silently skip package-relative paths.
 	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !gitRepositoryVariables.has(key.toUpperCase())));
 	env.GIT_CEILING_DIRECTORIES = dirname(cwd);
-	const result = spawnSync("git", ["-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--whitespace=nowarn", ...flags, patchPath], {
+	const result = spawnSync("git", ["-c", "core.longpaths=true", "-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--whitespace=nowarn", ...flags, patchPath], {
 		cwd,
 		env,
 		encoding: "utf8",

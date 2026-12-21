@@ -1,5 +1,5 @@
 diff --git a/dist/events/log.js b/dist/events/log.js
-index 2181329..14a6bc5 100644
+index cd6e709..81b04c0 100644
 --- a/dist/events/log.js
 +++ b/dist/events/log.js
 @@ -21,10 +21,10 @@
@@ -15,7 +15,7 @@ index 2181329..14a6bc5 100644
  import { replacePath, writeAt } from "../kernel/fsx.js";
  import { EVENT_SEQ_SKIP } from "./types.js";
  export const EPOCH = /^[0-9a-f]{16}$/;
-@@ -138,7 +138,8 @@ export class EventLog {
+@@ -141,7 +141,8 @@ export class EventLog {
       *  operation throws it; the owner reopens the log (EventLog.open). */
      failed;
      redundant;
@@ -25,7 +25,7 @@ index 2181329..14a6bc5 100644
          this.path = path;
          this.file = file;
          this.epoch = scan.epoch;
-@@ -146,17 +147,33 @@ export class EventLog {
+@@ -149,17 +150,33 @@ export class EventLog {
          this.dropped = scan.dropped;
          this.size = scan.end;
          this.redundant = scan.records - scan.events;
@@ -61,7 +61,7 @@ index 2181329..14a6bc5 100644
          let scan, corrupt;
          let fd;
          try {
-@@ -166,9 +183,11 @@ export class EventLog {
+@@ -169,9 +186,11 @@ export class EventLog {
              if (error.code !== "ENOENT")
                  throw error;
          }
@@ -74,7 +74,7 @@ index 2181329..14a6bc5 100644
              }
              catch (error) {
                  if (!(error instanceof LogCorrupt))
-@@ -180,22 +199,30 @@ export class EventLog {
+@@ -183,22 +202,30 @@ export class EventLog {
              }
          }
          if (corrupt) {
@@ -91,8 +91,8 @@ index 2181329..14a6bc5 100644
 +            await createExclusive(path, text, () => checkAuthority("open-create-publish"));
 +            checkAuthority("open-create-handle");
              const file = await open(path, "r+");
--            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
-+            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }, authority), created: true, marks: new Map(), ...(corrupt ? { corrupt } : {}) };
+-            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }), created: true, marks: new Map(), doneWids: new Set(), ...(corrupt ? { corrupt } : {}) };
++            return { log: new EventLog(path, file, { epoch, dropped: 0, head: 0, end: Buffer.byteLength(text), records: 0, events: 0 }, authority), created: true, marks: new Map(), doneWids: new Set(), ...(corrupt ? { corrupt } : {}) };
          }
          // A read/write handle (not append mode): Windows append handles cannot truncate a torn tail, and every append writes
          // at an explicit position anyway.
@@ -108,7 +108,7 @@ index 2181329..14a6bc5 100644
                  await file.truncate(scan.end);
                  await file.sync();
              }
-@@ -204,7 +231,7 @@ export class EventLog {
+@@ -207,7 +234,7 @@ export class EventLog {
              await file.close().catch(() => { });
              throw error;
          }
@@ -117,7 +117,7 @@ index 2181329..14a6bc5 100644
          // The pump retries a broken log's reopen every second: a failed start skip must not leak the handle.
          try {
              await log.write(frameLine(JSON.stringify({ k: "head", seq: log.head + EVENT_SEQ_SKIP })), log.head + EVENT_SEQ_SKIP);
-@@ -219,21 +246,24 @@ export class EventLog {
+@@ -222,21 +249,24 @@ export class EventLog {
      }
      serial(fn) {
          const run = this.queue.then(() => { if (this.failed)
@@ -145,7 +145,7 @@ index 2181329..14a6bc5 100644
              }
              catch (cause) {
                  this.failed = cause;
-@@ -343,7 +373,8 @@ export class EventLog {
+@@ -346,7 +376,8 @@ export class EventLog {
                      throw error;
                  }
                  try {
@@ -155,7 +155,7 @@ index 2181329..14a6bc5 100644
                  }
                  catch (error) {
                      await rm(temp, { force: true });
-@@ -378,8 +409,56 @@ export class EventLog {
+@@ -381,8 +412,56 @@ export class EventLog {
      }
      close() { return this.queue.then(() => this.file.close()).catch(() => { }); }
  }
@@ -213,7 +213,7 @@ index 2181329..14a6bc5 100644
      const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`, file = await open(temp, "wx", 0o600);
      try {
          await fill(file);
-@@ -392,7 +471,7 @@ async function replace(path, fill) {
+@@ -395,7 +474,7 @@ async function replace(path, fill) {
      }
      await file.close();
      try {
@@ -223,7 +223,7 @@ index 2181329..14a6bc5 100644
      catch (error) {
          await rm(temp, { force: true });
 diff --git a/dist/events/pump.js b/dist/events/pump.js
-index 308c44a..9ad3ff2 100644
+index 2faf42c..0dd277c 100644
 --- a/dist/events/pump.js
 +++ b/dist/events/pump.js
 @@ -82,7 +82,7 @@ export class EventPump {
@@ -235,7 +235,7 @@ index 308c44a..9ad3ff2 100644
              if (opened.corrupt)
                  console.error(`durable-subagents: ${opened.corrupt}; a new event log (epoch ${opened.log.epoch}) starts`);
              this.log = opened.log;
-@@ -144,9 +144,10 @@ export class EventPump {
+@@ -152,9 +152,10 @@ export class EventPump {
              if (this.closed)
                  return;
              try {
@@ -248,7 +248,7 @@ index 308c44a..9ad3ff2 100644
                          await (await this.writer()).append([], this.saved());
                          this.unsaved.clear();
                      }
-@@ -215,7 +216,7 @@ export class EventPump {
+@@ -223,7 +224,7 @@ export class EventPump {
          if (!log.broken)
              return log;
          await log.close();
@@ -273,14 +273,14 @@ index bd37fa7..bb31d44 100644
              await rename(from, to);
              return;
 diff --git a/dist/kernel/journal.js b/dist/kernel/journal.js
-index 11a9b09..4d53375 100644
+index f45a1d5..f3081ee 100644
 --- a/dist/kernel/journal.js
 +++ b/dist/kernel/journal.js
-@@ -331,14 +331,19 @@ let descriptors = 0, appends = 0;
+@@ -357,14 +357,19 @@ let descriptors = 0, appends = 0;
  export function journalAppends() { return appends; }
  /** Journal descriptors this process holds open now (handles opened by openJournal, resting ones excluded). */
  export function openJournalDescriptors() { return descriptors; }
-+/** Raised when a journal writer loses its exclusive authority or observes external mutation before appending. */
++/** Raised when a journal writer loses its exclusive authority or observes external mutation during open/publish. */
 +export class JournalOwnershipError extends Error {
 +    name = 'JournalOwnershipError';
 +    code = 'DSA_JOURNAL_OWNERSHIP';
@@ -300,7 +300,7 @@ index 11a9b09..4d53375 100644
  }
  /** The expectation a journal handle meets now (its committed bytes, read back from the file), for a later lazy open;
   *  undefined when the file has no complete entry or does not end at the committed length. */
-@@ -469,7 +474,7 @@ function lastLine(fd, size) {
+@@ -495,7 +500,7 @@ function lastLine(fd, size) {
   *  size, the same last line), the handle reports `loaded: false` and `count()` from it, and decodes the whole file
   *  (verifying it as openJournal does) on the first access to its entries or the first append. Undefined when the file
   *  is not what was expected: the caller opens it eagerly. Decoding later finds the same bytes or throws (one writer). */
@@ -309,7 +309,7 @@ index 11a9b09..4d53375 100644
      if (!expect || !isFileId(expect.dev) || !isFileId(expect.ino) || !isFileSize(expect.size) ||
          !Number.isSafeInteger(expect.count) || expect.count < 1 || !Number.isSafeInteger(expect.tailLength) ||
          expect.tailLength < 10 || expect.tailLength > expect.size || typeof expect.tail !== 'string')
-@@ -506,10 +511,12 @@ export async function openLazyJournal(path, expect) {
+@@ -532,10 +537,12 @@ export async function openLazyJournal(path, expect) {
      finally {
          closeSync(fd);
      }
@@ -324,7 +324,7 @@ index 11a9b09..4d53375 100644
      const fd = openSync(path, 'r+');
      try {
          const { dev, ino, size } = fstatIdentitySync(fd);
-@@ -519,6 +526,11 @@ function loadSync(path, expect) {
+@@ -545,6 +552,11 @@ function loadSync(path, expect) {
          if (decoded.entries.length !== expect.count)
              throw new Error(`Journal changed while not loaded: ${path} has ${decoded.entries.length} entries, ${expect.count} expected`);
          if (decoded.length !== bytes.length) {
@@ -336,7 +336,7 @@ index 11a9b09..4d53375 100644
              ftruncateSync(fd, decoded.length);
              fsyncSync(fd);
          }
-@@ -528,7 +540,13 @@ function loadSync(path, expect) {
+@@ -554,7 +566,13 @@ function loadSync(path, expect) {
          closeSync(fd);
      }
  }
@@ -351,7 +351,7 @@ index 11a9b09..4d53375 100644
      let entries, dev, ino, size, file, count = lazy?.count ?? 0;
      if (lazy) {
          dev = lazy.dev;
-@@ -537,6 +555,7 @@ async function openHandle(path, lazy, apply) {
+@@ -563,6 +581,7 @@ async function openHandle(path, lazy, apply) {
      }
      else {
          await mkdir(dirname(path), { recursive: true });
@@ -359,7 +359,7 @@ index 11a9b09..4d53375 100644
          let created = false;
          const first = await open(path, 'wx+').then(f => { created = true; return f; }, async (error) => {
              if (error.code !== 'EEXIST')
-@@ -544,6 +563,7 @@ async function openHandle(path, lazy, apply) {
+@@ -570,6 +589,7 @@ async function openHandle(path, lazy, apply) {
              return open(path, 'r+');
          });
          try {
@@ -367,7 +367,7 @@ index 11a9b09..4d53375 100644
              if (apply) {
                  const folded = readJournalFold(path, undefined, () => undefined, (_state, entry, offset) => apply(freeze(entry), offset));
                  size = folded.length;
-@@ -556,6 +576,9 @@ async function openHandle(path, lazy, apply) {
+@@ -582,6 +602,9 @@ async function openHandle(path, lazy, apply) {
                  count = entries.length;
              }
              const stat = await statHandleIdentity(first);
@@ -377,7 +377,7 @@ index 11a9b09..4d53375 100644
              dev = stat.dev;
              ino = stat.ino;
              if (size !== stat.size) {
-@@ -563,6 +586,7 @@ async function openHandle(path, lazy, apply) {
+@@ -589,6 +612,7 @@ async function openHandle(path, lazy, apply) {
                  await first.sync();
              }
              if (created) {
@@ -385,7 +385,7 @@ index 11a9b09..4d53375 100644
                  await first.sync();
                  await syncDirectory(dirname(path));
              }
-@@ -579,7 +603,7 @@ async function openHandle(path, lazy, apply) {
+@@ -605,7 +629,7 @@ async function openHandle(path, lazy, apply) {
          if (apply)
              throw new Error('Folded journal does not retain entries');
          if (!entries) {
@@ -394,7 +394,7 @@ index 11a9b09..4d53375 100644
              dev = loaded.dev;
              ino = loaded.ino;
              entries = loaded.entries;
-@@ -643,6 +667,11 @@ async function openHandle(path, lazy, apply) {
+@@ -680,6 +704,11 @@ async function openHandle(path, lazy, apply) {
              const operation = queue.then(async () => {
                  if (failed)
                      throw failed;
@@ -406,17 +406,10 @@ index 11a9b09..4d53375 100644
                  if (!apply)
                      all();
                  const entry = { ...frozen, seq: count + 1, ts: Date.now(), type };
-@@ -655,6 +684,18 @@ async function openHandle(path, lazy, apply) {
-                     unwritten.add(error);
+@@ -693,6 +722,11 @@ async function openHandle(path, lazy, apply) {
+                         unwritten.add(error);
                      throw error;
                  }
-+                // Verify the active handle still matches our committed identity and byte offset before writing.
-+                const now = fstatIdentitySync(target.fd);
-+                if (now.dev !== dev || now.ino !== ino || now.size !== size) {
-+                    const error = new JournalOwnershipError(`Journal changed while open: ${path} has ${now.size} bytes (dev=${now.dev}, ino=${now.ino}), ${size} committed (dev=${dev}, ino=${ino})`);
-+                    failed = error;
-+                    throw error;
-+                }
 +                if (authority && !authority.alive()) {
 +                    const error = new JournalOwnershipError(`Journal writer authority lost before write for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
 +                    failed = error;
@@ -426,7 +419,7 @@ index 11a9b09..4d53375 100644
                  await writeAt(target, bytes, size);
                  await target.sync();
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index 7769564..a86e262 100644
+index 575f660..6093983 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
 @@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
@@ -576,7 +569,7 @@ index 7769564..a86e262 100644
          if (st.running.has(pos))
              return;
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 6898ec7..54355e2 100644
+index f1a2fbd..d1b977c 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
 @@ -35,7 +35,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
@@ -601,7 +594,7 @@ index 6898ec7..54355e2 100644
      const containment = options.containment ?? serialContainment(), effects = options.effects ?? createEffects(ledgers);
      const piCommand = options.pi ?? "pi";
      // The command start's pre-intent preparation: the Windows owner compilation (cancellable), nothing on POSIX.
-@@ -786,7 +790,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -804,7 +808,7 @@ export default function createExecutor(ledgers, options = {}) {
          return value;
      }
      const stopped = (a) => a.stopped || entriesFor(a.ticket.journal, a.ticket.callId).some(e => e.type === "stop-intent");
@@ -610,7 +603,7 @@ index 6898ec7..54355e2 100644
      // Restart (RestartBody): while one is decided no execution passes this gate, so the executions it finds live are all
      // there are; one that passes is live until its fence (or the end of its gates). Synchronous from the check to the mark.
      let paused = false;
-@@ -800,6 +804,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -818,6 +822,7 @@ export default function createExecutor(ledgers, options = {}) {
                  a.wake = done;
              });
          }
@@ -618,7 +611,7 @@ index 6898ec7..54355e2 100644
          if (!interrupted(a))
              a.live = { exec, since: Date.now(), phase };
      }
-@@ -1927,7 +1932,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1946,7 +1951,7 @@ export default function createExecutor(ledgers, options = {}) {
       *  run ends; the engine runs the call again after resume), or undefined. */
      const commandBlocked = (a) => {
          const t = a.ticket;
@@ -627,7 +620,7 @@ index 6898ec7..54355e2 100644
              return "shutdown";
          if (stopped(a))
              return "stopped";
-@@ -2665,6 +2670,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2684,6 +2689,7 @@ export default function createExecutor(ledgers, options = {}) {
                      ? wrapLinuxScope(exec, target.command, target.args, launchLimits, probeKernelLimits({ platform: "linux", env: fullChildEnv, kind: "agent" }))
                      : { command: target.command, args: target.args };
                  scopeUnit = wrapped.unit;
@@ -635,7 +628,7 @@ index 6898ec7..54355e2 100644
                  child = await containment.spawn({ exec, command: wrapped.command, args: wrapped.args, cwd, env: childEnv, ...(target.verbatim && !wrapped.unit ? { windowsVerbatimArguments: true } : {}) });
              }
              catch (error) {
-@@ -3293,6 +3299,21 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3323,6 +3329,21 @@ export default function createExecutor(ledgers, options = {}) {
                  await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
              }
          },
@@ -658,13 +651,13 @@ index 6898ec7..54355e2 100644
          exclusive: fn => serial(fn),
          quiesce() {
 diff --git a/dist/orchestrator/main.js b/dist/orchestrator/main.js
-index f10b892..877bbe0 100644
+index 15541fb..39f2928 100644
 --- a/dist/orchestrator/main.js
 +++ b/dist/orchestrator/main.js
-@@ -34,6 +34,30 @@ export async function main(options = {}) {
-         return {};
+@@ -35,6 +35,30 @@ export async function main(options = {}) {
      let engine, ledgers, watcher;
      let exit = { reason: 'error', error: 'ended before its loop' };
+     let failed = false;
 +    let authorityRevoked = false, lockLostDetail = '';
 +    const loopController = new AbortController();
 +    const onCallerAbort = () => loopController.abort(options.signal?.reason ?? 'signal');
@@ -692,7 +685,7 @@ index f10b892..877bbe0 100644
      try {
          let config = options.config, stamp;
          if (!config) {
-@@ -46,7 +70,7 @@ export async function main(options = {}) {
+@@ -47,7 +71,7 @@ export async function main(options = {}) {
                  console.error(`durable-subagents: config.json: ${problem}`);
              config = raw;
          }
@@ -701,7 +694,7 @@ index f10b892..877bbe0 100644
          // Which version runs is visible to every pi session (status; a notice when it differs from the one pi loaded).
          // `start` (Linux and Windows) tells this process from a later one given the same pid after a crash.
          let start = await captureStart(process.pid).catch(() => '');
-@@ -83,24 +107,29 @@ export async function main(options = {}) {
+@@ -84,7 +108,9 @@ export async function main(options = {}) {
          }
          const recovered = await engine.recover();
          await ledgers.orch.append('recovered', { pid: process.pid, ms: Math.round(performance.now() - recoveryStarted), ...recovered });
@@ -712,9 +705,10 @@ index f10b892..877bbe0 100644
          const reason = options.signal?.reason;
          exit = engine.restartRequested ? { reason: 'restart' }
              : options.signal?.aborted ? { reason: 'signal', ...(typeof reason === 'string' ? { signal: reason } : {}) } : { reason: 'idle' };
-         return engine.restartRequested ? { restart: true } : {};
+@@ -92,10 +118,12 @@ export async function main(options = {}) {
      }
      catch (error) {
+         failed = true;
 -        exit = { reason: 'error', error: String(error).slice(0, 300) };
 +        if (!authorityRevoked)
 +            exit = { reason: 'error', error: String(error).slice(0, 300) };
@@ -722,42 +716,93 @@ index f10b892..877bbe0 100644
      }
      finally {
 +        options.signal?.removeEventListener('abort', onCallerAbort);
+         let closeError;
          try {
              await watcher?.stop();
-             await engine?.close();
-         }
-         finally {
+@@ -112,7 +140,8 @@ export async function main(options = {}) {
+         if (closeError && !failed)
+             exit = { reason: 'error', error: String(closeError).slice(0, 300) };
+         try {
+-            await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
++            if (authority.alive())
++                await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
              try {
--                await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
-+                if (authority.alive())
-+                    await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
                  await ledgers?.orch.close();
              }
-             finally {
 diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
-index 321f5d1..3b1a0de 100644
+index 702d253..ddc2743 100644
 --- a/dist/orchestrator/store.js
 +++ b/dist/orchestrator/store.js
-@@ -634,8 +634,9 @@ export class Store {
-         if (this.pruned().has(wid))
-             throw new Error(`Workflow ${wid} was pruned`);
-         const path = journalPath(this.ledgers.home, wid);
+@@ -13,7 +13,7 @@ import { discoverAgents } from "../compat/agents.js";
+ import { parseFrontmatter } from "../compat/frontmatter.js";
+ import { compileFanout } from "../compat/fanout.js";
+ import { contentHash, ulid } from "../kernel/ids.js";
+-import { forgetJournalSnapshot, frameLine, JournalCorrupt, openJournal, openLazyJournal, syncDirectory } from "../kernel/journal.js";
++import { forgetJournalSnapshot, frameLine, JournalCorrupt, JournalOwnershipError, openJournal, openLazyJournal, syncDirectory } from "../kernel/journal.js";
+ import { emptyLedger, foldLedger, holdings } from "./ledger.js";
+ import { readSettled, settledPath } from "./settled.js";
+ import { publishFile } from "../kernel/mailbox.js";
+@@ -240,6 +240,10 @@ export class Store {
+     ix = { seen: 0, pruned: new Set(), created: new Set(), createIntents: [], createByRid: new Map(),
+         createByWid: new Map(), reviseByRid: new Map(), rids: new Map() };
+     constructor(ledgers) { this.ledgers = ledgers; }
++    assertAuthority(phase) {
++        if (this.ledgers.authority && !this.ledgers.authority.alive())
++            throw new JournalOwnershipError(`Store writer authority lost (${phase}): ${this.ledgers.authority.reason?.() ?? 'lock lost'}`);
++    }
+     index() {
+         const ix = this.ix, entries = this.ledgers.orch.committed?.() ?? this.ledgers.orch.entries();
+         while (ix.seen < entries.length) {
+@@ -640,8 +644,9 @@ export class Store {
+         const fallbackPins = () => ({
+             pins: { source: '', args: null, agents: [], inputs: {} }, scriptPath: join(pinnedDir(this.ledgers.home, wid), 'script.js'), inputs: {},
+         });
 +        const journalOpts = this.ledgers.authority ? { authority: this.ledgers.authority } : undefined;
          // A settled workflow (settled.ts) whose journal is still what its record describes opens without decoding it.
 -        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal);
 +        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
          if (settled && lazy) {
              try {
-                 const current = settled.revised ?? intent, files = await this.pinnedFiles(wid, settled.revision, current, false);
-@@ -660,7 +661,7 @@ export class Store {
-         const fresh = await stat(path).then(() => false, error => { if (error.code === 'ENOENT')
-             return true; throw error; });
-         const first = fresh ? await this.pinnedFiles(wid, 1, intent) : undefined;
--        const journal = await openJournal(path);
-+        const journal = await openJournal(path, journalOpts);
-         let wf;
+                 const current = settled.revised ?? intent;
+@@ -680,7 +685,7 @@ export class Store {
+         }
+         else {
+             try {
+-                journal = await openJournal(path);
++                journal = await openJournal(path, journalOpts);
+             }
+             catch (error) {
+                 if (!(error instanceof JournalCorrupt))
+@@ -776,6 +781,7 @@ export class Store {
+             });
+         }
+         push(JT.done, { status: 'failed', error: reason, quarantined: true });
++        this.assertAuthority('quarantine-create');
+         const temp = join(dir, `.${ulid()}.tmp`);
+         const f = await open(temp, 'wx', 0o600);
          try {
-             const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
+@@ -786,9 +792,10 @@ export class Store {
+             await f.close();
+         }
+         try {
++            const beforeRename = () => this.assertAuthority('quarantine-replace');
+             if (!existingAside)
+-                await replacePath(path, aside);
+-            await replacePath(temp, path);
++                await replacePath(path, aside, { beforeRename });
++            await replacePath(temp, path, { beforeRename });
+             await syncDirectory(dir);
+         }
+         catch (replaceError) {
+@@ -800,7 +807,7 @@ export class Store {
+         await rm(settledPath(this.ledgers.home, wid), { force: true });
+         await rm(join(digestDir(this.ledgers.home), `${wid}.json`), { force: true });
+         console.error(`durable-subagents: workflow ${wid} journal corrupt, failing workflow: ${reason}`);
+-        return openJournal(path);
++        return openJournal(path, this.ledgers.authority ? { authority: this.ledgers.authority } : undefined);
+     }
+     /** A1: Close shared journals only after engine and executor activity retires. */
+     async close() {
 diff --git a/dist/platform/lock.js b/dist/platform/lock.js
 index dd9e91a..81a2edc 100644
 --- a/dist/platform/lock.js

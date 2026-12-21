@@ -25,17 +25,19 @@ index 1b96885..b327200 100644
          // A running orchestrator (it holds its lock) serves every pending request and workflow: then nothing is scanned.
          // Only without one is pending work looked for, stopping at the first; the scan reads workflow journals without
 diff --git a/dist/agent/main/snapshots.js b/dist/agent/main/snapshots.js
-index bd2f085..924c6d5 100644
+index bd2f085..e6d543a 100644
 --- a/dist/agent/main/snapshots.js
 +++ b/dist/agent/main/snapshots.js
-@@ -55,14 +55,25 @@ export function workflows(home, origin, fresh = false) {
-         releaseLoadedSettledJournals();
-         return prior.result;
-     }
--    const ids = current ? prior.ids : [...new Set([...[...ix.created.keys()].map(String), ...names].filter(wid => !ix.pruned.has(wid)))].sort()
-+    const ids = current ? prior.ids : [...new Set([...[...ix.created.keys()].map(String), ...names].filter(wid => !ix.pruned.has(wid) && !ix.state.quarantined.has(wid)))].sort()
-         .filter(wid => origin === undefined || !ix.created.has(wid) || ix.created.get(wid)?.origin === origin);
-     const digests = new Map(current ? prior.digests : []), old = new Map(prior?.result.map(w => [w.wid, w])), changes = new Map();
+@@ -4,7 +4,7 @@ import { join } from "node:path";
+ import { COMMAND_INTENT, COMMAND_WITHDRAWN, liveCommandCalls } from "../../orchestrator/executor/command.js";
+ import { readCache, writeCache } from "../../kernel/cache.js";
+ import { isFileId, isFileSize, statIdentitySync } from "../../kernel/fsx.js";
+-import { forgetJournalSnapshot, journalAppends, readJournalFold, readJournalSnapshot, readJournalUncached } from "../../kernel/journal.js";
++import { JournalCorrupt, forgetJournalSnapshot, journalAppends, readJournalFold, readJournalSnapshot, readJournalUncached } from "../../kernel/journal.js";
+ import { cacheDir, journalPath } from "../../paths.js";
+ import { CT, JT, askText } from "../../types.js";
+ import { readSettled } from "../../orchestrator/settled.js";
+@@ -61,8 +61,19 @@ export function workflows(home, origin, fresh = false) {
      try {
          for (const wid of current ? prior.pending : ids) {
              const pendingRevision = (ix.revisions.get(wid) ?? 0) > (prior?.digests.get(wid)?.snapshot.rev ?? 0);
@@ -48,7 +50,7 @@ index bd2f085..924c6d5 100644
 +                from = known ? known.origin : readJournalUncached(path)?.entries.find(e => e.type === JT.created)?.origin;
 +            }
 +            catch (error) {
-+                if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? ""))) {
++                if (error instanceof JournalCorrupt) {
 +                    old.delete(wid);
 +                    continue;
 +                }
@@ -57,15 +59,6 @@ index bd2f085..924c6d5 100644
              if (origin !== undefined && from !== origin) {
                  old.delete(wid);
                  digests.set(wid, digest);
-@@ -269,7 +280,7 @@ function startedCommand(path, known) {
-  *  (startedCommand), and an unchanged journal is not read again. */
- export function unfinishedWorkflow(home, fresh = false) {
-     const { record, names } = readerWorkflowListing(home, fresh), ix = record.state, { created, pruned } = ix;
--    const ids = [...new Set([...[...created.keys()].map(String), ...names].filter(wid => !pruned.has(wid)))].sort().reverse();
-+    const ids = [...new Set([...[...created.keys()].map(String), ...names].filter(wid => !pruned.has(wid) && !ix.state.quarantined.has(wid)))].sort().reverse();
-     const finished = loadFinishedJournals(home), dirty = { value: false };
-     for (const wid of ids) {
-         const path = journalPath(home, wid);
 @@ -286,7 +297,14 @@ export function unfinishedWorkflow(home, fresh = false) {
          }
          let read;
@@ -75,7 +68,7 @@ index bd2f085..924c6d5 100644
 +                read = readJournalUncached(path);
 +            }
 +            catch (error) {
-+                if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++                if (error instanceof JournalCorrupt)
 +                    continue;
 +                throw error;
 +            }
@@ -92,7 +85,7 @@ index bd2f085..924c6d5 100644
 +            unfinished = unfinishedJournal(home, wid, path, finished, dirty, read);
 +        }
 +        catch (error) {
-+            if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++            if (error instanceof JournalCorrupt)
 +                continue;
 +            throw error;
 +        }
@@ -240,10 +233,30 @@ index bdd1520..4ccd5d3 100644
          ];
      }
 diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
-index a86e262..c152edb 100644
+index 6093983..94abbb5 100644
 --- a/dist/orchestrator/engine.js
 +++ b/dist/orchestrator/engine.js
-@@ -614,8 +614,35 @@ export class Engine {
+@@ -35,7 +35,7 @@ import { eventsLog } from "../paths.js";
+ import { parseModel, resolveModel } from "../compat/model.js";
+ import { generationModel } from "./model-choice.js";
+ import { PENDING_NOTE, generationRids, openingMessage, pendingFollowUps, pendingNotes, unsettledForward, unsettledNotify } from "./notes.js";
+-import { JournalOwnershipError, journalAppends } from "../kernel/journal.js";
++import { JournalCorrupt, JournalOwnershipError, journalAppends } from "../kernel/journal.js";
+ import { callEntries, entriesOf } from "./executor/indexes.js";
+ import { unsealedCommandCalls } from "./executor/command.js";
+ import { lazy, writeSettled } from "./settled.js";
+@@ -161,6 +161,10 @@ export class Engine {
+         this.store = new Store(ledgers);
+         this.evaluator = options.evaluator ?? new EvaluatorClient(ledgers);
+         this.events = new EventPump({ home: ledgers.home, orch: ledgers.orch, store: this.store, ...(ledgers.authority ? { authority: ledgers.authority } : {}), retentionMs: () => ledgers.config.k?.eventRetentionMs });
++        this.store.onQuarantined = async (wid, journal) => {
++            this.events.resetWorkflow?.(wid);
++            await this.executor.recoverQuarantined?.(wid, journal);
++        };
+     }
+     assertAuthority(phase) {
+         if (this.ledgers.authority && !this.ledgers.authority.alive())
+@@ -614,8 +618,30 @@ export class Engine {
              await this.executor.forward(req, this.context(found.wf, found.entry));
          }
      }
@@ -251,15 +264,10 @@ index a86e262..c152edb 100644
 +        const body = req?.body;
 +        for (const address of [body?.to, body?.target, body?.wid, req?.cond?.epoch]) {
 +            const wid = typeof address === 'string' ? address.split(/[@/]/)[0] : '';
-+            if (wid && (this.store.workflows.has(wid) || this.store.quarantined.has(wid)))
++            if (wid && this.store.workflows.has(wid))
 +                return wid;
 +        }
 +        return undefined;
-+    }
-+    quarantinedRejection(address) {
-+        const wid = typeof address === 'string' ? address.split(/[@/]/)[0] : '';
-+        const q = wid ? this.store.quarantined.get(wid) : undefined;
-+        return q ? { action: 'reject', reason: `quarantined:${wid}: ${q.reason}` } : undefined;
 +    }
      async decide(req) {
          this.assertAuthority('decide');
@@ -267,10 +275,10 @@ index a86e262..c152edb 100644
 +            return await this.decideNow(req);
 +        }
 +        catch (error) {
-+            const wid = this.addressedWid(req);
-+            if (wid && await this.store.quarantine(wid, error)) {
-+                const q = this.store.quarantined.get(wid);
-+                return { action: 'reject', reason: `quarantined:${wid}: ${q?.reason ?? String(error)}` };
++            if (error instanceof JournalCorrupt) {
++                const wid = this.addressedWid(req);
++                if (wid && await this.store.quarantineLazy(wid, error))
++                    return { action: 'reject', reason: `quarantined:${wid}: ${error.message}` };
 +            }
 +            throw error;
 +        }
@@ -279,114 +287,30 @@ index a86e262..c152edb 100644
          const body = req.body;
          for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
              const match = typeof address === 'string' && /^([^/@]+)@(\d+)(?:\/|$)/.exec(address);
-@@ -669,6 +696,9 @@ export class Engine {
-                 await this.startWorkflow(wf);
-         }
-         else if (req.kind === 'revise') {
-+            const quarantined = this.quarantinedRejection(req.body?.wid);
-+            if (quarantined)
-+                return quarantined;
-             const wf = this.store.workflows.get(req.body?.wid);
-             if (!wf)
-                 return { action: 'reject', reason: 'unknown-workflow' };
-@@ -683,6 +713,9 @@ export class Engine {
-                 await this.startWorkflow(wf);
-         }
-         else if (req.kind === 'send') {
-+            const quarantined = this.quarantinedRejection(req.body?.to);
-+            if (quarantined)
-+                return quarantined;
-             // A generation, model-choice or live forward that took this request is in the workflow it addresses (see findCall).
-             const addressed = this.workflowOf(req.body?.to);
-             const existing = addressed?.journal.entries().find(e => e.type === 'generation' && generationRids(e).includes(req.rid));
-@@ -774,6 +807,9 @@ export class Engine {
-         }
-         else if (req.kind === 'stop') {
-             const target = req.body?.target;
-+            const quarantined = this.quarantinedRejection(target);
-+            if (quarantined)
-+                return quarantined;
-             const call = this.findCall(target), wf = call?.wf ?? this.store.workflows.get(target);
-             if (!wf)
-                 return { action: 'reject', reason: 'unknown-workflow' };
-@@ -802,6 +838,9 @@ export class Engine {
-         }
-         else if (req.kind === 'resume') {
-             const { wid, origin } = req.body ?? {};
-+            const quarantined = this.quarantinedRejection(wid);
-+            if (quarantined)
-+                return quarantined;
-             if (wid && !this.store.workflows.has(wid))
-                 return { action: 'reject', reason: 'unknown-workflow' };
-             // A resume releases held work in its scope (one workflow, one session's, or all) and continues parked workflows;
-@@ -938,8 +977,52 @@ export class Engine {
-         if (this.ledgers.orch.entries().some(e => e.type === 'pruned' && e.rid === req.rid && e.wid === wid))
-             return { action: 'apply' };
-         const wf = this.store.workflows.get(wid);
--        if (!wf)
-+        if (!wf) {
-+            if (this.store.quarantined.has(wid)) {
-+                const entries = this.ledgers.orch.entries();
-+                // Verify retirement before deleting corrupt evidence or releasing writer/slot holds.
-+                if (this.executor.retireQuarantined) {
-+                    try {
-+                        await this.executor.retireQuarantined(wid);
-+                    }
-+                    catch {
-+                        return { action: 'reject', reason: 'fence-failed' };
-+                    }
-+                }
-+                else {
-+                    const held = new Map(), writers = new Map();
-+                    for (const e of entries) {
-+                        if (e.type === 'hold')
-+                            held.set(`${e.pool}:${e.slot}`, String(e.exec));
-+                        else if (e.type === 'release' && held.get(`${e.pool}:${e.slot}`) === String(e.exec))
-+                            held.delete(`${e.pool}:${e.slot}`);
-+                        else if (e.type === 'writer-hold' && !writers.has(String(e.root)))
-+                            writers.set(String(e.root), String(e.call));
-+                        else if (e.type === 'writer-release' && writers.get(String(e.root)) === String(e.call))
-+                            writers.delete(String(e.root));
-+                    }
-+                    const hasActive = [...held.values()].some(exec => exec.startsWith(`${wid}@`)) ||
-+                        [...writers.values()].some(call => call.startsWith(`${wid}@`));
-+                    if (hasActive)
-+                        return { action: 'reject', reason: 'fence-failed' };
-+                }
-+                const bytes = await this.store.footprint(wid);
-+                const createdBy = String(entries.find(e => e.type === JT.created && e.wid === wid)?.rid ?? '');
-+                const admitted = requestId(createdBy) !== undefined ? entries.find(e => e.type === 'request' && e.request.rid === createdBy)?.request : undefined;
-+                const identity = admitted ? { request: requestId(createdBy), spec_digest: specDigest(admitted) } : {};
-+                await this.ledgers.orch.append('wf-unquarantined', { wid });
-+                await this.ledgers.orch.append('pruned', { rid: req.rid, wid, endedAt: Date.now(), bytes, status: 'quarantined', retiredVerified: true, ...identity });
-+                await this.store.drop(wid);
-+                try {
-+                    await this.store.remove(wid);
-+                }
-+                catch (error) {
-+                    console.error(`durable-subagents: removal of pruned quarantined workflow ${wid} failed, retrying at next start: ${String(error)}`);
-+                }
-+                return { action: 'apply' };
-+            }
-             return { action: 'reject', reason: this.store.pruned().has(wid) ? 'already-pruned' : 'unknown-workflow' };
-+        }
-         const reason = this.unprunable(wf, cutoff) ?? await this.pruneWorkflow(req.rid, wf);
-         return reason ? { action: 'reject', reason } : { action: 'apply' };
-     }
-@@ -987,6 +1070,9 @@ export class Engine {
+@@ -987,6 +1013,10 @@ export class Engine {
          catch (error) {
              return `event-log: ${error instanceof Error ? error.message : String(error)}`;
          }
 +        // If flush() lazily decoded this workflow's journal and quarantined it, abort unverified prune.
-+        if (this.store.quarantined.has(wf.wid) || !this.store.workflows.has(wf.wid))
-+            return `quarantined:${wf.wid}: ${this.store.quarantined.get(wf.wid)?.reason ?? 'journal corrupt'}`;
++        const currentWf = this.store.workflows.get(wf.wid);
++        if (currentWf !== wf)
++            return (currentWf ? this.unprunable(currentWf) : undefined) ?? `quarantined:${wf.wid}: journal quarantined during flush`;
          const wake = wf.wake && wf.journal.entries().findLast(e => e.type === 'wake-outcome');
          const wakeReceipt = wake ? { wake: { to: wf.wake.to, state: wake.state, rev: wake.rev, ...(wake.generation !== undefined ? { generation: wake.generation } : {}), ...(wake.reason !== undefined ? { reason: wake.reason } : {}) } } : {};
          await this.ledgers.orch.append('pruned', { rid, wid: wf.wid, endedAt: done.ts, bytes, status: String(done.status), ...identity, ...wakeReceipt });
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 54355e2..ace4e3f 100644
+index d1b977c..6404516 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
+@@ -35,7 +35,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "no
+ import { fileURLToPath } from "node:url";
+ import { CT, JT, askFields, attentionEntries, isCommandCall, isEntry } from "../../types.js";
+ import { binDir, callDir, callInbox, callSession, journalPath, outboxRoot } from "../../paths.js";
+-import { JournalOwnershipError, readJournalSnapshot, syncDirectory } from "../../kernel/journal.js";
++import { JournalCorrupt, JournalOwnershipError, readJournalSnapshot, syncDirectory } from "../../kernel/journal.js";
+ import { isWinSharingError } from "../../kernel/fsx.js";
+ import { Outbox } from "../../kernel/mailbox.js";
+ import { contentHash, fileId, forwardRid } from "../../kernel/ids.js";
 @@ -61,7 +61,7 @@ import { RECOVERED, RECOVERY_VERSION, completeCalls } from "./recovered.js";
  import { observeExecution } from "./observe.js";
  import { availableMemory } from "./memory.js";
@@ -396,80 +320,70 @@ index 54355e2..ace4e3f 100644
  import { gateRetired } from "./effects/gate.js";
  import { worktreePath } from "./effects/prepare.js";
  import { checkKey, keyDir } from "./effects/worktree-path.js";
-@@ -832,9 +832,25 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -390,6 +390,13 @@ export default function createExecutor(ledgers, options = {}) {
+             await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
+         wake();
+     }
++    function commandAttemptKnown(exec) {
++        const match = /^command:(.+)#(\d+)$/.exec(exec);
++        if (!match)
++            return [];
++        const { wid, key, gen } = address(match[1]);
++        return gateJobProcesses(join(callDir(home, wid, key, gen), commandDirName(Number(match[2]))), exec);
++    }
+     function tracked(journal, exec) {
+         return trackedState(journal, exec).rows;
+     }
+@@ -418,7 +425,7 @@ export default function createExecutor(ledgers, options = {}) {
+             let retired = false;
+             try {
+                 if (exec.startsWith("command:"))
+-                    await containment.fence(exec, []);
++                    await containment.fence(exec, commandAttemptKnown(exec));
+                 else
+                     await fenceAgent(containment, journal, exec, tracked(journal, exec), opts.child);
+                 retired = true;
+@@ -851,7 +858,16 @@ export default function createExecutor(ledgers, options = {}) {
          if (active.has(call))
              return false;
          const { wid } = address(call), rev = Number(/^.*@(\d+)\//.exec(call)?.[1]);
 -        const journal = journals.get(wid), entries = journal && !journal.closed ? journal.entries() : readJournalSnapshot(journalPath(home, wid));
--        if (!entries.length)
-+        // Never read a quarantined workflow's journal; retain its writer hold until retirement is proved.
-+        if (folded().quarantined?.has(wid))
-+            return false;
 +        const journal = journals.get(wid);
 +        let entries;
 +        try {
 +            entries = journal && !journal.closed ? journal.entries() : readJournalSnapshot(journalPath(home, wid));
 +        }
 +        catch (error) {
-+            if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++            if (error instanceof JournalCorrupt)
 +                return false;
 +            throw error;
 +        }
-+        if (!entries.length) {
-+            const prunedEntry = orch.entries().findLast(e => e.type === "pruned" && String(e.wid) === wid);
-+            if (prunedEntry?.status === "quarantined" && prunedEntry.retiredVerified !== true)
-+                return false;
+         if (!entries.length)
              return true;
-+        }
          if (!writerFenced(entries, call))
-             return false;
-         const revised = entries.findLastIndex(e => e.type === "revised");
-@@ -3314,6 +3330,43 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3329,6 +3345,20 @@ export default function createExecutor(ledgers, options = {}) {
+                 await serial(async () => { await retireForwards(journal, call); await retireAttention(journal, call); });
              }
-             wake();
          },
-+        /** Fence all recorded agent executions and command attempts of a quarantined workflow before pruning and releasing its holds. */
-+        async retireQuarantined(wid) {
-+            const execs = new Set();
-+            for (const h of holdings())
-+                if (callWid(callOf(String(h.exec))) === wid)
-+                    execs.add(String(h.exec));
-+            for (const e of orch.entries())
-+                if (e.type === "hold" && callWid(callOf(String(e.exec))) === wid)
-+                    execs.add(String(e.exec));
-+            for (const exec of execs) {
-+                await containment.fence(exec, []);
-+                await release(exec);
++        /** Register a workflow journal newly quarantined at runtime and fence its recorded quarantine-exec claims. */
++        async recoverQuarantined(wid, journal) {
++            journals.set(wid, journal);
++            indexSweep(journal);
++            const quarantinedExecs = entriesOf(journal, "quarantine-exec");
++            for (const e of quarantinedExecs) {
++                const exec = String(e.exec), call = String(e.call);
++                if (await fence(journal, exec, { call }))
++                    await release(exec);
 +            }
-+            const writerCalls = [...new Set([...folded().writers.values()].map(w => w.call).filter(c => callWid(c) === wid))];
-+            for (const call of writerCalls) {
-+                const { wid: cWid, key, gen } = address(call);
-+                const cDir = callDir(home, cWid, key, gen);
-+                const attempts = new Set([1, 2]);
-+                const entries = await readdir(cDir).catch(error => {
-+                    if (error.code === "ENOENT")
-+                        return [];
-+                    throw error;
-+                });
-+                for (const name of entries) {
-+                    const match = /^command-(\d+)$/.exec(name);
-+                    if (match)
-+                        attempts.add(Number(match[1]));
-+                }
-+                for (const n of [...attempts].sort((a, b) => a - b)) {
-+                    const cmdId = commandId(call, n);
-+                    const attemptDir = join(cDir, commandDirName(n));
-+                    const known = gateJobProcesses(attemptDir, cmdId);
-+                    await containment.fence(cmdId, known);
-+                }
-+                await writerRelease(call);
++            for (const call of new Set(quarantinedExecs.map(e => String(e.call)))) {
++                await releaseQuarantinedWriter(journal, call);
 +            }
 +        },
-         busy: () => active.size > 0,
-         exclusive: fn => serial(fn),
-         quiesce() {
+         /** Stop dispatching and abort in-flight work immediately when orchestrator OS lock ownership is lost. */
+         revokeAuthority() {
+             closed = true;
 diff --git a/dist/orchestrator/ledger.js b/dist/orchestrator/ledger.js
-index f3771ac..eff2cc7 100644
+index f3771ac..69fe1d1 100644
 --- a/dist/orchestrator/ledger.js
 +++ b/dist/orchestrator/ledger.js
 @@ -15,9 +15,18 @@ import { EXHAUSTION_ENTRY_TYPES, foldExhaustion } from "./providers.js";
@@ -478,7 +392,7 @@ index f3771ac..eff2cc7 100644
  export const LEDGER_ENTRY_TYPES = ['hold', 'release', 'switch-observed', 'skip', 'config', 'config-rejected',
 -    'restart', 'orchestrator', 'recovered', 'writer-hold', 'writer-release', 'orchestrator-exit', ...EXHAUSTION_ENTRY_TYPES];
 +    'restart', 'orchestrator', 'recovered', 'writer-hold', 'writer-release', 'orchestrator-exit',
-+    'wf-quarantined', 'wf-unquarantined', ...EXHAUSTION_ENTRY_TYPES];
++    'wf-quarantined', ...EXHAUSTION_ENTRY_TYPES];
  export function emptyLedger() {
 -    return { seen: 0, held: new Map(), writers: new Map(), observed: new Set(), skips: new Map(), exhausted: new Map() };
 +    return { seen: 0, held: new Map(), writers: new Map(), observed: new Set(), skips: new Map(), exhausted: new Map(), quarantined: new Map() };
@@ -493,7 +407,7 @@ index f3771ac..eff2cc7 100644
  }
  /** Apply one orchestrator ledger entry. */
  export function applyLedger(state, e) {
-@@ -47,6 +56,14 @@ export function applyLedger(state, e) {
+@@ -47,6 +56,11 @@ export function applyLedger(state, e) {
      else if (isEntry(e, "recovered")) {
          if (state.orchestrator && state.orchestrator.pid === Number(e.pid))
              state.orchestrator.recovered = { ts: e.ts, ms: Number(e.ms) };
@@ -501,14 +415,11 @@ index f3771ac..eff2cc7 100644
 +    }
 +    else if (e.type === "wf-quarantined") {
 +        const wid = String(e.wid);
-+        state.quarantined.set(wid, { wid, byte: Number(e.byte), size: Number(e.size), reason: String(e.reason ?? ""), ts: e.ts });
-+    }
-+    else if (e.type === "wf-unquarantined") {
-+        state.quarantined.delete(String(e.wid));
++        state.quarantined.set(wid, { wid, ...(e.byte !== undefined ? { byte: Number(e.byte) } : {}), ...(e.aside ? { aside: String(e.aside) } : {}), reason: String(e.reason ?? ""), ts: e.ts });
      }
      else if (e.type === "writer-hold") {
          if (!state.writers.has(String(e.root)))
-@@ -61,6 +78,19 @@ export function applyLedger(state, e) {
+@@ -61,6 +75,19 @@ export function applyLedger(state, e) {
              state.orchestrator.exited = true;
          if (e.reason)
              state.lastExit = { pid: e.pid, ts: e.ts, reason: e.reason, ...(e.signal ? { signal: e.signal } : {}), ...(e.error ? { error: e.error } : {}) };
@@ -528,7 +439,7 @@ index f3771ac..eff2cc7 100644
      }
      foldExhaustion(state.exhausted, e);
  }
-@@ -69,7 +99,7 @@ export function applyLedger(state, e) {
+@@ -69,7 +96,7 @@ export function applyLedger(state, e) {
  export function foldLedger(state, entries) {
      // Journal readers keep the entry objects of a ledger as it grows (kernel/journal.ts), so identity tells them apart.
      if (state.seen && entries[state.seen - 1] !== state.last)
@@ -568,23 +479,28 @@ index fb34843..a1c7606 100644
  function loadReaderLedgerCheckpoint(home, path) {
      const payload = readBinaryCache(readerLedgerCheckpointPath(home));
 diff --git a/dist/orchestrator/snapshot.js b/dist/orchestrator/snapshot.js
-index e8c1103..77a924c 100644
+index 6bd8a05..fdf66ee 100644
 --- a/dist/orchestrator/snapshot.js
 +++ b/dist/orchestrator/snapshot.js
-@@ -7,7 +7,7 @@ import { FANOUT_BODIES } from "../compat/fanout.js";
+@@ -5,9 +5,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
+ import { join } from "node:path";
+ import { FANOUT_BODIES } from "../compat/fanout.js";
  import { fileIdentityKey, isFileId, isFileSize, statIdentitySync } from "../kernel/fsx.js";
- import { crc32, forgetJournalSnapshot, forgetJournalSnapshotsIf, journalAppends, readJournalRecord, readJournalSnapshot, readJournalUncached } from "../kernel/journal.js";
+-import { crc32, forgetJournalSnapshot, forgetJournalSnapshotsIf, journalAppends, readJournalRecord, readJournalSnapshot, readJournalUncached } from "../kernel/journal.js";
++import { JournalCorrupt, crc32, forgetJournalSnapshot, forgetJournalSnapshotsIf, journalAppends, readJournalRecord, readJournalSnapshot, readJournalUncached } from "../kernel/journal.js";
  import { readCache, writeCache } from "../kernel/cache.js";
 -import { digestDir, journalPath, pinnedDir, workflowDir } from "../paths.js";
 +import { digestDir, journalPath, orchInbox, pinnedDir, workflowDir } from "../paths.js";
  import { JT, askText, attentionEntries, isEntry } from "../types.js";
  import { parseModel, resolveModel } from "../compat/model.js";
  import { heldOn, isModelPool, modelLimit, modelPool, slotsFull } from "./slots.js";
-@@ -150,6 +150,26 @@ function plannedTotal(home, wid, rev) {
+@@ -150,6 +150,28 @@ function plannedTotal(home, wid, rev) {
  const zero = () => ({ input: 0, output: 0, costUsd: 0 });
  const nonzero = (u) => !!u && (u.input > 0 || u.output > 0 || u.costUsd > 0);
  const clip = (text, n) => text.length > n ? `${text.slice(0, n)}…` : text;
 +function corruptionByte(error) {
++    if (error instanceof JournalCorrupt)
++        return error.byte;
 +    const match = /^Journal corruption at byte (\d+)/.exec(error instanceof Error ? error.message : String(error ?? ""));
 +    return match ? Number(match[1]) : undefined;
 +}
@@ -607,7 +523,15 @@ index e8c1103..77a924c 100644
  const MESSAGES = new Set(["steer", "notify", "follow-up", "answer", "continue", "task"]);
  /** P7, P27: A pending send that carries a message to the agent (model switches and withdrawals are controls). */
  export const pendingMessage = (s) => s.state === "pending" && MESSAGES.has(s.kind);
-@@ -1295,7 +1315,16 @@ export function ledgerIdentity(record) {
+@@ -573,6 +595,7 @@ function snapshotReducer(wid, entries) {
+             wid, rev, ...(typeof created?.name === "string" ? { name: created.name } : {}),
+             ...(created ? { origin: String(created.origin), cwd: String(created.cwd), startedAt: created.ts } : {}),
+             status: done ? done.status : "running",
++            ...(done?.quarantined === true ? { quarantined: true } : {}),
+             ...(latestCalls({ calls: list }).some(c => c.phase !== "sealed") ? { active: true } : {}),
+             ...(done?.error ? { error: String(done.error) } : {}), ...(done && "result" in done ? { result: structuredClone(done.result) } : {}),
+             ...(done ? { endedAt: done.ts } : {}),
+@@ -1295,7 +1318,16 @@ export function ledgerIdentity(record) {
  }
  function snapshotWithLedger(home, wid, ix, mark) {
      const pendingRevision = (ix.revisions.get(wid) ?? 0) > (digests.get(pathsOf(home, wid).journal)?.digest.snapshot.rev ?? 0);
@@ -625,7 +549,7 @@ index e8c1103..77a924c 100644
      const paused = isLive(base) && !!readerHold(ix, wid, ix.created.get(wid)?.origin), hit = decorated.get(base);
      const slotMark = queueMark(base, ix.state, mark);
      if (hit && hit.planned === planned && hit.labels === l && hit.session === s && hit.paused === paused && hit.slotMark === slotMark)
-@@ -1422,6 +1451,7 @@ export function compactWorkflow(wf, leases) {
+@@ -1422,6 +1454,7 @@ export function compactWorkflow(wf, leases) {
      const progress = progressOf(wf); // v12 §4
      return {
          wid: wf.wid, ...(wf.name ? { name: wf.name } : {}), ...(wf.origin ? { origin: wf.origin } : {}), status: wf.status,
@@ -633,7 +557,7 @@ index e8c1103..77a924c 100644
          ...(wf.active ? { active: true } : {}), rev: wf.rev,
          ...(wf.startedAt !== undefined ? { startedAt: wf.startedAt } : {}), ...(wf.endedAt !== undefined ? { endedAt: wf.endedAt } : {}),
          ...(wf.error ? { error: clip(wf.error, 500) } : {}), usage: wf.usage ?? zero(), counts: wf.counts,
-@@ -1455,11 +1485,25 @@ function snapshots(home, origin) {
+@@ -1455,11 +1488,25 @@ function snapshots(home, origin) {
      const owned = (w) => !!origin && ownedBy(w, origin);
      const { since, held, labels, session } = heldWorkflows(home);
      const full = (wid, ledgerOrigin) => {
@@ -662,7 +586,7 @@ index e8c1103..77a924c 100644
          if (facts) {
              let wf;
              return { wid, settled: true, own: owned({ origin: facts.origin ?? ledgerOrigin, session: session(wid) || facts.session }),
-@@ -1473,6 +1517,19 @@ function snapshots(home, origin) {
+@@ -1473,6 +1520,19 @@ function snapshots(home, origin) {
  /** P25, T10: Compact status of all workflows: own session first, then newest first; finished ones beyond the first `keep` collapse into a count. */
  export function statusView(home, options = {}) {
      const keep = options.keep ?? 10;
@@ -682,13 +606,13 @@ index e8c1103..77a924c 100644
      const { all, since } = snapshots(home, options.origin), leases = leaseState(home), byCall = leaseCalls(leases);
      let finished = 0;
      const shown = all.filter(w => !w.settled || ++finished <= keep).map(w => w.snapshot());
-@@ -1503,13 +1560,28 @@ const latestCalls = (wf) => [...new Map(wf.calls.map(c => [c.key, c])).values()]
+@@ -1503,13 +1563,28 @@ const latestCalls = (wf) => [...new Map(wf.calls.map(c => [c.key, c])).values()]
   *  its version is not the one this process loaded: running work stays on the version it started with. */
  export function orchestratorView(state, loaded = packageVersion(), now = Date.now()) {
      const o = state.orchestrator;
 -    if (!o || o.exited || !processAlive(o.pid, o.start))
 -        return {};
-+    const quarantined = [...(state.quarantined?.values() ?? [])].map(q => ({ wid: q.wid, byte: q.byte, size: q.size, reason: q.reason }));
++    const quarantined = [...(state.quarantined?.values() ?? [])].map(q => ({ wid: q.wid, ...(q.byte !== undefined ? { byte: q.byte } : {}), ...(q.aside ? { aside: q.aside } : {}), reason: q.reason }));
 +    if (!o || o.exited || !processAlive(o.pid, o.start)) {
 +        const f = state.startupFailures;
 +        if (!f)
@@ -714,7 +638,7 @@ index e8c1103..77a924c 100644
  }
  /** Whether the recorded orchestrator still runs. On Linux and Windows its start time also tells it from a later process
   *  given the same pid after a crash (elsewhere the pid alone is checked). */
-@@ -1624,7 +1696,9 @@ export function slotsView(home, now = Date.now()) {
+@@ -1624,7 +1699,9 @@ export function slotsView(home, now = Date.now()) {
          return list.length ? ` (${list.join(", ")})` : "";
      };
      const slots = names.map(p => slotLine(p, holders.get(p) ?? 0, limits[p]?.slots) + perModel(p) + who(p));
@@ -725,7 +649,7 @@ index e8c1103..77a924c 100644
          ...(exhausted.length ? { exhausted } : {}),
          ...(rejected ? { configRejected: `${clip(rejected.error, 200)} (${age(now - rejected.ts)} ago); ${config ? config.hash : "the start settings"} stay in effect` } : {}) };
  }
-@@ -1632,6 +1706,20 @@ export function slotsView(home, now = Date.now()) {
+@@ -1632,6 +1709,20 @@ export function slotsView(home, now = Date.now()) {
   *  The full view (every call's last line and usage) ran to tens of thousands of tokens on a busy home. */
  export function statusBrief(home, options = {}) {
      const keep = options.keep ?? 5, now = options.now ?? Date.now(), origin = options.origin;
@@ -737,30 +661,30 @@ index e8c1103..77a924c 100644
 +        if (byte === undefined)
 +            throw error;
 +        return {
-+            active: [],
-+            finished: [],
++            active: [], finished: [],
 +            orchestrator: `not running (orchestrator ledger corrupt at byte ${byte})`,
 +            orchestratorError: { error: `orchestrator ledger corrupt at byte ${byte}`, byte },
++            hint: "status wid=<wid> shows one workflow (outputs clipped); add key=<key> for one call's full result, or full:true for everything",
 +        };
 +    }
      const { all: listed } = snapshots(home, origin), leases = leaseState(home), byCall = leaseCalls(leases, now);
      const mine = (w) => !origin || ownedBy(w, origin);
      const line = (w) => {
-@@ -1661,7 +1749,7 @@ export function statusBrief(home, options = {}) {
+@@ -1661,7 +1752,7 @@ export function statusBrief(home, options = {}) {
          const asking = open.filter(a => a.kind === "question" && a.call).map(a => ({ to: `${w.wid}/${callKey(a.call)}`, ...(a.qid ? { qid: a.qid } : {}),
              ...(w.calls.some(c => c.callId === a.call && c.hibernated) ? { hibernated: true } : {}), question: clip(a.text, 300), ...(a.decision_needed !== undefined ? { rev: a.rev, decision_needed: clip(a.decision_needed, 300) } : {}) }));
          const alerts = open.filter(a => a.kind !== "question").map(a => `${a.kind}${a.call ? ` ${w.wid}/${callKey(a.call)}` : ""}: ${clip(a.text, 200)}`);
 -        return { wid: w.wid, ...(w.labels ? { labels: labelsText(w.labels) } : {}), ...(w.name ? { name: w.name } : {}), status: w.status, ...(w.active ? { active: true } : {}), ...(w.paused ? { paused: true } : {}), ...(w.followUps ? { followUps: w.followUps } : {}),
-+        return { wid: w.wid, ...(w.labels ? { labels: labelsText(w.labels) } : {}), ...(w.name ? { name: w.name } : {}), status: w.status, ...(w.quarantined ? { quarantined: true, ...(w.error ? { error: clip(w.error, 200) } : {}) } : {}), ...(w.active ? { active: true } : {}), ...(w.paused ? { paused: true } : {}), ...(w.followUps ? { followUps: w.followUps } : {}),
++        return { wid: w.wid, ...(w.labels ? { labels: labelsText(w.labels) } : {}), ...(w.name ? { name: w.name } : {}), status: w.status, ...(w.quarantined ? { quarantined: true } : {}), ...(w.active ? { active: true } : {}), ...(w.paused ? { paused: true } : {}), ...(w.followUps ? { followUps: w.followUps } : {}),
              progress: `${p.done}/${p.total}${p.plus ? "+" : ""}`, tokens: tokens(w.usage), calls,
              ...(asking.length ? { asking } : {}), ...(alerts.length ? { alerts } : {}) };
      };
-@@ -1799,7 +1887,17 @@ export function statusDetail(home, wid) {
+@@ -1799,7 +1890,16 @@ export function statusDetail(home, wid) {
      const origin = origins(home);
      if (!origin.has(wid))
          throw new Error(prunedIds(home).has(wid) ? `Workflow ${wid} was pruned` : `Unknown workflow: ${wid}`);
 -    const held = heldWorkflows(home), wf = labelled(workflowSnapshot(home, wid), held.labels(wid), held.session(wid)), log = scriptLogPath(home, wid);
-+    const held = heldWorkflows(home);
++    const held = heldWorkflows(home), log = scriptLogPath(home, wid);
 +    let wf;
 +    try {
 +        wf = labelled(workflowSnapshot(home, wid), held.labels(wid), held.session(wid));
@@ -770,71 +694,72 @@ index e8c1103..77a924c 100644
 +            throw error;
 +        return quarantinedWorkflowSnapshot(wid, error, origin.get(wid), held.labels(wid), held.session(wid));
 +    }
-+    const log = scriptLogPath(home, wid);
      const calls = wf.calls.map(c => { const awaiting = awaitingRuns(home, wid, c.key, wf.rev); return awaiting ? { ...c, awaiting } : c; });
      return { ...wf, calls, ...(wf.origin === undefined && origin.get(wid) !== undefined ? { origin: origin.get(wid) } : {}), ...(existsSync(log) ? { scriptLog: log } : {}),
          ...(isLive(wf) && held.held(wid) ? { paused: true } : {}) };
 diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
-index 3b1a0de..b75d4e1 100644
+index ddc2743..e8e6ad7 100644
 --- a/dist/orchestrator/store.js
 +++ b/dist/orchestrator/store.js
-@@ -202,9 +202,16 @@ export async function diskUsage(path) {
-         total += await diskUsage(join(path, name));
-     return total;
- }
-+/** First bad byte offset from a journal corruption error, or undefined for any other error. */
-+export function journalCorruptionByte(error) {
-+    const match = /^Journal corruption at byte (\d+)/.exec(error instanceof Error ? error.message : String(error ?? ''));
-+    return match ? Number(match[1]) : undefined;
-+}
- /** A1, P11: Own shared workflow handles and reconcile create intents after a crash. */
- export class Store {
-     workflows = new Map();
-+    /** Workflows whose journal failed strict interior decode during recovery; kept untouched on disk. */
-+    quarantined = new Map();
+@@ -18,7 +18,7 @@ import { emptyLedger, foldLedger, holdings } from "./ledger.js";
+ import { readSettled, settledPath } from "./settled.js";
+ import { publishFile } from "../kernel/mailbox.js";
+ import { replacePath } from "../kernel/fsx.js";
+-import { digestDir, factsDir, journalPath, pinnedDir, workflowDir } from "../paths.js";
++import { callDir, digestDir, factsDir, journalPath, pinnedDir, workflowDir } from "../paths.js";
+ import { JT } from "../types.js";
+ import { pinOrigin } from "./origin.js";
+ import { captureOf, factsOf } from "./exact.js";
+@@ -210,6 +210,8 @@ export class Store {
+     quarantined = new Set();
      /** Called after each append to a workflow journal (the event pump derives from it). */
      appended;
++    /** Optional hook invoked when a lazy workflow journal is quarantined at runtime (resets pump watermark & registers journal). */
++    onQuarantined;
      ledgers;
-@@ -235,14 +242,20 @@ export class Store {
-     }
-     /** What the store looks up in the orchestrator ledger, folded over appended entries only (first entry wins, as find). */
-     ix = { seen: 0, pruned: new Set(), created: new Set(), createIntents: [], createByRid: new Map(),
--        createByWid: new Map(), reviseByRid: new Map(), rids: new Map() };
-+        createByWid: new Map(), reviseByRid: new Map(), rids: new Map(), quarantined: new Map() };
-     constructor(ledgers) { this.ledgers = ledgers; }
-     index() {
-         const ix = this.ix, entries = this.ledgers.orch.committed?.() ?? this.ledgers.orch.entries();
-         while (ix.seen < entries.length) {
-             const e = entries[ix.seen++];
--            if (e.type === 'pruned')
-+            if (e.type === 'pruned') {
-                 ix.pruned.add(String(e.wid));
-+                ix.quarantined.delete(String(e.wid));
+     /** Terminal workflows awaiting file verification; reuse their immutable revision intent instead of a wrapper. */
+     unverified = new Map();
+@@ -769,8 +771,19 @@ export class Store {
+             push('quarantine-exec', { call: cut > 0 ? exec.slice(0, cut) : exec, exec });
+         }
+         for (const call of orphanedWriterCalls) {
+-            push('quarantine-exec', { call, exec: `command:${call}#1` });
+-            push('quarantine-exec', { call, exec: `command:${call}#2` });
++            const attempts = new Set([1, 2]);
++            const match = /^([^/@]+)@\d+\/(.+)@(\d+)$/.exec(call);
++            if (match) {
++                const cDir = callDir(this.ledgers.home, match[1], match[2], Number(match[3]));
++                const names = await readdir(cDir).catch(err => err.code === 'ENOENT' ? [] : []);
++                for (const name of names) {
++                    const m = /^command-(\d+)$/.exec(name);
++                    if (m)
++                        attempts.add(Number(m[1]));
++                }
 +            }
-+            else if (e.type === 'wf-quarantined')
-+                ix.quarantined.set(String(e.wid), { byte: Number(e.byte), size: Number(e.size), reason: String(e.reason ?? '') });
-+            else if (e.type === 'wf-unquarantined')
-+                ix.quarantined.delete(String(e.wid));
-             else if (e.type === JT.created)
-                 ix.created.add(String(e.rid));
-             else if (e.type === 'create-intent' || e.type === 'revise-intent') {
-@@ -586,6 +599,7 @@ export class Store {
-     async drop(wid) {
-         clearTimeout(this.pinRest.get(wid));
-         this.pinRest.delete(wid);
-+        this.quarantined.delete(wid);
-         const wf = this.workflows.get(wid);
-         this.workflows.delete(wid);
-         await wf?.journal.close();
-@@ -609,6 +623,28 @@ export class Store {
-                 await rm(join(digestDir(this.ledgers.home), name), { force: true });
-         await rm(join(factsDir(this.ledgers.home), wid), { recursive: true, force: true });
++            for (const n of [...attempts].sort((a, b) => a - b))
++                push('quarantine-exec', { call, exec: `command:${call}#${n}` });
+         }
+         if (lastRevise && Number(lastRevise.revision) > 1) {
+             push('revised', {
+@@ -806,9 +819,43 @@ export class Store {
+         forgetJournalSnapshot(path);
+         await rm(settledPath(this.ledgers.home, wid), { force: true });
+         await rm(join(digestDir(this.ledgers.home), `${wid}.json`), { force: true });
++        const byte = error instanceof JournalCorrupt ? error.byte : undefined;
++        const alreadyNoted = orchEntries.some(e => e.type === 'wf-quarantined' && String(e.wid) === wid && e.aside === aside);
++        if (!alreadyNoted)
++            await this.ledgers.orch.append('wf-quarantined', { wid, ...(byte !== undefined ? { byte } : {}), aside, reason });
+         console.error(`durable-subagents: workflow ${wid} journal corrupt, failing workflow: ${reason}`);
+         return openJournal(path, this.ledgers.authority ? { authority: this.ledgers.authority } : undefined);
      }
-+    /** Record a workflow as quarantined without touching its journal bytes on disk; returns true if error was corruption. */
-+    async quarantine(wid, error, intent) {
-+        const byte = journalCorruptionByte(error);
-+        if (byte === undefined)
-+            return false;
++    /** Quarantine a lazy workflow journal whose interior corruption was first discovered on decode during intake,
++     *  backfill, compaction, or prune, using the same upstream aside + terminal replacement journal model. */
++    async quarantineLazy(wid, error) {
++        if (!(error instanceof JournalCorrupt))
++            return undefined;
++        const intent = this.index().createByWid.get(wid);
++        if (!intent || this.pruned().has(wid))
++            return undefined;
 +        clearTimeout(this.pinRest.get(wid));
 +        this.pinRest.delete(wid);
 +        this.unverified.delete(wid);
@@ -842,58 +767,21 @@ index 3b1a0de..b75d4e1 100644
 +        this.workflows.delete(wid);
 +        await existing?.journal.close().catch(() => { });
 +        const path = journalPath(this.ledgers.home, wid);
-+        const size = await stat(path).then(info => info.size, () => 0);
-+        const reason = error instanceof Error ? error.message : String(error);
-+        const prior = this.index().quarantined.get(wid);
-+        if (!prior || prior.byte !== byte || prior.size !== size || prior.reason !== reason)
-+            await this.ledgers.orch.append('wf-quarantined', { wid, byte, size, reason });
-+        const meta = intent ?? this.index().createByWid.get(wid);
-+        this.quarantined.set(wid, { wid, byte, size, reason, ...(meta?.origin !== undefined ? { origin: meta.origin } : {}), ...(meta?.cwd !== undefined ? { cwd: meta.cwd } : {}), ...(meta?.name !== undefined ? { name: meta.name } : {}) });
-+        console.error(`durable-subagents: quarantined workflow ${wid} (${reason}); journal preserved at ${path}`);
-+        return true;
++        const journal = await this.quarantineJournal(intent, path, error);
++        const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
++        const revision = revised ? Number(revised.revision) : 1, current = revised ?? intent;
++        const fallbackPins = () => ({
++            pins: { source: '', args: null, agents: [], inputs: {} }, scriptPath: join(pinnedDir(this.ledgers.home, wid), 'script.js'), inputs: {},
++        });
++        const files = await this.pinnedFiles(wid, revision, current, false).catch(fallbackPins);
++        const wf = { wid, revision, origin: intent.origin, cwd: intent.cwd, journal, ...files, ...(intent.wake ? { wake: intent.wake } : {}) };
++        this.releasePins(wf);
++        this.unverified.set(wid, current);
++        journal.onAppend = () => this.appended?.(wid);
++        this.workflows.set(wid, wf);
++        await this.onQuarantined?.(wid, journal);
++        return wf;
 +    }
-     /** A1, A5: Restore committed revisions; the engine reconciles pending retirement intents. A pruned wid is never
-      *  materialized again; its interrupted removal is finished here (a failure is reported and retried next start). */
-     async recover() {
-@@ -621,13 +657,28 @@ export class Store {
-                 console.error(`durable-subagents: removal of pruned workflow ${wid} failed, retrying at next start: ${String(error)}`);
-             }
-         }
--        for (const intent of [...this.index().createIntents])
--            if (!pruned.has(String(intent.wid)))
--                await this.materialize(intent);
-+        for (const intent of [...this.index().createIntents]) {
-+            const wid = String(intent.wid);
-+            if (pruned.has(wid))
-+                continue;
-+            const wasQuarantined = this.index().quarantined.has(wid);
-+            try {
-+                // Never clear an existing quarantine via a tail-only lazy check: require a full eager interior decode.
-+                await this.materialize(intent, wasQuarantined ? { eager: true } : undefined);
-+                if (wasQuarantined)
-+                    await this.ledgers.orch.append('wf-unquarantined', { wid });
-+                this.quarantined.delete(wid);
-+            }
-+            catch (error) {
-+                if (await this.quarantine(wid, error, intent))
-+                    continue;
-+                throw error;
-+            }
-+        }
-     }
-     /** A1: A workflow that already ended (its journal's current revision is terminal) is materialized from its pinned
-      *  files' record without verifying them (see ready): a start does not hash the pinned files of finished history. */
--    async materialize(intent) {
-+    async materialize(intent, options = {}) {
-         const wid = intent.wid, existing = this.workflows.get(wid);
-         if (existing)
-             return existing;
-@@ -636,7 +687,7 @@ export class Store {
-         const path = journalPath(this.ledgers.home, wid);
-         const journalOpts = this.ledgers.authority ? { authority: this.ledgers.authority } : undefined;
-         // A settled workflow (settled.ts) whose journal is still what its record describes opens without decoding it.
--        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
-+        const settled = options.eager ? undefined : readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
-         if (settled && lazy) {
-             try {
-                 const current = settled.revised ?? intent, files = await this.pinnedFiles(wid, settled.revision, current, false);
+     /** A1: Close shared journals only after engine and executor activity retires. */
+     async close() {
+         for (const timer of this.pinRest.values())

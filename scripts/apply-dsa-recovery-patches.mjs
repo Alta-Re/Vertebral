@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Apply or verify the ordered VER-DSA-RECOVERY-001 patch series on installed pi-durable-subagents@1.8.1.
+// Apply or verify the ordered VER-DSA-RECOVERY-001 patch series on installed pi-durable-subagents@1.8.2.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -9,15 +9,16 @@ import { parseArgs } from "node:util";
 
 const gitRepositoryVariables = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"]);
 const patchDir = fileURLToPath(new URL("../patches/harness-dsa-recovery/", import.meta.url));
-const winhidePatchPath = fileURLToPath(new URL("../patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch", import.meta.url));
+const winhidePatchPath = fileURLToPath(new URL("../patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch", import.meta.url));
 
-const targetPackage = {
+export const TARGET_PACKAGE = {
 	name: "pi-durable-subagents",
-	version: "1.8.1",
+	version: "1.8.2",
 	directory: "vendor/pi-durable-subagents",
 };
 
 export const RECOVERY_PATCHES = [
+	"00-vertebral-compat.patch",
 	"01-single-writer-and-journal-guard.patch",
 	"02-per-wid-quarantine-and-startup-status.patch",
 	"03-slot-reconciliation-and-idempotent-hold.patch",
@@ -29,10 +30,10 @@ export const RECOVERY_PATCHES = [
 const usage = `Usage: node scripts/apply-dsa-recovery-patches.mjs [--agent-dir <dir>] [--check | --dry-run]
   With no mode flag, apply missing VER-DSA-RECOVERY-001 patches and verify the series is applied.
   --agent-dir <dir>  Agent directory (default: ~/.vertebral/agent).
-  --check            Read-only; exit 0 only if all 6 patches are already applied.
-  --dry-run          Read-only; exit 0 if all 6 patches are applied or applicable.
+  --check            Read-only; exit 0 only if all ${RECOVERY_PATCHES.length} patches are already applied.
+  --dry-run          Read-only; exit 0 if all ${RECOVERY_PATCHES.length} patches are applied or applicable.
   --help             Print this help.
-Requires git on PATH and pi-durable-subagents@1.8.1 with patches/harness-windows-hide already applied.`;
+Requires git on PATH and ${TARGET_PACKAGE.name}@${TARGET_PACKAGE.version} with patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch already applied.`;
 
 function main() {
 	const { values } = parseArgs({
@@ -47,8 +48,8 @@ function main() {
 
 	const agentDir = resolve(values["agent-dir"] ?? join(homedir(), ".vertebral", "agent"));
 	const mode = values.check ? "check" : values["dry-run"] ? "dry-run" : "apply";
-	const label = `${targetPackage.name}@${targetPackage.version} (dsa-recovery)`;
-	const status = processSeries(join(agentDir, targetPackage.directory), mode);
+	const label = `${TARGET_PACKAGE.name}@${TARGET_PACKAGE.version} (dsa-recovery)`;
+	const status = processSeries(join(agentDir, TARGET_PACKAGE.directory), mode);
 	console.log(`${label}: ${status}`);
 	if (status === "not applied") process.exitCode = 1;
 }
@@ -63,6 +64,9 @@ function touchedFilesOf(patchPaths) {
 			throw new Error(`cannot read patch at ${patchPath}: ${error.message}`);
 		}
 		for (const match of text.matchAll(/^--- a\/(.+)$/gm)) {
+			files.add(match[1].trim());
+		}
+		for (const match of text.matchAll(/^\+\+\+ b\/(.+)$/gm)) {
 			files.add(match[1].trim());
 		}
 	}
@@ -89,9 +93,9 @@ function processSeries(directory, mode) {
 	} catch (error) {
 		throw new Error(`cannot read package metadata at ${manifestPath}; check the install or --agent-dir (${error.message})`);
 	}
-	if (manifest?.name !== targetPackage.name || manifest?.version !== targetPackage.version) {
+	if (manifest?.name !== TARGET_PACKAGE.name || manifest?.version !== TARGET_PACKAGE.version) {
 		throw new Error(
-			`package mismatch at ${manifestPath}: expected ${targetPackage.name}@${targetPackage.version}, found ${manifest?.name ?? "<missing name>"}@${manifest?.version ?? "<missing version>"}; use the pinned package or re-review the patch series`,
+			`package mismatch at ${manifestPath}: expected ${TARGET_PACKAGE.name}@${TARGET_PACKAGE.version}, found ${manifest?.name ?? "<missing name>"}@${manifest?.version ?? "<missing version>"}; use the pinned package or re-review the patch series`,
 		);
 	}
 
@@ -108,11 +112,11 @@ function processSeries(directory, mode) {
 		const winhideFwd = checkPatch(cwd, winhidePatchPath, ["--check"]);
 		if (winhideFwd.status === 0) {
 			throw new Error(
-				`prerequisite not applied at ${directory}: apply patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch first (node scripts/apply-harness-patches.mjs)`,
+				`prerequisite not applied at ${directory}: apply patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch first (node scripts/apply-harness-patches.mjs)`,
 			);
 		}
 		throw new Error(
-			`prerequisite conflict at ${directory}: patches/harness-windows-hide/durable-subagents-1.8.1-winhide.patch is neither applied nor applicable (${gitError(winhideRev)})`,
+			`prerequisite conflict at ${directory}: patches/harness-windows-hide/durable-subagents-1.8.2-winhide.patch is neither applied nor applicable (${gitError(winhideRev)})`,
 		);
 	}
 
@@ -220,7 +224,12 @@ function checkPatch(cwd, patchPath, flags) {
 	const result = gitApply(cwd, patchPath, flags);
 	if (result.status === 0) return result;
 	const diagnostics = result.stderr.split(/\r?\n/).filter((line) => /^(?:error|fatal): /.test(line));
-	if (diagnostics.length > 0 && diagnostics.every((line) => /^error: (?:patch failed: |.*: patch does not apply$|.*: No such file or directory$)/.test(line))) {
+	if (
+		diagnostics.length > 0 &&
+		diagnostics.every((line) =>
+			/^error: (?:patch failed: |.*: patch does not apply$|.*: No such file or directory$|.*: already exists in working directory$)/.test(line),
+		)
+	) {
 		return result;
 	}
 	throw new Error(`git apply ${flags.join(" ")} failed at ${cwd}: ${gitError(result)}`);
@@ -229,12 +238,16 @@ function checkPatch(cwd, patchPath, flags) {
 function gitApply(cwd, patchPath, flags) {
 	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !gitRepositoryVariables.has(key.toUpperCase())));
 	env.GIT_CEILING_DIRECTORIES = dirname(cwd);
-	const result = spawnSync("git", ["-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--whitespace=nowarn", ...flags, patchPath], {
-		cwd,
-		env,
-		encoding: "utf8",
-		windowsHide: true,
-	});
+	const result = spawnSync(
+		"git",
+		["-c", "core.longpaths=true", "-c", "apply.ignoreWhitespace=no", "-c", "core.autocrlf=false", "apply", "-p1", "--whitespace=nowarn", ...flags, patchPath],
+		{
+			cwd,
+			env,
+			encoding: "utf8",
+			windowsHide: true,
+		},
+	);
 	if (result.error?.code === "ENOENT") throw new Error("git was not found on PATH; install or locate git and retry");
 	if (result.error) throw new Error(`could not run git apply: ${result.error.message}`);
 	if (result.signal) throw new Error(`git apply was terminated by ${result.signal}`);

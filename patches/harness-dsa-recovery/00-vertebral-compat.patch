@@ -1,0 +1,788 @@
+diff --git a/dist/compat/durable-session.js b/dist/compat/durable-session.js
+new file mode 100644
+index 0000000..927575e
+--- /dev/null
++++ b/dist/compat/durable-session.js
+@@ -0,0 +1,140 @@
++import { CT } from "../types.js";
++
++/** Extract Vertebral 0.1.0 durable storage metadata from a session index header. */
++export function extractDurableLocation(entries) {
++    const header = entries?.[0];
++    if (!header || header.type !== "session")
++        return undefined;
++    const loc = header.durableLocation;
++    if (!loc || typeof loc.directory !== "string" || !loc.directory)
++        return undefined;
++    const active = Number(loc.active ?? 1);
++    return {
++        directory: loc.directory,
++        active: Number.isFinite(active) && active > 0 ? active : 1,
++    };
++}
++
++/** Parse complete JSONL commit lines from Vertebral's durable `main.jsonl` into flat SessionEntry records. */
++export function parseDurableCommits(text, activeConversationId = 1) {
++    const entries = [];
++    if (!text)
++        return entries;
++    for (const line of text.split(/\r?\n/)) {
++        if (!line.trim())
++            continue;
++        let commit;
++        try {
++            commit = JSON.parse(line);
++        }
++        catch {
++            continue;
++        }
++        if (!commit || commit.type !== "commit" || !Array.isArray(commit.writes))
++            continue;
++        for (const w of commit.writes) {
++            if (!w || w.type !== "entry" || !w.value || typeof w.value !== "object")
++                continue;
++            const v = w.value;
++            if (Number(v.conversationId ?? 1) !== activeConversationId)
++                continue;
++            const kind = v.kind;
++            if (kind === "coding-agent.custom" && v.data && typeof v.data === "object") {
++                const d = v.data;
++                const ts = typeof d.timestamp === "number" ? new Date(d.timestamp).toISOString() : undefined;
++                entries.push({
++                    type: "custom_message",
++                    id: `durable-${v.id}`,
++                    customType: d.customType,
++                    content: d.content,
++                    display: d.display,
++                    ...(d.details !== undefined ? { details: d.details } : {}),
++                    ...(ts ? { timestamp: ts } : {}),
++                });
++                continue;
++            }
++            if ((kind === "pi.assistant" || kind === "pi.user" || kind === "pi.tool-result") && Array.isArray(v.model)) {
++                for (let i = 0; i < v.model.length; i++) {
++                    const m = v.model[i];
++                    if (!m || typeof m !== "object")
++                        continue;
++                    const ts = typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : undefined;
++                    entries.push({
++                        type: "message",
++                        id: i === 0 ? `durable-${v.id}` : `durable-${v.id}-${i}`,
++                        ...(ts ? { timestamp: ts } : {}),
++                        message: m,
++                    });
++                }
++            }
++        }
++    }
++    return entries;
++}
++
++function entryTimeMs(entry) {
++    if (typeof entry?.timestamp === "string") {
++        const parsed = Date.parse(entry.timestamp);
++        if (Number.isFinite(parsed))
++            return parsed;
++    }
++    const msgTs = entry?.message?.timestamp;
++    if (typeof msgTs === "number" && Number.isFinite(msgTs))
++        return msgTs;
++    return Number.MAX_SAFE_INTEGER;
++}
++
++/** Merge Vertebral index entries (`session.jsonl`) with projected durable store entries (`main.jsonl`) in chronological order. */
++export function mergeDurableEntries(indexEntries, durableEntries) {
++    if (!durableEntries || durableEntries.length === 0)
++        return indexEntries;
++    const headers = [];
++    const items = [];
++    for (let i = 0; i < indexEntries.length; i++) {
++        const e = indexEntries[i];
++        if (i === 0 && e?.type === "session") {
++            headers.push(e);
++            continue;
++        }
++        items.push({ entry: e, src: 0, idx: i, t: entryTimeMs(e) });
++    }
++    for (let i = 0; i < durableEntries.length; i++) {
++        const e = durableEntries[i];
++        items.push({ entry: e, src: 1, idx: i, t: entryTimeMs(e) });
++    }
++    items.sort((a, b) => (a.t - b.t) || (a.src - b.src) || (a.idx - b.idx));
++    const merged = [...headers];
++    let prevId = null;
++    for (const item of items) {
++        const e = item.entry;
++        const next = e && typeof e === "object" && "id" in e ? { ...e, parentId: prevId } : e;
++        merged.push(next);
++        if (next && typeof next.id === "string")
++            prevId = next.id;
++    }
++    return merged;
++}
++
++/** Read only complete newline-terminated lines from an open file handle starting at `from`. */
++export async function readCompleteLinesFrom(file, from, size) {
++    const len = size - from;
++    if (len <= 0)
++        return { text: "", offset: 0 };
++    const bytes = Buffer.alloc(len);
++    for (let read = 0; read < bytes.length;) {
++        const { bytesRead } = await file.read(bytes, read, bytes.length - read, from + read);
++        if (!bytesRead)
++            break;
++        read += bytesRead;
++    }
++    const lastNl = bytes.lastIndexOf(10);
++    if (lastNl < 0)
++        return { text: "", offset: 0 };
++    return {
++        text: bytes.subarray(0, lastNl + 1).toString("utf8"),
++        offset: lastNl + 1,
++    };
++}
++
++export const DURABLE_MAIN_FILE = "main.jsonl";
++export { CT };
+diff --git a/dist/kernel/journal.js b/dist/kernel/journal.js
+index b8a9423..f45a1d5 100644
+--- a/dist/kernel/journal.js
++++ b/dist/kernel/journal.js
+@@ -129,17 +129,38 @@ export function readJournalRecord(path) {
+     }
+     try {
+         const { dev, ino, size } = fstatIdentitySync(fd), cached = snapshots.get(path);
+-        if (cached && cached.dev === dev && cached.ino === ino && cached.size === size)
++        const usable = cached && cached.dev === dev && cached.ino === ino && cached.length === cached.size;
++        if (usable && cached.size === size)
+             return cached;
+-        const from = cached && cached.dev === dev && cached.ino === ino && size > cached.size ? cached.length : 0;
+-        const bytes = Buffer.alloc(size - from);
+-        for (let read = 0; read < bytes.length;) {
+-            const n = readSync(fd, bytes, read, bytes.length - read, from + read);
+-            if (!n)
+-                break;
+-            read += n;
++        const readRange = (offset) => {
++            const bytes = Buffer.alloc(size - offset);
++            for (let read = 0; read < bytes.length;) {
++                const n = readSync(fd, bytes, read, bytes.length - read, offset + read);
++                if (!n)
++                    break;
++                read += n;
++            }
++            return bytes;
++        };
++        let from = usable && size > cached.size ? cached.length : 0;
++        let decoded;
++        try {
++            decoded = decode(path, readRange(from), from ? cached.entries : [], from);
++            if (from > 0 && decoded.length < size - from) {
++                // An incremental read from a cached offset hit a bad/partial tail (possible same-inode offset shift): verify from byte 0.
++                snapshots.delete(path);
++                from = 0;
++                decoded = decode(path, readRange(0), [], 0);
++            }
++        }
++        catch (error) {
++            snapshots.delete(path);
++            if (!from)
++                throw error;
++            // Same-inode in-place repair/truncation + regrowth invalidates the cached offset: verify from byte 0.
++            from = 0;
++            decoded = decode(path, readRange(0), [], 0);
+         }
+-        const decoded = decode(path, bytes, from ? cached.entries : [], from);
+         const entries = Object.freeze(decoded.entries);
+         const record = { dev, ino, size, length: from + decoded.length, entries };
+         snapshots.set(path, record);
+@@ -164,7 +185,7 @@ export function readJournalUncached(path) {
+     }
+     try {
+         const { dev, ino, size } = fstatIdentitySync(fd), cached = snapshots.get(path);
+-        if (cached && cached.dev === dev && cached.ino === ino && cached.size === size)
++        if (cached && cached.dev === dev && cached.ino === ino && cached.length === cached.size && cached.size === size)
+             return { dev, ino, size, entries: cached.entries };
+         const bytes = Buffer.alloc(size);
+         for (let read = 0; read < bytes.length;) {
+@@ -221,57 +242,74 @@ export function readJournalFold(path, prior, empty, apply, options = {}) {
+     }
+     try {
+         const { dev, ino, size } = fstatIdentitySync(fd);
+-        if (prior && prior.dev === dev && prior.ino === ino && prior.size === size)
++        const usable = prior && prior.dev === dev && prior.ino === ino && prior.length === prior.size;
++        if (usable && prior.size === size)
+             return prior;
+-        const kept = prior && prior.dev === dev && prior.ino === ino && size >= prior.size;
+-        const record = kept ? { ...prior, size } : { dev, ino, size, length: 0, seen: 0, state: empty() };
+-        // A literal newline cannot occur within one framed JSON line. Empty needles match every line.
+-        let needles = options.needles?.map(needle => Buffer.from(needle)).filter(needle => !needle.includes(10));
+-        if (needles?.some(needle => !needle.length))
+-            needles = undefined;
+-        // One literal alternation scans a chunk once for a set of types/IDs, instead of once for every needle.
+-        const pattern = needles && needles.length > 1 ? new RegExp(needles.map(needle => needle.toString('latin1').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : undefined;
+-        let offset = record.length, pending = [];
+-        const buffer = Buffer.alloc(Math.min(64 * 1024, Math.max(1, size - offset)));
+-        while (offset < size) {
+-            const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+-            if (!n)
+-                throw new Error(`Journal changed during read: ${path}`);
+-            offset += n;
+-            const part = buffer.subarray(0, n);
+-            if (pending.length && part.indexOf(10) < 0) {
+-                pending.push(Buffer.from(part));
+-                continue;
+-            }
+-            const bytes = pending.length ? Buffer.concat([...pending, part]) : part;
+-            let candidate;
+-            let start = 0, end;
+-            while ((end = bytes.indexOf(10, start)) >= 0) {
+-                let entry;
+-                try {
+-                    const line = bytes.subarray(start, end), json = line.subarray(9), head = frameHead(line);
+-                    if (line.length < 10 || head < 0 || crcValue(json) !== head)
+-                        throw new Error('CRC');
+-                    if (!needles || (candidate ??= lineCandidates(bytes, needles, pattern))(start + 9, end)) {
+-                        entry = JSON.parse(json.toString('utf8'));
+-                        if (entry.seq !== record.seen + 1 || !Number.isFinite(entry.ts) || typeof entry.type !== 'string')
+-                            throw new Error('Envelope');
+-                    }
++        const kept = Boolean(usable && size >= prior.size);
++        const foldFrom = (startPrior) => {
++            const record = startPrior ? { ...startPrior, size } : { dev, ino, size, length: 0, seen: 0, state: empty() };
++            // A literal newline cannot occur within one framed JSON line. Empty needles match every line.
++            let needles = options.needles?.map(needle => Buffer.from(needle)).filter(needle => !needle.includes(10));
++            if (needles?.some(needle => !needle.length))
++                needles = undefined;
++            // One literal alternation scans a chunk once for a set of types/IDs, instead of once for every needle.
++            const pattern = needles && needles.length > 1 ? new RegExp(needles.map(needle => needle.toString('latin1').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : undefined;
++            let offset = record.length, pending = [];
++            const buffer = Buffer.alloc(Math.min(64 * 1024, Math.max(1, size - offset)));
++            while (offset < size) {
++                const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
++                if (!n)
++                    throw new Error(`Journal changed during read: ${path}`);
++                offset += n;
++                const part = buffer.subarray(0, n);
++                if (pending.length && part.indexOf(10) < 0) {
++                    pending.push(Buffer.from(part));
++                    continue;
+                 }
+-                catch (cause) {
+-                    if (offset - bytes.length + end !== size - 1)
+-                        throw new JournalCorrupt(path, record.length, { cause });
+-                    return record;
++                const bytes = pending.length ? Buffer.concat([...pending, part]) : part;
++                let candidate;
++                let start = 0, end;
++                while ((end = bytes.indexOf(10, start)) >= 0) {
++                    let entry;
++                    try {
++                        const line = bytes.subarray(start, end), json = line.subarray(9), head = frameHead(line);
++                        if (line.length < 10 || head < 0 || crcValue(json) !== head)
++                            throw new Error('CRC');
++                        if (!needles || (candidate ??= lineCandidates(bytes, needles, pattern))(start + 9, end)) {
++                            entry = JSON.parse(json.toString('utf8'));
++                            if (entry.seq !== record.seen + 1 || !Number.isFinite(entry.ts) || typeof entry.type !== 'string')
++                                throw new Error('Envelope');
++                        }
++                    }
++                    catch (cause) {
++                        if (offset - bytes.length + end !== size - 1)
++                            throw new JournalCorrupt(path, record.length, { cause });
++                        return record;
++                    }
++                    if (entry)
++                        apply(record.state, entry, record.length);
++                    record.seen++;
++                    record.length += end + 1 - start;
++                    start = end + 1;
+                 }
+-                if (entry)
+-                    apply(record.state, entry, record.length);
+-                record.seen++;
+-                record.length += end + 1 - start;
+-                start = end + 1;
++                pending = start < bytes.length ? [Buffer.from(bytes.subarray(start))] : [];
+             }
+-            pending = start < bytes.length ? [Buffer.from(bytes.subarray(start))] : [];
++            return record;
++        };
++        if (!kept)
++            return foldFrom(undefined);
++        try {
++            const next = foldFrom(prior);
++            if (next.length < size)
++                return foldFrom(undefined);
++            return next;
++        }
++        catch (error) {
++            if (!(error instanceof JournalCorrupt))
++                throw error;
++            // Same-inode repair/regrowth invalidated the incremental offset: rebuild from byte 0 with a fresh reducer.
++            return foldFrom(undefined);
+         }
+-        return record;
+     }
+     finally {
+         closeSync(fd);
+diff --git a/dist/orchestrator/config.js b/dist/orchestrator/config.js
+index 52777c2..8e1c2f5 100644
+--- a/dist/orchestrator/config.js
++++ b/dist/orchestrator/config.js
+@@ -10,7 +10,7 @@ import { join } from "node:path";
+ import { contentHash } from "../kernel/ids.js";
+ import { routerAllowEnvEntryProblem } from "./router.js";
+ /** The keys the orchestrator reads; config.json also holds pi-side settings (ui, onQuit) that it ignores. */
+-const KEYS = ["defaultModel", "pools", "providers", "memory", "limits", "maxRunning", "maxWipPerOrigin", "defaultUsageBudget", "freezePaths", "router", "writerLock", "askRequireDecision", "exactCapture", "k"];
++const KEYS = ["defaultModel", "workerAgentDir", "pools", "providers", "memory", "limits", "maxRunning", "maxWipPerOrigin", "defaultUsageBudget", "freezePaths", "router", "writerLock", "askRequireDecision", "exactCapture", "k"];
+ const K = ["lossBound", "checkpointMs", "stallMs", "progressMs", "switchTimeoutMs", "idleExitMs", "trackerMs", "hibernateMs", "spawnBudget", "probeMs", "eventRetentionMs", "waitCheckMs", "resumeSpillMs"];
+ export const configPath = (home) => join(home, "config.json");
+ /** The orchestrator's part of a parsed config.json. */
+@@ -26,7 +26,9 @@ const MAX_ROUTER_TIMEOUT_MS = 2_147_483_647;
+ export function configProblem(raw) {
+     if (!record(raw))
+         return "config.json must be a JSON object";
+-    const { defaultModel, pools, providers, memory, limits, maxRunning, maxWipPerOrigin, defaultUsageBudget, freezePaths, router, writerLock, askRequireDecision, exactCapture, k } = raw;
++    const { defaultModel, workerAgentDir, pools, providers, memory, limits, maxRunning, maxWipPerOrigin, defaultUsageBudget, freezePaths, router, writerLock, askRequireDecision, exactCapture, k } = raw;
++    if (workerAgentDir !== undefined && (typeof workerAgentDir !== "string" || !workerAgentDir.trim()))
++        return "workerAgentDir must be a non-empty string";
+     if (askRequireDecision !== undefined && typeof askRequireDecision !== "boolean")
+         return 'askRequireDecision must be a boolean';
+     if (exactCapture !== undefined && typeof exactCapture !== "boolean")
+diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
+index 23697bf..f1a2fbd 100644
+--- a/dist/orchestrator/executor/index.js
++++ b/dist/orchestrator/executor/index.js
+@@ -205,6 +205,18 @@ async function defaultModel() {
+         return "{}"; throw error; }));
+     return settings.defaultModel ? `${settings.defaultProvider ? `${settings.defaultProvider}/` : ""}${settings.defaultModel}` : undefined;
+ }
++/** Compute child env overrides for the clean worker profile so workers inherit neither caller persona nor caller session dir. */
++export function workerProfileEnv(workerAgentDir, sessionDir) {
++    const agentDir = typeof workerAgentDir === "string" ? workerAgentDir.trim() : "";
++    if (!agentDir)
++        return {};
++    return {
++        PI_CODING_AGENT_DIR: agentDir,
++        ...(sessionDir ? { PI_CODING_AGENT_SESSION_DIR: sessionDir } : {}),
++        LAIN: "",
++        VERTEBRAL: "",
++    };
++}
+ /** H1: A pool that does not resolve (a cycle, an empty list, an invalid entry) is a configuration error of the call,
+  *  not a crash of the executor: the call that names it fails with a message that names the pool. */
+ class PoolUnresolved extends Error {
+@@ -2662,7 +2674,8 @@ export default function createExecutor(ledgers, options = {}) {
+             // The child's environment: the orchestrator's node follows binDir, so a `#!/usr/bin/env node` pi still runs under a
+             // PATH without node (a service's). execTarget resolves a bare `pi` on this PATH too, not on the orchestrator's: the
+             // shim it must run may be the call's own.
+-            const childEnv = { ...(decision.env ?? {}), DSA_HOME: home, PATH: [binDir(home), dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), DSA_EXEC: exec, DSA_CALL: t.callId, DSA_INBOX: inbox(t.callId), DSA_JOURNAL: journal.path, DSA_ASK_REQUIRE_DECISION: String(config.askRequireDecision ?? false), ...(Object.keys(patterns).length ? { DSA_EXHAUSTED_PATTERNS: JSON.stringify(patterns) } : {}), ...(t.spec.schema !== undefined ? { DSA_SCHEMA: schema } : {}), ...(t.spec.budget ? { DSA_BUDGET: JSON.stringify(t.spec.budget) } : {}), ...(model.provider && model.id ? { DSA_MODEL: `${model.provider}/${model.id}` } : {}), ...(exactTools && t.exactCapture ? { DSA_EXACT_CAPTURE: t.exactCapture.path, DSA_EXACT_TOOLS: JSON.stringify(exactTools) } : {}) };
++            const workerEnv = workerProfileEnv(settings().workerAgentDir || process.env.DSA_WORKER_AGENT_DIR, dir);
++            const childEnv = { ...(decision.env ?? {}), ...workerEnv, DSA_HOME: home, PATH: [binDir(home), dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), DSA_EXEC: exec, DSA_CALL: t.callId, DSA_INBOX: inbox(t.callId), DSA_JOURNAL: journal.path, DSA_ASK_REQUIRE_DECISION: String(config.askRequireDecision ?? false), ...(Object.keys(patterns).length ? { DSA_EXHAUSTED_PATTERNS: JSON.stringify(patterns) } : {}), ...(t.spec.schema !== undefined ? { DSA_SCHEMA: schema } : {}), ...(t.spec.budget ? { DSA_BUDGET: JSON.stringify(t.spec.budget) } : {}), ...(model.provider && model.id ? { DSA_MODEL: `${model.provider}/${model.id}` } : {}), ...(exactTools && t.exactCapture ? { DSA_EXACT_CAPTURE: t.exactCapture.path, DSA_EXACT_TOOLS: JSON.stringify(exactTools) } : {}) };
+             let scopeUnit;
+             const fullChildEnv = { ...process.env, ...childEnv };
+             try {
+diff --git a/dist/orchestrator/executor/session.js b/dist/orchestrator/executor/session.js
+index d91465e..559563d 100644
+--- a/dist/orchestrator/executor/session.js
++++ b/dist/orchestrator/executor/session.js
+@@ -1,8 +1,10 @@
+ import { createHash } from "node:crypto";
+ import { open } from "node:fs/promises";
++import { join } from "node:path";
+ import { statHandleIdentity } from "../../kernel/fsx.js";
+ import { ASK_CUT, CT } from "../../types.js";
+ import { thinkingLevels } from "../../compat/model.js";
++import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits, readCompleteLinesFrom } from "../../compat/durable-session.js";
+ // A child session is append-only while observed (pi appends whole lines), so a cached state is extended by parsing only
+ // the bytes appended since the last read. A different inode, a shorter file or a changed first 4 KiB (pi rewrites a
+ // session in place when it migrates or initializes it) is read from scratch.
+@@ -20,6 +22,8 @@ export async function readSessionState(path) {
+         cache.delete(path);
+         return EMPTY;
+     }
++    let cached;
++    let indexChanged = false;
+     try {
+         const { dev, ino, size } = await statHandleIdentity(file);
+         const head = Buffer.alloc(Math.min(HEAD, size));
+@@ -29,42 +33,81 @@ export async function readSessionState(path) {
+                 break;
+             read += bytesRead;
+         }
+-        let cached = cache.get(path);
++        cached = cache.get(path);
+         if (cached && (cached.dev !== dev || cached.ino !== ino || size < cached.size || digest(head.subarray(0, cached.headLength)) !== cached.head))
+             cached = undefined;
+-        if (cached && cached.size === size)
+-            return cached.state;
+-        const prior = cached, from = prior?.length ?? 0;
+-        const bytes = Buffer.alloc(size - from);
+-        for (let read = 0; read < bytes.length;) {
+-            const { bytesRead } = await file.read(bytes, read, bytes.length - read, from + read);
+-            if (!bytesRead)
+-                break;
+-            read += bytesRead;
+-        }
+-        const entries = [], corrupt = [];
+-        let offset = 0, lines = prior?.lines ?? 0;
+-        for (let end = bytes.indexOf(10); end >= 0; offset = end + 1, end = bytes.indexOf(10, offset)) {
+-            lines++;
+-            const line = bytes.subarray(offset, end).toString("utf8");
+-            if (!line.trim())
+-                continue;
+-            try {
+-                entries.push(JSON.parse(line));
++        if (!cached || cached.size !== size) {
++            const prior = cached, from = prior?.length ?? 0;
++            const bytes = Buffer.alloc(size - from);
++            for (let read = 0; read < bytes.length;) {
++                const { bytesRead } = await file.read(bytes, read, bytes.length - read, from + read);
++                if (!bytesRead)
++                    break;
++                read += bytesRead;
+             }
+-            catch {
+-                corrupt.push(lines);
++            const entries = [], corrupt = [];
++            let offset = 0, lines = prior?.lines ?? 0;
++            for (let end = bytes.indexOf(10); end >= 0; offset = end + 1, end = bytes.indexOf(10, offset)) {
++                lines++;
++                const line = bytes.subarray(offset, end).toString("utf8");
++                if (!line.trim())
++                    continue;
++                try {
++                    entries.push(JSON.parse(line));
++                }
++                catch {
++                    corrupt.push(lines);
++                }
+             }
++            const indexState = prior && !entries.length && !corrupt.length ? prior.indexState : {
++                entries: prior ? prior.indexState.entries.concat(entries) : entries,
++                corrupt: prior ? prior.indexState.corrupt.concat(corrupt) : corrupt
++            };
++            indexChanged = !prior || indexState !== prior.indexState;
++            cached = { dev, ino, size, length: from + offset, lines, head: digest(head), headLength: head.length, indexState, durable: prior?.durable, state: prior?.state };
++            cache.set(path, cached);
+         }
+-        const state = prior && !entries.length && !corrupt.length ? prior.state : {
+-            entries: prior ? prior.state.entries.concat(entries) : entries, corrupt: prior ? prior.state.corrupt.concat(corrupt) : corrupt
+-        };
+-        cache.set(path, { dev, ino, size, length: from + offset, lines, head: digest(head), headLength: head.length, state });
+-        return state;
+     }
+     finally {
+         await file.close();
+     }
++    const loc = extractDurableLocation(cached.indexState.entries);
++    if (!loc) {
++        cached.durable = undefined;
++        cached.state = cached.indexState;
++        return cached.state;
++    }
++    const mainPath = join(loc.directory, DURABLE_MAIN_FILE);
++    const dFile = await open(mainPath, "r").catch(error => { if (error.code === "ENOENT")
++        return undefined; throw error; });
++    if (!dFile) {
++        cached.durable = undefined;
++        cached.state = cached.indexState;
++        return cached.state;
++    }
++    try {
++        const { dev: dDev, ino: dIno, size: dSize } = await statHandleIdentity(dFile);
++        let dCache = cached.durable;
++        const reusable = dCache && dCache.path === mainPath && dCache.dev === dDev && dCache.ino === dIno && dCache.active === loc.active && dSize >= dCache.size;
++        if (reusable && dSize === dCache.size && !indexChanged && cached.state)
++            return cached.state;
++        const dFrom = reusable ? dCache.length : 0;
++        const { text, offset } = await readCompleteLinesFrom(dFile, dFrom, dSize);
++        const added = parseDurableCommits(text, loc.active);
++        const entries = reusable ? (added.length ? dCache.entries.concat(added) : dCache.entries) : added;
++        const durableChanged = !reusable || added.length > 0;
++        cached.durable = { path: mainPath, dev: dDev, ino: dIno, size: dSize, length: dFrom + offset, active: loc.active, entries };
++        if (!cached.state || indexChanged || durableChanged) {
++            cached.state = {
++                entries: mergeDurableEntries(cached.indexState.entries, entries),
++                corrupt: cached.indexState.corrupt
++            };
++        }
++        return cached.state;
++    }
++    finally {
++        await dFile.close();
++    }
+ }
+ let reads = 0;
+ /** How many session reads (readSessionState calls) this process made: a diagnostic, e.g. of what a recovery read. */
+diff --git a/dist/orchestrator/origin.js b/dist/orchestrator/origin.js
+index 1e56178..e2c59de 100644
+--- a/dist/orchestrator/origin.js
++++ b/dist/orchestrator/origin.js
+@@ -7,6 +7,8 @@
+ // implemented here instead of importing pi: the orchestrator must not load the optional pi peer
+ // (scripts/check-imports.mjs); test/unit/orchestrator/fork-context.test.ts compares it with pi's exported builder.
+ import { readFile } from 'node:fs/promises';
++import { join } from 'node:path';
++import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits } from '../compat/durable-session.js';
+ /** The dsa receipt marker: an entry whose custom type (in its message or at its own level) names the dsa protocol. */
+ const receipt = (e) => String(e.message?.customType ?? e.customType ?? '').startsWith('dsa-');
+ /** The 1.2 pin rule (uncompacted branches keep it byte for byte): message and model_change entries that are not
+@@ -37,12 +39,34 @@ export function effectiveBranch(branch) {
+ }
+ /** P33, FC1: Capture the selected branch's effective context before admission and exclude extension receipts. */
+ export async function pinOrigin(origin) {
+-    const rows = (await readFile(origin.sessionFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+-    const header = rows.find(e => e.type === 'session');
++    const indexRows = (await readFile(origin.sessionFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
++    const header = indexRows.find(e => e.type === 'session');
+     if (!header)
+         throw new Error('Origin session has no header');
++    let rows = indexRows;
++    const loc = extractDurableLocation(indexRows);
++    if (loc) {
++        const mainText = await readFile(join(loc.directory, DURABLE_MAIN_FILE), 'utf8').catch(error => {
++            if (error?.code === 'ENOENT')
++                return undefined;
++            throw error;
++        });
++        if (mainText !== undefined) {
++            const durableEntries = parseDurableCommits(mainText, loc.active);
++            rows = mergeDurableEntries(indexRows, durableEntries);
++        }
++    }
+     const byId = new Map(rows.filter(e => e.type !== 'session' && e.id).map(e => [e.id, e]));
+-    let id = origin.leafId === undefined ? rows.findLast(e => e.type !== 'session' && e.id)?.id : origin.leafId;
++    const lastId = rows.findLast(e => e.type !== 'session' && e.id)?.id;
++    let id;
++    if (origin.leafId === undefined)
++        id = lastId;
++    else if (byId.has(origin.leafId))
++        id = origin.leafId;
++    else if (byId.has(`durable-${origin.leafId}`))
++        id = `durable-${origin.leafId}`;
++    else
++        id = lastId;
+     const branch = [], seen = new Set();
+     while (id) {
+         if (seen.has(id))
+diff --git a/dist/ui/session.js b/dist/ui/session.js
+index 4a9e2c5..34d70a2 100644
+--- a/dist/ui/session.js
++++ b/dist/ui/session.js
+@@ -1,8 +1,10 @@
+ // Read-only session tailing (C5, P21): incomplete trailing records are never displayed.
+ import { closeSync, openSync, readSync } from "node:fs";
++import { join } from "node:path";
+ import { StringDecoder } from "node:string_decoder";
+ import { fileIdentityKey, fstatIdentitySync, statIdentitySync } from "../kernel/fsx.js";
+ import { CT } from "../types.js";
++import { DURABLE_MAIN_FILE, extractDurableLocation, mergeDurableEntries, parseDurableCommits } from "../compat/durable-session.js";
+ /** C5: Incrementally read complete pi session records, resetting after replacement or truncation. */
+ export class SessionTail {
+     identity = "";
+@@ -10,12 +12,28 @@ export class SessionTail {
+     pending = "";
+     decoder = new StringDecoder("utf8");
+     entries = [];
++    mergedEntries = [];
+     failure;
+     readIdentity = "none";
+     readSize = 0;
++    durablePath = "";
++    durableIdentity = "";
++    durableOffset = 0;
++    durablePending = "";
++    durableDecoder = new StringDecoder("utf8");
++    durableEntries = [];
++    durableReadIdentity = "";
++    durableReadSize = 0;
+     /** The complete file actually read, for derived caches; a torn tail cannot become final facts. */
+-    get snapshotIdentity() { return this.pending || this.offset !== this.readSize ? undefined : this.readIdentity; }
++    get snapshotIdentity() {
++        if (this.pending || this.offset !== this.readSize)
++            return undefined;
++        if (this.durablePath && (this.durablePending || this.durableOffset !== this.durableReadSize))
++            return undefined;
++        return this.durableReadIdentity ? `${this.readIdentity}|${this.durableReadIdentity}` : this.readIdentity;
++    }
+     read(path) {
++        let indexChanged = false;
+         let stat;
+         try {
+             stat = statIdentitySync(path);
+@@ -30,55 +48,140 @@ export class SessionTail {
+         if (identity !== this.identity || stat.size < this.offset) {
+             this.reset();
+             this.identity = identity;
++            indexChanged = true;
+         }
+         if (this.failure)
+             throw this.failure;
+         if (stat.size === this.offset) {
+             if (!stat.size)
+                 this.readIdentity = fileIdentityKey(stat);
++        }
++        else {
++            const fd = openSync(path, "r");
++            try {
++                stat = fstatIdentitySync(fd);
++                const openedIdentity = `${path}:${stat.dev}:${stat.ino}`;
++                if (openedIdentity !== this.identity || stat.size < this.offset) {
++                    this.reset();
++                    this.identity = openedIdentity;
++                }
++                this.readIdentity = fileIdentityKey(stat);
++                this.readSize = stat.size;
++                const buffer = Buffer.alloc(Math.min(64 * 1024, stat.size - this.offset));
++                while (this.offset < stat.size) {
++                    const n = readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - this.offset), this.offset);
++                    if (!n)
++                        break;
++                    this.offset += n;
++                    this.pending += this.decoder.write(buffer.subarray(0, n));
++                    let end;
++                    while ((end = this.pending.indexOf("\n")) >= 0) {
++                        const line = this.pending.slice(0, end);
++                        this.pending = this.pending.slice(end + 1);
++                        if (!line.trim())
++                            continue;
++                        // E4, like pi and the orchestrator: a malformed interior line is skipped, never a reason to stop following.
++                        try {
++                            this.entries.push(JSON.parse(line));
++                            indexChanged = true;
++                        }
++                        catch { /* skipped */ }
++                    }
++                }
++            }
++            catch (error) {
++                this.failure = error;
++                throw error;
++            }
++            finally {
++                closeSync(fd);
++            }
++        }
++        const loc = extractDurableLocation(this.entries);
++        if (!loc) {
++            if (this.durablePath) {
++                this.resetDurable();
++                indexChanged = true;
++            }
++            this.mergedEntries = this.entries;
+             return this.entries;
+         }
+-        const fd = openSync(path, "r");
++        const mainPath = join(loc.directory, DURABLE_MAIN_FILE);
++        if (mainPath !== this.durablePath) {
++            this.resetDurable();
++            this.durablePath = mainPath;
++            indexChanged = true;
++        }
++        let durableChanged = false;
++        let dStat;
+         try {
+-            stat = fstatIdentitySync(fd);
+-            const openedIdentity = `${path}:${stat.dev}:${stat.ino}`;
+-            if (openedIdentity !== this.identity || stat.size < this.offset) {
+-                this.reset();
+-                this.identity = openedIdentity;
++            dStat = statIdentitySync(mainPath);
++        }
++        catch (error) {
++            if (error.code !== "ENOENT")
++                throw error;
++            if (this.durableEntries.length || this.durableOffset) {
++                this.resetDurable();
++                this.durablePath = mainPath;
++                durableChanged = true;
+             }
+-            this.readIdentity = fileIdentityKey(stat);
+-            this.readSize = stat.size;
+-            const buffer = Buffer.alloc(Math.min(64 * 1024, stat.size - this.offset));
+-            while (this.offset < stat.size) {
+-                const n = readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - this.offset), this.offset);
+-                if (!n)
+-                    break;
+-                this.offset += n;
+-                this.pending += this.decoder.write(buffer.subarray(0, n));
+-                let end;
+-                while ((end = this.pending.indexOf("\n")) >= 0) {
+-                    const line = this.pending.slice(0, end);
+-                    this.pending = this.pending.slice(end + 1);
+-                    if (!line.trim())
+-                        continue;
+-                    // E4, like pi and the orchestrator: a malformed interior line is skipped, never a reason to stop following.
+-                    try {
+-                        this.entries.push(JSON.parse(line));
++            if (indexChanged || durableChanged || !this.mergedEntries.length)
++                this.mergedEntries = this.entries;
++            return this.mergedEntries;
++        }
++        const dIdentity = `${mainPath}:${dStat.dev}:${dStat.ino}`;
++        if (dIdentity !== this.durableIdentity || dStat.size < this.durableOffset) {
++            this.resetDurable();
++            this.durablePath = mainPath;
++            this.durableIdentity = dIdentity;
++            durableChanged = true;
++        }
++        if (dStat.size === this.durableOffset) {
++            if (!dStat.size)
++                this.durableReadIdentity = fileIdentityKey(dStat);
++        }
++        else {
++            const fd = openSync(mainPath, "r");
++            try {
++                dStat = fstatIdentitySync(fd);
++                const opened = `${mainPath}:${dStat.dev}:${dStat.ino}`;
++                if (opened !== this.durableIdentity || dStat.size < this.durableOffset) {
++                    this.resetDurable();
++                    this.durablePath = mainPath;
++                    this.durableIdentity = opened;
++                }
++                this.durableReadIdentity = fileIdentityKey(dStat);
++                this.durableReadSize = dStat.size;
++                const buffer = Buffer.alloc(Math.min(64 * 1024, dStat.size - this.durableOffset));
++                while (this.durableOffset < dStat.size) {
++                    const n = readSync(fd, buffer, 0, Math.min(buffer.length, dStat.size - this.durableOffset), this.durableOffset);
++                    if (!n)
++                        break;
++                    this.durableOffset += n;
++                    this.durablePending += this.durableDecoder.write(buffer.subarray(0, n));
++                    const lastNl = this.durablePending.lastIndexOf("\n");
++                    if (lastNl >= 0) {
++                        const chunk = this.durablePending.slice(0, lastNl + 1);
++                        this.durablePending = this.durablePending.slice(lastNl + 1);
++                        const added = parseDurableCommits(chunk, loc.active);
++                        if (added.length) {
++                            this.durableEntries.push(...added);
++                            durableChanged = true;
++                        }
+                     }
+-                    catch { /* skipped */ }
+                 }
+             }
++            finally {
++                closeSync(fd);
++            }
+         }
+-        catch (error) {
+-            this.failure = error;
+-            throw error;
+-        }
+-        finally {
+-            closeSync(fd);
++        if (indexChanged || durableChanged || (this.durableEntries.length && this.mergedEntries === this.entries)) {
++            this.mergedEntries = mergeDurableEntries(this.entries, this.durableEntries);
+         }
+-        return this.entries;
++        return this.mergedEntries;
+     }
+-    reset() { this.identity = ""; this.readIdentity = "none"; this.readSize = 0; this.offset = 0; this.pending = ""; this.entries = []; this.failure = undefined; this.decoder = new StringDecoder("utf8"); }
++    resetDurable() { this.durablePath = ""; this.durableIdentity = ""; this.durableReadIdentity = ""; this.durableReadSize = 0; this.durableOffset = 0; this.durablePending = ""; this.durableEntries = []; this.durableDecoder = new StringDecoder("utf8"); }
++    reset() { this.identity = ""; this.readIdentity = "none"; this.readSize = 0; this.offset = 0; this.pending = ""; this.entries = []; this.mergedEntries = []; this.failure = undefined; this.decoder = new StringDecoder("utf8"); this.resetDurable(); }
+ }
+ /** C5: Select the native session's current branch without showing abandoned conversation turns. */
+ export function sessionBranch(entries) {

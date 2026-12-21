@@ -17,9 +17,9 @@ const packages = [
 	},
 	{
 		name: "pi-durable-subagents",
-		version: "1.8.1",
+		version: "1.8.2",
 		directory: "vendor/pi-durable-subagents",
-		patch: "durable-subagents-1.8.1-winhide.patch",
+		patch: "durable-subagents-1.8.2-winhide.patch",
 	},
 ];
 
@@ -150,7 +150,7 @@ for (const missing of ["directory", "package.json"]) {
 		const result = run(agent);
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /cannot read package metadata at .*package\.json; check the install or --agent-dir .*ENOENT/);
-		assert.match(result.stdout, /pi-durable-subagents@1\.8\.1: already applied/);
+		assert.match(result.stdout, /pi-durable-subagents@1\.8\.2: already applied/);
 	});
 }
 
@@ -161,7 +161,7 @@ test("refuses to patch a package with the wrong name at the pinned version", asy
 	const result = run(agent);
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /expected @estebanforge\/pi-antigravity-bridge@1\.10\.9, found different-package@1\.10\.9/);
-	assert.match(result.stdout, /pi-durable-subagents@1\.8\.1: already applied/);
+	assert.match(result.stdout, /pi-durable-subagents@1\.8\.2: already applied/);
 	await assertFiles(files, "before", "after");
 });
 
@@ -173,7 +173,7 @@ test("refuses to patch a package with the wrong version", async (t) => {
 	const result = run(agent);
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /expected @estebanforge\/pi-antigravity-bridge@1\.10\.9, found @estebanforge\/pi-antigravity-bridge@9\.9\.9/);
-	assert.match(result.stdout, /pi-durable-subagents@1\.8\.1: already applied/);
+	assert.match(result.stdout, /pi-durable-subagents@1\.8\.2: already applied/);
 	assert.deepEqual(await snapshot(files), before);
 });
 

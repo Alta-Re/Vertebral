@@ -42,19 +42,19 @@ index c0a092f..1170792 100644
      await containment.fence(exec, tracked, options);
  }
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 63b3149..28b2321 100644
+index 0824dca..e4ccdfa 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -395,7 +395,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -397,7 +397,7 @@ export default function createExecutor(ledgers, options = {}) {
      };
      const sweep = () => {
          if (!sweeping)
 -            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
-+            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
++            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, commandTracked: commandAttemptKnown, failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
                  // A sweep's own failure never schedules another sweep: the interval is its retry.
                  failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
                  .catch(error => console.error(`durable-subagents: sweep failed, retrying in K1: ${String(error)}`)).finally(() => { sweeping = undefined; });
-@@ -582,7 +582,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -601,7 +601,11 @@ export default function createExecutor(ledgers, options = {}) {
      }
      async function fenceSucceeded(journal, exec) {
          failing.delete(exec);
@@ -66,7 +66,7 @@ index 63b3149..28b2321 100644
              if (!has(journal, JT.fenced, exec))
                  await journal.append(JT.fenced, { exec });
              await resolveFenceAttention(journal, exec);
-@@ -594,9 +598,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -613,9 +617,12 @@ export default function createExecutor(ledgers, options = {}) {
          if (!failing.has(exec))
              console.error(`durable-subagents: fence of ${exec} failed: ${String(error)}`);
          failing.add(exec);
@@ -81,9 +81,18 @@ index 63b3149..28b2321 100644
              sweepNow();
      }
      async function parked(a, journal, exec) {
-@@ -626,13 +633,16 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -645,6 +652,8 @@ export default function createExecutor(ledgers, options = {}) {
      }
      /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
+     async function releaseQuarantinedWriter(journal, call) {
++        if (closed || journal.closed)
++            return;
+         const own = entriesOf(journal, "quarantine-exec").filter(e => String(e.call) === call);
+         if (!own.length || !own.every(e => has(journal, JT.fenced, String(e.exec))))
+             return;
+@@ -658,23 +667,26 @@ export default function createExecutor(ledgers, options = {}) {
+         wake();
+     }
      async function swept(journal, exec, call, wasFenced) {
 +        if (closed || journal.closed)
 +            return;
@@ -99,8 +108,11 @@ index 63b3149..28b2321 100644
 +        if (wasFenced || closed || journal.closed)
              return;
          await release(exec);
+-        if (entriesOf(journal, "quarantine-exec").some(e => String(e.call) === call))
++        if (!closed && !journal.closed && entriesOf(journal, "quarantine-exec").some(e => String(e.call) === call))
+             await releaseQuarantinedWriter(journal, call);
          const a = active.get(call);
-@@ -640,7 +650,7 @@ export default function createExecutor(ledgers, options = {}) {
+         if (a) {
              a.wake();
              return;
          }
@@ -110,7 +122,7 @@ index 63b3149..28b2321 100644
          const { key, gen } = address(call);
          await finish(journal, call, exec, buildCallResult({ key, gen, status: "stopped", output: "" }));
 diff --git a/dist/orchestrator/executor/sweep.js b/dist/orchestrator/executor/sweep.js
-index b57b924..b2a2dc6 100644
+index 2f682fe..4a6df32 100644
 --- a/dist/orchestrator/executor/sweep.js
 +++ b/dist/orchestrator/executor/sweep.js
 @@ -74,8 +74,12 @@ export function recordFenceFailure(journal, id, call, error) {
@@ -142,9 +154,21 @@ index b57b924..b2a2dc6 100644
 +        if (journal.closed || hooks.isClosed?.())
 +            continue;
          const seed = journal.loaded === false ? hooks.seeded?.(journal) : undefined;
+         const callOfExec = (exec) => { const s = exec.startsWith("command:") ? exec.slice(8) : exec; const cut = s.lastIndexOf("#"); return cut > 0 ? s.slice(0, cut) : s; };
          if (seed) {
-             for (const exec of seed)
-@@ -180,8 +188,10 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+@@ -173,16 +181,20 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+         ].sort((a, b) => a.order - b.order);
+         for (const e of ordered) {
+             const isFailed = failed.has(e.exec) || !!hooks.failing?.(e.exec);
+-            if (e.fenced || retired.has(e.call) || isFailed || e.quarantined)
+-                targets.push({ journal, exec: e.exec, call: e.call, fenced: e.fenced, failed: isFailed, tracked: e.fenced ? [] : tracked.get(e.exec) ?? [] });
++            if (e.fenced || retired.has(e.call) || isFailed || e.quarantined) {
++                const known = e.fenced ? [] : (e.exec.startsWith("command:") && hooks.commandTracked ? hooks.commandTracked(e.exec) : tracked.get(e.exec) ?? []);
++                targets.push({ journal, exec: e.exec, call: e.call, fenced: e.fenced, failed: isFailed, tracked: known });
++            }
+         }
+     }
+     if (!targets.length)
          return;
      const live = await containment.scan(new Map(targets.map(t => [t.exec, t.tracked])));
      for (const t of targets) {
@@ -156,7 +180,7 @@ index b57b924..b2a2dc6 100644
                  await hooks.fenced?.(t.journal, t.exec, t.call, true);
              continue;
          }
-@@ -192,9 +202,11 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+@@ -193,9 +205,11 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
                  await fenceAgent(containment, t.journal, t.exec, t.tracked);
          }
          catch (error) {
@@ -234,24 +258,20 @@ index d88c1b9..0739c19 100644
              seen = targets.length;
              if (!targets.length) {
 diff --git a/dist/platform/proctable.js b/dist/platform/proctable.js
-index fb81349..b7e1e7b 100644
+index fb81349..d9b82c0 100644
 --- a/dist/platform/proctable.js
 +++ b/dist/platform/proctable.js
-@@ -76,12 +76,14 @@ export class ProcessTable {
+@@ -76,8 +76,10 @@ export class ProcessTable {
      platform;
      ps;
      winRows;
 +    customWinRows;
      tagName;
      constructor(options = {}) {
++        this.customWinRows = options.winRows;
          this.tagName = options.tagName ?? "DSA_EXEC";
          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.tagName))
              throw new Error("Invalid process tag name");
-         this.platform = options.platform ?? process.platform;
-+        this.customWinRows = options.winRows;
-         this.ps = options.ps ?? (async () => (await exec(PS, ["-axEww", "-o", "pid=,ppid=,lstart=,time=,rss=,stat=,command="], 
-         // The whole table with environments is large; 2 s proved too short on loaded macOS machines.
-         { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })).stdout);
 @@ -143,16 +145,34 @@ export class ProcessTable {
                  ? attachScannedCommand({ ...p, tag: undefined }, scannedCommand(p)) : p), started);
          return attachCapturedAt(value, started);
