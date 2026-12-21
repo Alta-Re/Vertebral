@@ -1,0 +1,404 @@
+diff --git a/dist/agent/child/live.js b/dist/agent/child/live.js
+index fdf2144..faa0eb2 100644
+--- a/dist/agent/child/live.js
++++ b/dist/agent/child/live.js
+@@ -2,13 +2,25 @@
+ // ends; until then the session file cannot say whether the model is thinking, writing or has not answered yet.
+ // live.json (next to the session) holds that ephemeral state. It is not durable state: written without fsync,
+ // replaced atomically (temp + rename), ignored when stale, and never read by the orchestrator.
+-import { renameSync, writeFileSync } from "node:fs";
++import { readFileSync, renameSync, writeFileSync } from "node:fs";
+ import { replacePathSync } from "../../kernel/fsx.js";
+ import { dirname, join } from "node:path";
+ import { isCacheWarmingPayload } from "../exact/capture.js";
+ export const LIVE_FILE = "live.json";
+ const TAIL = 4000, EVERY_MS = 250;
+ const tail = (text) => text.length > TAIL ? text.slice(-TAIL) : text;
++/** UI §3: Read the child's in-flight response, if fresh and matching the current execution identity. */
++export function readLive(path, expectedExec) {
++    try {
++        const live = JSON.parse(readFileSync(path, "utf8"));
++        if (expectedExec !== undefined && live.exec !== expectedExec)
++            return undefined;
++        return live.phase !== "idle" && Date.now() - live.at < 120_000 ? live : undefined;
++    }
++    catch {
++        return undefined;
++    }
++}
+ /** UI §3: Publish waiting/streaming/idle while a provider request is in flight (at most four writes a second). */
+ export function registerLive(pi, enabled) {
+     let since = 0, last = 0, pending, path, state;
+@@ -19,7 +31,8 @@ export function registerLive(pi, enabled) {
+             return;
+         try {
+             const tmp = `${path}.${process.pid}.tmp`;
+-            writeFileSync(tmp, JSON.stringify({ ...state, at: last }));
++            const exec = process.env.DSA_EXEC;
++            writeFileSync(tmp, JSON.stringify({ ...state, ...(exec ? { exec } : {}), at: last }));
+             replacePathSync(tmp, path);
+         }
+         catch { /* Watching is best effort; the session file stays the truth. */ }
+diff --git a/dist/orchestrator/executor/observe.js b/dist/orchestrator/executor/observe.js
+index eff3da9..37dc32c 100644
+--- a/dist/orchestrator/executor/observe.js
++++ b/dist/orchestrator/executor/observe.js
+@@ -32,6 +32,7 @@ export async function observeExecution(d) {
+     let progress = started, providerError;
+     // Diagnostic metadata only: checkpoint the latest received stream update, never its content.
+     let lastStream;
++    let firstOutputAt;
+     const tools = new Set();
+     // The tool calls running now, for the stall text: a silent long command and a stuck call read differently.
+     const running = new Map();
+@@ -41,14 +42,27 @@ export async function observeExecution(d) {
+     const boundary = new Promise(resolve => { signal = resolve; d.setWake(resolve); });
+     let failure, pending = Promise.resolve(), ending = false, modelBlocked = false;
+     const has = (type) => entriesOf(t.journal, type, exec).length > 0;
++    let modelReady = has("model-ready");
++    const markModelReady = () => {
++        if (!modelReady) {
++            modelReady = true;
++            progress = Math.max(progress, performance.now());
++        }
++    };
++    const markFirstOutput = () => {
++        if (firstOutputAt === undefined)
++            firstOutputAt = Date.now();
++    };
+     const enqueue = (fn) => { if (!ending)
+         pending = pending.then(fn).catch(error => { failure = error; signal(); }); };
+     const saveTime = () => serial(async () => {
++        if (t.journal.closed)
++            return;
+         const previous = entriesOf(t.journal, "time", exec).at(-1);
+         if (!monotoneTime({ active: Number(previous?.active ?? 0) }, { active: clock.active }))
+             throw new Error("Nonmonotone active time");
+         const resources = monitor.latest();
+-        await t.journal.append("time", { exec, active: clock.active, ...(lastStream ? { lastStream } : {}), ...(resources ? { resources } : {}) });
++        await t.journal.append("time", { exec, active: clock.active, ...(firstOutputAt !== undefined ? { firstOutputAt } : {}), ...(lastStream ? { lastStream } : {}), ...(resources ? { resources } : {}) });
+     });
+     const limits = async () => {
+         if (t.spec.timeoutMs !== undefined && prior + clock.active >= t.spec.timeoutMs) {
+@@ -63,7 +77,22 @@ export async function observeExecution(d) {
+         const last = attentionEntries(entriesOf(t.journal, JT.attention), id).at(-1)?.item;
+         return last && !entriesOf(t.journal, JT.attentionResolved).some(e => e.id === id && e.rev === last.rev);
+     };
+-    const progressDue = () => !clock.asking && !tools.size && performance.now() - progress >= (config.k?.progressMs ?? 600000);
++    const progressDue = () => modelReady && !clock.asking && !tools.size && performance.now() - progress >= (config.k?.progressMs ?? 600000);
++    const handshake = () => serial(async () => {
++        const id = `handshake:${t.callId}`;
++        const items = attentionEntries(entriesOf(t.journal, JT.attention), id), last = items.at(-1)?.item;
++        const open = last && !entriesOf(t.journal, JT.attentionResolved).some(e => e.id === id && e.rev === last.rev);
++        if (open && modelReady) {
++            await t.journal.append(JT.attentionResolved, { id, rev: last.rev, resolution: "model-ready" });
++            return;
++        }
++        const readyMs = config.k?.readyMs ?? 120000;
++        if (!open && !modelReady && !clock.asking && performance.now() - started >= readyMs) {
++            const elapsedSec = Math.floor((performance.now() - started) / 1000);
++            const text = `${t.wid}/${t.key}: child RPC (pid ${child.pid}) launched ${elapsedSec}s ago but has not reported model-ready`;
++            await t.journal.append(JT.attention, { exec, horizon: started, item: { id, rev: (last?.rev ?? 0) + 1, kind: "stall", text, wid: t.wid, call: t.callId } });
++        }
++    });
+     const stall = () => serial(async () => {
+         const id = `stall:${t.callId}`;
+         const items = attentionEntries(entriesOf(t.journal, JT.attention), id), last = items.at(-1)?.item;
+@@ -71,7 +100,7 @@ export async function observeExecution(d) {
+         const fresh = items.at(-1)?.exec === exec ? clock.last > Number(items.at(-1)?.horizon) : clock.last > started;
+         if (open && fresh)
+             await t.journal.append(JT.attentionResolved, { id, rev: last.rev, resolution: "activity" });
+-        else if (!open && !clock.asking && !progressDue() && !openAlert(`noprogress:${t.callId}`) && performance.now() - clock.last >= (config.k?.stallMs ?? 600000))
++        else if (!open && modelReady && !clock.asking && !progressDue() && !openAlert(`noprogress:${t.callId}`) && !openAlert(`handshake:${t.callId}`) && performance.now() - clock.last >= (config.k?.stallMs ?? 600000))
+             await t.journal.append(JT.attention, { exec, horizon: clock.last, ...(lastStream ? { lastStream } : {}), item: { id, rev: (last?.rev ?? 0) + 1, kind: "stall", text: `${t.wid}/${t.key}: no execution activity observed for ${Math.floor((performance.now() - clock.last) / 60000)}m` + runningText(), wid: t.wid, call: t.callId } });
+     });
+     /** "; running bash `make matrix` for 14m (no output or CPU use seen)": a silent long command, not a stuck model. */
+@@ -88,9 +117,12 @@ export async function observeExecution(d) {
+         const fresh = items.at(-1)?.exec === exec ? progress > Number(items.at(-1)?.horizon) : progress > started;
+         if (open && fresh)
+             await t.journal.append(JT.attentionResolved, { id, rev: last.rev, resolution: "progress" });
+-        else if (!open && progressDue() && !openAlert(`stall:${t.callId}`)) {
+-            const text = `${t.wid}/${t.key}: no new output or tool progress received for ${Math.floor((performance.now() - progress) / 60000)}m; the model may still be processing` +
+-                (providerError ? `; last provider error: ${providerError.slice(0, 200)}` : "");
++        else if (!open && progressDue() && !openAlert(`stall:${t.callId}`) && !openAlert(`handshake:${t.callId}`)) {
++            const mins = Math.floor((performance.now() - progress) / 60000);
++            const prefix = firstOutputAt === undefined
++                ? `${t.wid}/${t.key}: model-ready received, awaiting first output or tool progress for ${mins}m; the model may still be processing`
++                : `${t.wid}/${t.key}: no new output or tool progress received for ${mins}m; the model may still be processing`;
++            const text = prefix + (providerError ? `; last provider error: ${providerError.slice(0, 200)}` : "");
+             await t.journal.append(JT.attention, { exec, horizon: progress, ...(lastStream ? { lastStream } : {}), item: { id, rev: (last?.rev ?? 0) + 1, kind: "stall", text, wid: t.wid, call: t.callId } });
+         }
+     });
+@@ -128,6 +160,7 @@ export async function observeExecution(d) {
+         if (event.type === "message_update") {
+             const type = event.assistantMessageEvent?.type;
+             lastStream = { type: typeof type === "string" && /^(thinking|text|toolcall)_(start|delta|end)$/.test(type) ? type : "message_update", receivedAt: Date.now() };
++            markFirstOutput();
+         }
+         const message = event.message;
+         const error = event.type === "auto_retry_start" ? event.errorMessage : event.type === "auto_retry_end" ? event.finalError :
+@@ -137,6 +170,7 @@ export async function observeExecution(d) {
+         if (event.type === "tool_execution_start") {
+             tools.add(String(event.toolCallId ?? ""));
+             running.set(String(event.toolCallId ?? ""), { name: String(event.toolName ?? "tool"), command: toolCommand(event.args), since: performance.now() });
++            markFirstOutput();
+         }
+         if (event.type === "tool_execution_end") {
+             tools.delete(String(event.toolCallId ?? ""));
+@@ -144,8 +178,11 @@ export async function observeExecution(d) {
+         }
+         // Receipt-time progress is independent of RPC chatter, CPU and session growth; open tools suppress alerts.
+         if (event.type === "message_update" || ["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(String(event.type)) ||
+-            event.type === "message_end" && message?.stopReason !== "error" && (message?.usage?.output ?? 0) > 0)
++            event.type === "message_end" && message?.stopReason !== "error" && (message?.usage?.output ?? 0) > 0) {
+             progress = performance.now();
++            if (event.type === "message_end")
++                markFirstOutput();
++        }
+         // Stream deltas already updated receipt-time clocks; periodic checks bound decision latency.
+         if (event.type === "message_update" || event.type === "tool_execution_update")
+             return;
+@@ -157,6 +194,10 @@ export async function observeExecution(d) {
+                     modelBlocked = true;
+                     signal();
+                 }
++                else if (event.type === CT.modelReady) {
++                    markModelReady();
++                    await handshake();
++                }
+                 return;
+             }
+             if ((event.type === "message_start" || event.type === "message_end") && await d.switched(event) === false) {
+@@ -174,6 +215,7 @@ export async function observeExecution(d) {
+             }
+             const slim = observation(event);
+             if (slim) {
++                markFirstOutput();
+                 await serial(() => t.journal.append("observation", { exec, event: slim }));
+                 if (event.type === "message_end") {
+                     await d.recordUsage([{ id: String(slim.id), usage: slim.usage }]);
+@@ -182,6 +224,7 @@ export async function observeExecution(d) {
+                 }
+             }
+             await limits();
++            await handshake();
+             await stall();
+             await noProgress();
+             if (event.type === "agent_settled") {
+@@ -257,12 +300,15 @@ export async function observeExecution(d) {
+                 }
+                 const entries = await (d.read ? d.read() : readSession(session));
+                 for (const e of entries)
+-                    if (e.type === "custom" && (e.customType === CT.modelReady || e.customType === CT.modelUnavailable) && e.data?.exec === exec)
++                    if (e.type === "custom" && (e.customType === CT.modelReady || e.customType === CT.modelUnavailable) && e.data?.exec === exec) {
+                         if (await d.modelControl?.({ type: e.customType, ...e.data }) === false) {
+                             modelBlocked = true;
+                             signal();
+                             return;
+                         }
++                        if (e.customType === CT.modelReady)
++                            markModelReady();
++                    }
+                 if (modelBlocked)
+                     return;
+                 await d.questions(entries);
+@@ -275,6 +321,7 @@ export async function observeExecution(d) {
+                 await d.recordUsage(values.slice(usageSent));
+                 usageSent = count;
+                 await limits();
++                await handshake();
+                 await stall();
+                 await noProgress();
+                 if (performance.now() - checkpoint >= (config.k?.checkpointMs ?? 10000)) {
+diff --git a/dist/orchestrator/snapshot.js b/dist/orchestrator/snapshot.js
+index 77a924c..77dd3d7 100644
+--- a/dist/orchestrator/snapshot.js
++++ b/dist/orchestrator/snapshot.js
+@@ -200,7 +200,17 @@ function snapshotReducer(wid, entries) {
+     // P31: usage per call id, deduplicated by message id; a seal carries the authoritative total.
+     const live = new Map(), sealedUsage = new Map(), seen = new Set();
+     const tools = new Map();
++    const execPhases = new Map();
++    const activeTools = new Map();
+     const endedAtSeal = new Map();
++    const phaseOf = (exec) => {
++        let p = execPhases.get(exec);
++        if (!p) {
++            p = {};
++            execPhases.set(exec, p);
++        }
++        return p;
++    };
+     // P7, P27: forward / forward-delivered / forward-retired, by destination call; retirements carry only rid2.
+     const sends = new Map(), byRid2 = new Map();
+     // Pending notes of the current revision by key (notes.ts): recorded rids, and those a generation carried.
+@@ -256,6 +266,8 @@ function snapshotReducer(wid, entries) {
+                 // An execution waits for a provider slot and memory before it launches; it is running once `selected` says so
+                 // (otherwise a call still waiting for a slot reads "thinking · 2m").
+                 call.exec = String(e.exec);
++                execPhases.set(call.exec, {});
++                activeTools.set(call.exec, 0);
+                 delete call.poolWait;
+                 delete call.routerWait;
+                 delete call.usedModel;
+@@ -316,11 +328,17 @@ function snapshotReducer(wid, entries) {
+                 if (call)
+                     call.modelUnavailable = String(e.reason);
+             }
++            else if (e.type === "tracked" && e.child === true) {
++                const exec = String(e.exec), call = byExec.get(exec);
++                if (call && call.exec === exec)
++                    phaseOf(exec).launchedAt ??= e.ts;
++            }
+             else if (e.type === "model-ready") {
+-                const call = byExec.get(String(e.exec));
+-                if (call && call.exec === e.exec) {
++                const exec = String(e.exec), call = byExec.get(exec);
++                if (call && call.exec === exec) {
+                     call.selectedModel = modelName(e.model);
+                     call.virtualModel = e.virtual === true;
++                    phaseOf(exec).modelReadyAt ??= e.ts;
+                 }
+             }
+             else if (e.type === "exact-mode") {
+@@ -401,8 +419,10 @@ function snapshotReducer(wid, entries) {
+                     call.hibernated = true;
+             }
+             else if (e.type === "selected") {
+-                const call = byExec.get(String(e.exec)), m = e.model;
+-                if (call && call.exec === e.exec && m) {
++                const exec = String(e.exec), call = byExec.get(exec), m = e.model;
++                if (call && call.exec === exec)
++                    phaseOf(exec).selectedAt ??= e.ts;
++                if (call && call.exec === exec && m) {
+                     call.model = m.provider ? `${m.provider}/${m.id}` : m.id;
+                     call.selectedModel = call.model;
+                     delete call.poolWait;
+@@ -427,21 +447,41 @@ function snapshotReducer(wid, entries) {
+                         call.selectedModel = call.model;
+                 }
+             }
+-            else if (e.type === "time" && e.resources && typeof e.resources === "object") {
+-                const call = byExec.get(String(e.exec));
+-                if (call)
++            else if (e.type === "time") {
++                const exec = String(e.exec), call = byExec.get(exec);
++                if (call && e.resources && typeof e.resources === "object")
+                     call.resources = e.resources;
++                if (call && call.exec === exec) {
++                    const p = phaseOf(exec);
++                    if (typeof e.firstOutputAt === "number")
++                        p.firstOutputAt ??= e.firstOutputAt;
++                    if (typeof e.lastStream?.receivedAt === "number") {
++                        p.lastStreamAt = Math.max(p.lastStreamAt ?? 0, e.lastStream.receivedAt);
++                        p.firstOutputAt ??= e.lastStream.receivedAt;
++                    }
++                }
+             }
+             else if (e.type === "observation") {
+                 // Only what the agent did counts as activity; tracker scans and time checkpoints are bookkeeping.
+-                const call = byExec.get(String(e.exec));
+-                if (call)
++                const exec = String(e.exec), call = byExec.get(exec);
++                if (call) {
+                     call.lastActivity = e.ts;
++                    if (call.exec === exec) {
++                        const p = phaseOf(exec);
++                        p.lastActivityAt = e.ts;
++                        p.firstOutputAt ??= e.ts;
++                    }
++                }
+                 const event = e.event;
+-                if (call && call.exec === e.exec && event?.type === "message_start" && event.provider && event.model)
++                if (call && call.exec === exec && event?.type === "message_start" && event.provider && event.model)
+                     call.usedModel = `${event.provider}/${event.model}`;
+-                if (call && e.type === "observation" && e.event?.type === "tool_execution_start")
++                if (call && e.type === "observation" && e.event?.type === "tool_execution_start") {
+                     tools.set(call.callId, (tools.get(call.callId) ?? 0) + 1);
++                    if (call.exec === exec)
++                        activeTools.set(exec, (activeTools.get(exec) ?? 0) + 1);
++                }
++                if (call && call.exec === exec && e.event?.type === "tool_execution_end")
++                    activeTools.set(exec, Math.max(0, (activeTools.get(exec) ?? 0) - 1));
+             }
+             else if (e.type === "usage") {
+                 const id = `${e.call}:${e.id}`, u = e.usage;
+@@ -532,6 +572,25 @@ function snapshotReducer(wid, entries) {
+         const usageOf = (callId) => sealedUsage.get(callId) ?? live.get(callId);
+         const counts = { queued: 0, running: 0, asking: 0, sealed: 0 };
+         for (const c of list) {
++            if (c.exec) {
++                const p = execPhases.get(c.exec);
++                if (p && Object.keys(p).length)
++                    c.execPhases = { ...p };
++                if (c.phase !== "sealed" && c.command === undefined) {
++                    if (c.phase === "asking")
++                        c.subphase = "asking";
++                    else if ((activeTools.get(c.exec) ?? 0) > 0)
++                        c.subphase = "running-tool";
++                    else if (p?.firstOutputAt !== undefined || p?.lastStreamAt !== undefined)
++                        c.subphase = "streaming";
++                    else if (p?.modelReadyAt !== undefined)
++                        c.subphase = "awaiting-first-output";
++                    else if (p?.launchedAt !== undefined)
++                        c.subphase = "awaiting-model-ready";
++                    else if (c.phase === "running" || p?.selectedAt !== undefined)
++                        c.subphase = "launching";
++                }
++            }
+             if (c.phase !== "sealed" && c.phase !== "queued") {
+                 delete c.poolWait;
+                 delete c.routerWait;
+@@ -1458,7 +1517,7 @@ export function compactWorkflow(wf, leases) {
+         ...(wf.planned !== undefined ? { planned: wf.planned } : {}), done: progress.done,
+         calls: wf.calls.map(c => {
+             const r = c.result, last = r?.output?.split("\n").map(l => l.trim()).filter(Boolean).at(-1);
+-            return { key: c.key, gen: c.gen, callId: c.callId, phase: c.phase, ...modelStatus(c), ...commandStatus(c), ...(r ? { status: r.status, ok: r.ok } : {}),
++            return { key: c.key, gen: c.gen, callId: c.callId, phase: c.phase, ...(c.subphase ? { subphase: c.subphase } : {}), ...(c.execPhases ? { execPhases: c.execPhases } : {}), ...modelStatus(c), ...commandStatus(c), ...(r ? { status: r.status, ok: r.ok } : {}),
+                 ...(c.sharedWorktree ? { sharedWorktree: c.sharedWorktree } : {}),
+                 ...(c.model ? { model: c.model } : {}), ...(c.tools ? { tools: c.tools } : {}), ...(c.pending ? { pending: c.pending } : {}), ...(c.switching ? { switching: c.switching } : {}), ...(c.switchFailed ? { switchFailed: c.switchFailed } : {}), ...(nonzero(c.usage) ? { usage: c.usage } : {}), ...(c.resources ? { resources: c.resources } : {}),
+                 ...(last ? { lastLine: clip(last, 200) } : {}), ...(r?.error ? { error: clip(r.error, 300) } : {}), ...(c.hibernated ? { hibernated: true } : {}),
+@@ -1734,7 +1793,7 @@ export function statusBrief(home, options = {}) {
+         const calls = latestCalls(w).filter(c => c.phase !== "sealed" || (c.result && !c.result.ok) || c.notesPending).map((c) => {
+             // A command call shows its command, pid and age instead of a model, quiet time and tokens.
+             const live = c.phase !== "sealed", quiet = c.lastActivity !== undefined ? now - c.lastActivity : undefined, agent = c.command === undefined;
+-            return { key: c.key, agent: c.agent, phase: c.phase, ...modelStatus(c), ...(c.model ? { model: c.model } : {}), ...commandStatus(c, now),
++            return { key: c.key, agent: c.agent, phase: c.phase, ...(live && c.subphase ? { subphase: c.subphase } : {}), ...modelStatus(c), ...(c.model ? { model: c.model } : {}), ...commandStatus(c, now),
+                 ...(c.sharedWorktree ? { sharedWorktree: c.sharedWorktree } : {}),
+                 ...(live && c.startedAt !== undefined ? { for: age(now - c.startedAt) } : {}),
+                 ...(agent && live && c.phase !== "asking" && quiet !== undefined && quiet >= 60_000 ? { quiet: age(quiet) } : {}),
+diff --git a/dist/ui/data.js b/dist/ui/data.js
+index 0d9acf5..36cb88b 100644
+--- a/dist/ui/data.js
++++ b/dist/ui/data.js
+@@ -7,20 +7,10 @@ import { readCache, writeCache } from "../kernel/cache.js";
+ import { allWorkflows, isLive, ownWorkflows, releaseSettledJournals, SETTLED_RECHECK_MS, workflowDigest, workflowDigestChecked } from "../orchestrator/snapshot.js";
+ import { readerLedger, readerLedgerIdentity } from "../orchestrator/reader-ledger.js";
+ import { callDir, callSession, factsDir, journalPath } from "../paths.js";
+-import { LIVE_FILE } from "../agent/child/live.js";
++import { LIVE_FILE, readLive } from "../agent/child/live.js";
+ import { JT } from "../types.js";
+ import { SessionTail, sessionBranch, sessionFacts } from "./session.js";
+ import { orderWorkflows } from "./view.js";
+-/** UI §3: The child's in-flight response, if fresh (a crashed child's last write must not look alive for long). */
+-function readLive(path) {
+-    try {
+-        const live = JSON.parse(readFileSync(path, "utf8"));
+-        return live.phase !== "idle" && Date.now() - live.at < 120_000 ? live : undefined;
+-    }
+-    catch {
+-        return undefined;
+-    }
+-}
+ const indexes = new WeakMap();
+ /** The last call proposal per key/gen and the last loss and launch per execution, built once per journal snapshot
+  *  instead of scanning the whole journal for every call on every refresh. */
+@@ -227,7 +217,7 @@ export class UiData {
+                         const launch = journal().execs.get(String(c.exec)) ?? -1;
+                         if (loss > launch)
+                             value.activity = "connection dropped, retrying";
+-                        value.live = readLive(join(callDir(this.home, w.wid, c.key, c.gen), LIVE_FILE));
++                        value.live = readLive(join(callDir(this.home, w.wid, c.key, c.gen), LIVE_FILE), c.exec);
+                     }
+                     facts.put(c.callId, value);
+                     const readIdentity = tail.snapshotIdentity;

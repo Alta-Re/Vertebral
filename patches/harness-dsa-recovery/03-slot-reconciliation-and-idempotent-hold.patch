@@ -1,0 +1,240 @@
+diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
+index 6898ec7..d87008a 100644
+--- a/dist/orchestrator/executor/index.js
++++ b/dist/orchestrator/executor/index.js
+@@ -335,14 +335,31 @@ export default function createExecutor(ledgers, options = {}) {
+     let sweeping;
+     // F1: execs whose fence failed in this process; they are retried only by the sweep.
+     const failing = new Set();
++    // Orphaned holds without a live workflow journal whose fence failed and must be retried by sweep.
++    const orphanFailing = new Map();
+     // F2: a sweep error is transient: report it and retry at the next K1; it never blocks dispatch.
+     /** The sweep state of settled journals not decoded (recover with `settled`). */
+     const seeds = new WeakMap();
+     const sweep = () => {
+         if (!sweeping)
+-            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
+-                // A sweep's own failure never schedules another sweep: the interval is its retry.
+-                failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
++            sweeping = (async () => {
++                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
++                    // A sweep's own failure never schedules another sweep: the interval is its retry.
++                    failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) });
++                for (const [exec] of [...orphanFailing]) {
++                    if (closed)
++                        break;
++                    try {
++                        await containment.fence(exec, []);
++                        failing.delete(exec);
++                        orphanFailing.delete(exec);
++                        await release(exec);
++                    }
++                    catch (error) {
++                        console.error(`durable-subagents: orphan fence retry of ${exec} failed: ${String(error)}`);
++                    }
++                }
++            })()
+                 .catch(error => console.error(`durable-subagents: sweep failed, retrying in K1: ${String(error)}`)).finally(() => { sweeping = undefined; });
+     };
+     const sweepTimer = setInterval(sweep, options.sweepMs ?? 30000);
+@@ -386,6 +403,76 @@ export default function createExecutor(ledgers, options = {}) {
+             await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
+         wake();
+     }
++    /** Idempotent single-hold-per-(pool, exec): reuse an existing non-reserved hold rather than duplicating slots. */
++    async function ensureHold(pool, exec) {
++        const poolHolders = holdings().filter(e => e.pool === pool);
++        const existing = poolHolders.find(e => e.exec === exec && !e.reserved);
++        if (existing) {
++            console.error(`durable-subagents: reusing existing ${pool}:${existing.slot} hold for ${exec}`);
++            return existing.slot;
++        }
++        let slot = 0;
++        while (poolHolders.some(e => e.slot === slot))
++            slot++;
++        await orch.append("hold", { pool, slot, exec });
++        return slot;
++    }
++    /** Reconcile ledger holds whose workflow is pruned, lacks JT.exec, or already fenced/sealed the call. */
++    async function reconcileOrphanHolds(onlyWid) {
++        const quarantinedWids = folded().quarantined;
++        const prunedWids = new Set(orch.entries().filter(e => e.type === "pruned").map(e => String(e.wid)));
++        const heldExecs = [...new Set(holdings().map(e => String(e.exec)))];
++        for (const exec of heldExecs) {
++            const call = callOf(exec);
++            const wid = callWid(call);
++            if (!wid || (onlyWid !== undefined && wid !== onlyWid))
++                continue;
++            if (quarantinedWids?.has(wid))
++                continue;
++            const journal = journals.get(wid);
++            const isPruned = prunedWids.has(wid);
++            if (!isPruned && !journal)
++                continue;
++            let orphan = isPruned;
++            if (!orphan && journal) {
++                if (journal.loaded === false)
++                    orphan = true;
++                else
++                    orphan = !has(journal, JT.exec, exec) || has(journal, JT.fenced, exec) || Boolean(sealed(journal, call));
++            }
++            if (!orphan)
++                continue;
++            if (journal && journal.loaded !== false && has(journal, JT.fenced, exec)) {
++                await release(exec);
++                continue;
++            }
++            let retired = false;
++            try {
++                if (journal && journal.loaded !== false)
++                    await fenceAgent(containment, journal, exec, tracked(journal, exec));
++                else
++                    await containment.fence(exec, []);
++                retired = true;
++            }
++            catch (error) {
++                failing.add(exec);
++                if (journal && journal.loaded !== false)
++                    await fenceFailed(journal, exec, call, error);
++                else {
++                    console.error(`durable-subagents: orphan fence of ${exec} failed: ${String(error)}`);
++                    orphanFailing.set(exec, call);
++                    sweepNow();
++                }
++            }
++            if (retired) {
++                failing.delete(exec);
++                orphanFailing.delete(exec);
++                if (journal && journal.loaded !== false && !has(journal, JT.fenced, exec))
++                    await serial(() => journal.append(JT.fenced, { exec }));
++                await release(exec);
++            }
++        }
++    }
+     function tracked(journal, exec) {
+         return trackedState(journal, exec).rows;
+     }
+@@ -986,8 +1073,11 @@ export default function createExecutor(ledgers, options = {}) {
+         const t = a.ticket;
+         /** Local pool/slot admission (byte-for-byte identical to 1.7.0 when router, maxRunning & maxWipPerOrigin are absent). Called serially. */
+         const admitLocal = async (blocked, tried) => {
++            if (failing.has(exec))
++                return;
+             const maxRunning = settings().maxRunning;
+-            if (maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning)
++            const memHeldOther = holdings().filter(e => e.pool === "memory" && (e.exec !== exec || e.reserved)).length;
++            if (maxRunning !== undefined && memHeldOther >= maxRunning)
+                 return;
+             if (originWipFull(originOf(t.wid)))
+                 return;
+@@ -1028,8 +1118,10 @@ export default function createExecutor(ledgers, options = {}) {
+                 // The model's own slots on its provider (when `providers.<p>.models[id]` exists) must have room too.
+                 const mpool = provider !== undefined ? modelPool(provider, model.id) : "", mlimit = modelLimit(settings().providers, provider, model.id);
+                 const mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
+-                const providerFull = !capacity({ kind: "provider", holders: holders.length, capacity: limit });
+-                const modelFull = mlimit !== undefined && !capacity({ kind: "provider", holders: mholders.length, capacity: mlimit });
++                const alreadyHoldsProvider = holders.some(e => e.exec === exec && !e.reserved);
++                const alreadyHoldsModel = mlimit !== undefined && mholders.some(e => e.exec === exec && !e.reserved);
++                const providerFull = !alreadyHoldsProvider && !capacity({ kind: "provider", holders: holders.length, capacity: limit });
++                const modelFull = mlimit !== undefined && !alreadyHoldsModel && !capacity({ kind: "provider", holders: mholders.length, capacity: mlimit });
+                 if (providerFull || modelFull) {
+                     if (provider) {
+                         if (providerFull)
+@@ -1055,22 +1147,11 @@ export default function createExecutor(ledgers, options = {}) {
+                 }
+                 if (!admitted)
+                     return;
+-                const memory = holdings().filter(e => e.pool === "memory");
+-                let memorySlot = 0;
+-                while (memory.some(e => e.slot === memorySlot))
+-                    memorySlot++;
+-                await orch.append("hold", { pool: "memory", slot: memorySlot, exec });
++                await ensureHold("memory", exec);
+                 if (provider) {
+-                    let slot = 0;
+-                    while (holders.some(e => e.slot === slot))
+-                        slot++;
+-                    await orch.append("hold", { pool: provider, slot, exec });
+-                    if (mlimit !== undefined) {
+-                        let mslot = 0;
+-                        while (mholders.some(e => e.slot === mslot))
+-                            mslot++;
+-                        await orch.append("hold", { pool: mpool, slot: mslot, exec });
+-                    }
++                    await ensureHold(provider, exec);
++                    if (mlimit !== undefined)
++                        await ensureHold(mpool, exec);
+                     // After its next try, the first call admitted to a used-up provider is its probe: its first request
+                     // either goes through (the provider is available again) or is refused, which uses no quota.
+                     if (probe)
+@@ -1262,10 +1343,13 @@ export default function createExecutor(ledgers, options = {}) {
+                     }
+                     // route.action === "proceed"
+                     try {
++                        if (failing.has(exec))
++                            return { kind: "wait" };
+                         if (writer && !await writerAdmit(a, writer))
+                             return { kind: "wait" };
+                         const maxRunning = settings().maxRunning;
+-                        if (maxRunning !== undefined && heldOn(holdings(), "memory") >= maxRunning)
++                        const memHeldOther = holdings().filter(e => e.pool === "memory" && (e.exec !== exec || e.reserved)).length;
++                        if (maxRunning !== undefined && memHeldOther >= maxRunning)
+                             return { kind: "wait" };
+                         if (originWipFull(originOf(t.wid)))
+                             return { kind: "wait" };
+@@ -1294,8 +1378,10 @@ export default function createExecutor(ledgers, options = {}) {
+                             mpool = modelPool(provider, model.id);
+                             mlimit = modelLimit(settings().providers, provider, model.id);
+                             mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
+-                            const providerFull = !capacity({ kind: "provider", holders: holders.length, capacity: limit });
+-                            const modelFull = mlimit !== undefined && !capacity({ kind: "provider", holders: mholders.length, capacity: mlimit });
++                            const alreadyHoldsProvider = holders.some(e => e.exec === exec && !e.reserved);
++                            const alreadyHoldsModel = mlimit !== undefined && mholders.some(e => e.exec === exec && !e.reserved);
++                            const providerFull = !alreadyHoldsProvider && !capacity({ kind: "provider", holders: holders.length, capacity: limit });
++                            const modelFull = mlimit !== undefined && !alreadyHoldsModel && !capacity({ kind: "provider", holders: mholders.length, capacity: mlimit });
+                             if (providerFull || modelFull) {
+                                 if (providerFull)
+                                     blocked.add(provider);
+@@ -1318,22 +1404,11 @@ export default function createExecutor(ledgers, options = {}) {
+                         }
+                         if (!admitted)
+                             return { kind: "wait" };
+-                        const memory = holdings().filter(e => e.pool === "memory");
+-                        let memorySlot = 0;
+-                        while (memory.some(e => e.slot === memorySlot))
+-                            memorySlot++;
+-                        await orch.append("hold", { pool: "memory", slot: memorySlot, exec });
++                        await ensureHold("memory", exec);
+                         if (holdSlots && provider) {
+-                            let slot = 0;
+-                            while (holders.some(e => e.slot === slot))
+-                                slot++;
+-                            await orch.append("hold", { pool: provider, slot, exec });
+-                            if (mlimit !== undefined) {
+-                                let mslot = 0;
+-                                while (mholders.some(e => e.slot === mslot))
+-                                    mslot++;
+-                                await orch.append("hold", { pool: mpool, slot: mslot, exec });
+-                            }
++                            await ensureHold(provider, exec);
++                            if (mlimit !== undefined)
++                                await ensureHold(mpool, exec);
+                             if (probe)
+                                 await orch.append("provider-probe", { provider, exec });
+                         }
+@@ -3238,6 +3313,7 @@ export default function createExecutor(ledgers, options = {}) {
+             if (options.batch)
+                 unfinished.push({ journal, calls: ended });
+             else {
++                await reconcileOrphanHolds(wid);
+                 await (await outbox).republishPending();
+                 await finishCalls(journal, ended);
+             }
+@@ -3246,6 +3322,7 @@ export default function createExecutor(ledgers, options = {}) {
+         async finishRecovery() {
+             const batch = unfinished.splice(0);
+             await serial(() => resolveWorktrees());
++            await reconcileOrphanHolds();
+             const sender = await outbox;
+             await sender.republishPending();
+             // E2: republication may restore envelopes of sealed calls, also of calls skipped as complete; the seal resolves them.

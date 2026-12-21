@@ -1,0 +1,292 @@
+diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
+index d87008a..b2f0b53 100644
+--- a/dist/orchestrator/executor/index.js
++++ b/dist/orchestrator/executor/index.js
+@@ -343,7 +343,7 @@ export default function createExecutor(ledgers, options = {}) {
+     const sweep = () => {
+         if (!sweeping)
+             sweeping = (async () => {
+-                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
++                await sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
+                     // A sweep's own failure never schedules another sweep: the interval is its retry.
+                     failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) });
+                 for (const [exec] of [...orphanFailing]) {
+@@ -518,7 +518,11 @@ export default function createExecutor(ledgers, options = {}) {
+     }
+     async function fenceSucceeded(journal, exec) {
+         failing.delete(exec);
++        if (journal.closed)
++            return;
+         await serial(async () => {
++            if (journal.closed)
++                return;
+             if (!has(journal, JT.fenced, exec))
+                 await journal.append(JT.fenced, { exec });
+             await resolveFenceAttention(journal, exec);
+@@ -530,9 +534,12 @@ export default function createExecutor(ledgers, options = {}) {
+         if (!failing.has(exec))
+             console.error(`durable-subagents: fence of ${exec} failed: ${String(error)}`);
+         failing.add(exec);
++        if (closed || journal.closed)
++            return;
+         if (/Fence timeout/.test(String(error)))
+-            await serial(() => recordFenceFailure(journal, exec, call, error));
+-        if (prompt)
++            await serial(() => { if (!closed && !journal.closed)
++                return recordFenceFailure(journal, exec, call, error); });
++        if (prompt && !closed)
+             sweepNow();
+     }
+     async function parked(a, journal, exec) {
+@@ -562,13 +569,16 @@ export default function createExecutor(ledgers, options = {}) {
+     }
+     /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
+     async function swept(journal, exec, call, wasFenced) {
++        if (closed || journal.closed)
++            return;
+         if (exec.startsWith("gate:")) {
+             failing.delete(exec);
+-            await serial(() => gateRetired(journal, exec));
++            await serial(() => { if (!closed && !journal.closed)
++                return gateRetired(journal, exec); });
+             return;
+         }
+         await fenceSucceeded(journal, exec);
+-        if (wasFenced)
++        if (wasFenced || closed || journal.closed)
+             return;
+         await release(exec);
+         const a = active.get(call);
+@@ -576,7 +586,7 @@ export default function createExecutor(ledgers, options = {}) {
+             a.wake();
+             return;
+         }
+-        if (closed || sealed(journal, call) || current(journal, call) !== exec || !entriesFor(journal, call).some(e => e.type === "stop-intent"))
++        if (closed || journal.closed || sealed(journal, call) || current(journal, call) !== exec || !entriesFor(journal, call).some(e => e.type === "stop-intent"))
+             return;
+         const { key, gen } = address(call);
+         await finish(journal, call, exec, buildCallResult({ key, gen, status: "stopped", output: "" }));
+diff --git a/dist/orchestrator/executor/sweep.js b/dist/orchestrator/executor/sweep.js
+index b57b924..b2a2dc6 100644
+--- a/dist/orchestrator/executor/sweep.js
++++ b/dist/orchestrator/executor/sweep.js
+@@ -74,8 +74,12 @@ export function recordFenceFailure(journal, id, call, error) {
+     return recordOnce(journal, () => fenceFailure(journal, id, call, error));
+ }
+ async function fenceFailure(journal, id, call, error) {
++    if (journal.closed)
++        return;
+     if (!journal.entries().some(e => e.type === "fence-failed" && e.exec === id))
+         await journal.append("fence-failed", { exec: id, error: String(error) });
++    if (journal.closed)
++        return;
+     const item = `fence:${id}`;
+     if (journal.entries().some(e => isEntry(e, JT.attention) && e.item.id === item))
+         return;
+@@ -90,6 +94,8 @@ export function resolveFenceAttention(journal, id) {
+ }
+ /** The same, inside a `recordOnce` section. */
+ export async function fenceAttentionResolved(journal, id) {
++    if (journal.closed)
++        return;
+     const item = attentionEntries(journal.entries(), `fence:${id}`)[0]?.item;
+     if (item && !journal.entries().some(e => e.type === JT.attentionResolved && e.id === `fence:${id}` && e.rev === item.rev))
+         await journal.append(JT.attentionResolved, { id: `fence:${id}`, rev: item.rev, resolution: "fenced" });
+@@ -153,6 +159,8 @@ export function indexSweep(journal) {
+ export async function sweepExecutions(journals, containment, hooks = {}) {
+     const targets = [];
+     for (const journal of journals) {
++        if (journal.closed || hooks.isClosed?.())
++            continue;
+         const seed = journal.loaded === false ? hooks.seeded?.(journal) : undefined;
+         if (seed) {
+             for (const exec of seed)
+@@ -180,8 +188,10 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+         return;
+     const live = await containment.scan(new Map(targets.map(t => [t.exec, t.tracked])));
+     for (const t of targets) {
++        if (t.journal.closed || hooks.isClosed?.())
++            continue;
+         if (t.fenced && !live.get(t.exec)?.length) {
+-            if (t.failed)
++            if (t.failed && !t.journal.closed && !hooks.isClosed?.())
+                 await hooks.fenced?.(t.journal, t.exec, t.call, true);
+             continue;
+         }
+@@ -192,9 +202,11 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+                 await fenceAgent(containment, t.journal, t.exec, t.tracked);
+         }
+         catch (error) {
+-            await hooks.failed?.(t.journal, t.exec, t.call, error);
++            if (!t.journal.closed && !hooks.isClosed?.())
++                await hooks.failed?.(t.journal, t.exec, t.call, error);
+             continue;
+         }
+-        await hooks.fenced?.(t.journal, t.exec, t.call, t.fenced);
++        if (!t.journal.closed && !hooks.isClosed?.())
++            await hooks.fenced?.(t.journal, t.exec, t.call, t.fenced);
+     }
+ }
+diff --git a/dist/platform/containment.js b/dist/platform/containment.js
+index d88c1b9..0739c19 100644
+--- a/dist/platform/containment.js
++++ b/dist/platform/containment.js
+@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
+ import { setTimeout as delay } from "node:timers/promises";
+ import { performance } from "node:perf_hooks";
+ import { attachCapturedAt, captureStart, ProcessTable, snapshotCapturedAt } from "./proctable.js";
+-import { DWORD_MAX, isOwnedWinChild, isWinKillTimeout, isWinStart, KILL_BATCH_SIZE, killTree, normalizeWinTargets, sameCreation } from "./windows.js";
++import { DWORD_MAX, isOwnedWinChild, isWinKillTimeout, isWinStart, KILL_BATCH_SIZE, killTree, normalizeWinTargets, sameCreation, WIN_PROCESS_ROWS_TIMEOUT_MS } from "./windows.js";
+ // One table per orchestrator process, including evaluator and gate observers.
+ const sharedTable = new ProcessTable();
+ const identity = (p) => `${p.pid}:${p.start}`;
+@@ -170,13 +170,44 @@ export class Containment {
+             `${kills} kill(s), ${skipped} skipped for an unconfirmed identity; waiting on the ${phase}${unverifiedPid === undefined ? "" : `, unverified identity for pid ${unverifiedPid}`})`);
+         for (;;) {
+             const remaining = deadline - performance.now();
++            if (remaining <= 0)
++                throw timedOut("scan");
+             let timer;
+             const scanStarted = performance.now();
+-            const pending = this.scan(new Map([[exec, [...known.values()]]]), { fresh: true });
+-            const live = await Promise.race([
+-                pending.then(live => { scans++; slowestScan = Math.max(slowestScan, performance.now() - scanStarted); return live; }),
+-                new Promise((_, reject) => { timer = setTimeout(() => reject(timedOut("scan")), Math.max(0, remaining)); }),
+-            ]).finally(() => clearTimeout(timer));
++            const scanController = new AbortController();
++            const scanTimeoutMs = windows ? Math.min(Math.max(1, Math.ceil(remaining)), WIN_PROCESS_ROWS_TIMEOUT_MS) : Math.max(1, Math.ceil(remaining));
++            const pending = this.scan(new Map([[exec, [...known.values()]]]), { fresh: true, signal: scanController.signal, timeoutMs: scanTimeoutMs });
++            void pending.catch(() => { });
++            let live;
++            try {
++                live = await Promise.race([
++                    pending.then(result => { scans++; slowestScan = Math.max(slowestScan, performance.now() - scanStarted); return result; }),
++                    new Promise((_, reject) => {
++                        timer = setTimeout(() => {
++                            const err = timedOut("scan");
++                            scanController.abort(err);
++                            reject(err);
++                        }, Math.max(0, remaining));
++                    }),
++                ]);
++            }
++            catch (error) {
++                scanController.abort();
++                if (/^Fence timeout:/.test(String(error?.message ?? error)))
++                    throw error;
++                if (performance.now() >= deadline)
++                    throw timedOut("scan");
++                if (isWinKillTimeout(error)) {
++                    const backoff = Math.min(100, Math.max(0, deadline - performance.now()));
++                    if (backoff > 0)
++                        await delay(backoff);
++                    continue;
++                }
++                throw error;
++            }
++            finally {
++                clearTimeout(timer);
++            }
+             const targets = live.get(exec) ?? [];
+             seen = targets.length;
+             if (!targets.length) {
+diff --git a/dist/platform/proctable.js b/dist/platform/proctable.js
+index fb81349..b7e1e7b 100644
+--- a/dist/platform/proctable.js
++++ b/dist/platform/proctable.js
+@@ -76,12 +76,14 @@ export class ProcessTable {
+     platform;
+     ps;
+     winRows;
++    customWinRows;
+     tagName;
+     constructor(options = {}) {
+         this.tagName = options.tagName ?? "DSA_EXEC";
+         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.tagName))
+             throw new Error("Invalid process tag name");
+         this.platform = options.platform ?? process.platform;
++        this.customWinRows = options.winRows;
+         this.ps = options.ps ?? (async () => (await exec(PS, ["-axEww", "-o", "pid=,ppid=,lstart=,time=,rss=,stat=,command="], 
+         // The whole table with environments is large; 2 s proved too short on loaded macOS machines.
+         { env: { ...process.env, LC_ALL: "C" }, timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })).stdout);
+@@ -143,16 +145,34 @@ export class ProcessTable {
+                 ? attachScannedCommand({ ...p, tag: undefined }, scannedCommand(p)) : p), started);
+         return attachCapturedAt(value, started);
+     }
+-    async listRaw(options) {
+-        if (options.fresh && this.pending)
+-            await this.pending.catch(() => { });
+-        if (this.pending)
+-            return this.pending;
+-        if (!options.fresh && this.snapshot && performance.now() - this.snapshot.started < (options.maxAgeMs ?? 0))
++    async listRaw(options = {}) {
++        options.signal?.throwIfAborted();
++        if (options.fresh) {
++            // A fresh fence scan never waits behind a stalled observer scan and never reuses a pre-request snapshot.
++            const started = performance.now();
++            this.scans++;
++            const value = await this.read(options);
++            const snap = { started, value };
++            if (!this.snapshot || started >= this.snapshot.started)
++                this.snapshot = snap;
++            return snap;
++        }
++        if (this.pending) {
++            if (!options.signal)
++                return this.pending;
++            return await new Promise((resolve, reject) => {
++                const onAbort = () => reject(options.signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" }));
++                if (options.signal.aborted)
++                    return onAbort();
++                options.signal.addEventListener("abort", onAbort, { once: true });
++                this.pending.then(value => { options.signal.removeEventListener("abort", onAbort); resolve(value); }, error => { options.signal.removeEventListener("abort", onAbort); reject(error); });
++            });
++        }
++        if (this.snapshot && performance.now() - this.snapshot.started < (options.maxAgeMs ?? 0))
+             return this.snapshot;
+         const started = performance.now();
+         this.scans++;
+-        const promise = this.read().then(value => { const snap = { started, value }; this.snapshot = snap; return snap; });
++        const promise = this.read(options).then(value => { const snap = { started, value }; this.snapshot = snap; return snap; });
+         this.pending = promise;
+         try {
+             return await promise;
+@@ -162,15 +182,18 @@ export class ProcessTable {
+                 this.pending = undefined;
+         }
+     }
+-    async read() {
+-        if (this.platform === "win32")
+-            return (await this.winRows()).map(row => {
++    async read(options = {}) {
++        if (this.platform === "win32") {
++            const winOpts = { ...(options.signal ? { signal: options.signal } : {}), ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}) };
++            const rows = this.customWinRows ? await this.customWinRows(winOpts) : await winProcessRows(winOpts);
++            return rows.map(row => {
+                 const tag = winTag(row.command, this.tagName);
+                 return attachScannedCommand({ pid: row.pid, ppid: row.ppid, start: row.start,
+                     ...(row.cpuMs !== undefined ? { cpuMs: row.cpuMs } : {}),
+                     ...(row.rssBytes !== undefined ? { rssBytes: row.rssBytes } : {}),
+                     ...(tag ? { tag } : {}) }, row.command);
+             });
++        }
+         if (this.platform === "darwin")
+             return this.ps();
+         if (this.platform !== "linux")
+diff --git a/dist/platform/windows.js b/dist/platform/windows.js
+index 47d13fb..5826d54 100644
+--- a/dist/platform/windows.js
++++ b/dist/platform/windows.js
+@@ -220,9 +220,11 @@ export function parseProcessRows(stdout) {
+     }
+     return rows;
+ }
++/** Default per-scan timeout on Windows (shorter than the 15 s fence deadline so one stalled scan does not consume it). */
++export const WIN_PROCESS_ROWS_TIMEOUT_MS = 8_000;
+ /** One full process-table observation (about 0.5 s: PowerShell startup plus the CIM query). */
+ export async function winProcessRows(options = {}) {
+-    return parseProcessRows(await powershell(PROCESS_ROWS_SCRIPT, options));
++    return parseProcessRows(await powershell(PROCESS_ROWS_SCRIPT, { ...options, timeout: options.timeout ?? WIN_PROCESS_ROWS_TIMEOUT_MS }));
+ }
+ let snapshot;
+ /** Test helper: clear the short-lived synchronous Windows snapshot cache. */

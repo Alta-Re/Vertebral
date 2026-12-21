@@ -1,0 +1,229 @@
+diff --git a/dist/kernel/journal.js b/dist/kernel/journal.js
+index 11a9b09..01e28d7 100644
+--- a/dist/kernel/journal.js
++++ b/dist/kernel/journal.js
+@@ -331,14 +331,19 @@ let descriptors = 0, appends = 0;
+ export function journalAppends() { return appends; }
+ /** Journal descriptors this process holds open now (handles opened by openJournal, resting ones excluded). */
+ export function openJournalDescriptors() { return descriptors; }
++/** Raised when a journal writer loses its exclusive authority or observes external mutation before appending. */
++export class JournalOwnershipError extends Error {
++    name = 'JournalOwnershipError';
++    code = 'DSA_JOURNAL_OWNERSHIP';
++}
+ /** A1, C11: Repair only the tail, then serialize durable framed appends. A resting handle (`resting = true`) closes its
+  *  descriptor once its appends are done and reopens it for the next append; its entries stay in memory. */
+-export async function openJournal(path) {
+-    return (await openHandle(path));
++export async function openJournal(path, options) {
++    return (await openHandle(path, undefined, undefined, options));
+ }
+ /** A1, C11: The same durable writer with a streaming fold instead of resident history. The reducer must not throw. */
+-export async function openFoldedJournal(path, apply) {
+-    return (await openHandle(path, undefined, apply));
++export async function openFoldedJournal(path, apply, options) {
++    return (await openHandle(path, undefined, apply, options));
+ }
+ /** The expectation a journal handle meets now (its committed bytes, read back from the file), for a later lazy open;
+  *  undefined when the file has no complete entry or does not end at the committed length. */
+@@ -469,7 +474,7 @@ function lastLine(fd, size) {
+  *  size, the same last line), the handle reports `loaded: false` and `count()` from it, and decodes the whole file
+  *  (verifying it as openJournal does) on the first access to its entries or the first append. Undefined when the file
+  *  is not what was expected: the caller opens it eagerly. Decoding later finds the same bytes or throws (one writer). */
+-export async function openLazyJournal(path, expect) {
++export async function openLazyJournal(path, expect, options) {
+     if (!expect || !isFileId(expect.dev) || !isFileId(expect.ino) || !isFileSize(expect.size) ||
+         !Number.isSafeInteger(expect.count) || expect.count < 1 || !Number.isSafeInteger(expect.tailLength) ||
+         expect.tailLength < 10 || expect.tailLength > expect.size || typeof expect.tail !== 'string')
+@@ -506,7 +511,7 @@ export async function openLazyJournal(path, expect) {
+     finally {
+         closeSync(fd);
+     }
+-    return openHandle(path, expect);
++    return openHandle(path, expect, undefined, options);
+ }
+ /** Decode a journal synchronously as openJournal does (a torn tail is truncated), for a lazy handle's first access. */
+ function loadSync(path, expect) {
+@@ -528,7 +533,8 @@ function loadSync(path, expect) {
+         closeSync(fd);
+     }
+ }
+-async function openHandle(path, lazy, apply) {
++async function openHandle(path, lazy, apply, options = {}) {
++    const authority = options?.authority;
+     let entries, dev, ino, size, file, count = lazy?.count ?? 0;
+     if (lazy) {
+         dev = lazy.dev;
+@@ -643,6 +649,11 @@ async function openHandle(path, lazy, apply) {
+             const operation = queue.then(async () => {
+                 if (failed)
+                     throw failed;
++                if (authority && !authority.alive()) {
++                    const error = new JournalOwnershipError(`Journal writer authority lost for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
++                    failed = error;
++                    throw error;
++                }
+                 if (!apply)
+                     all();
+                 const entry = { ...frozen, seq: count + 1, ts: Date.now(), type };
+@@ -655,6 +666,18 @@ async function openHandle(path, lazy, apply) {
+                     unwritten.add(error);
+                     throw error;
+                 }
++                // Verify the active handle still matches our committed identity and byte offset before writing.
++                const now = fstatIdentitySync(target.fd);
++                if (now.dev !== dev || now.ino !== ino || now.size !== size) {
++                    const error = new JournalOwnershipError(`Journal changed while open: ${path} has ${now.size} bytes (dev=${now.dev}, ino=${now.ino}), ${size} committed (dev=${dev}, ino=${ino})`);
++                    failed = error;
++                    throw error;
++                }
++                if (authority && !authority.alive()) {
++                    const error = new JournalOwnershipError(`Journal writer authority lost before write for ${path}: ${authority.reason?.() ?? 'lock lost'}`);
++                    failed = error;
++                    throw error;
++                }
+                 const bytes = Buffer.from(line);
+                 await writeAt(target, bytes, size);
+                 await target.sync();
+diff --git a/dist/orchestrator/main.js b/dist/orchestrator/main.js
+index f10b892..9a25f93 100644
+--- a/dist/orchestrator/main.js
++++ b/dist/orchestrator/main.js
+@@ -34,6 +34,29 @@ export async function main(options = {}) {
+         return {};
+     let engine, ledgers, watcher;
+     let exit = { reason: 'error', error: 'ended before its loop' };
++    let authorityRevoked = false, lockLostDetail = '';
++    const loopController = new AbortController();
++    const onCallerAbort = () => loopController.abort(options.signal?.reason ?? 'signal');
++    if (options.signal) {
++        if (options.signal.aborted)
++            onCallerAbort();
++        else
++            options.signal.addEventListener('abort', onCallerAbort, { once: true });
++    }
++    const authority = {
++        alive: () => !authorityRevoked && (lock.alive ? lock.alive() : true),
++        reason: () => lockLostDetail || 'orchestrator lock lost',
++    };
++    if (lock.lost) {
++        void lock.lost.then(info => {
++            authorityRevoked = true;
++            lockLostDetail = `lock helper exited unexpectedly (code=${info?.code ?? 'null'}, signal=${info?.signal ?? 'null'})`;
++            exit = { reason: 'error', error: lockLostDetail };
++            console.error(`durable-subagents: ${lockLostDetail}; revoking writer authority and shutting down`);
++            if (!loopController.signal.aborted)
++                loopController.abort('lock-lost');
++        });
++    }
+     try {
+         let config = options.config, stamp;
+         if (!config) {
+@@ -46,7 +69,7 @@ export async function main(options = {}) {
+                 console.error(`durable-subagents: config.json: ${problem}`);
+             config = raw;
+         }
+-        ledgers = { home, config, orch: await openJournal(orchLedger(home)) };
++        ledgers = { home, config, authority, orch: await openJournal(orchLedger(home), { authority }) };
+         // Which version runs is visible to every pi session (status; a notice when it differs from the one pi loaded).
+         // `start` (Linux and Windows) tells this process from a later one given the same pid after a crash.
+         let start = await captureStart(process.pid).catch(() => '');
+@@ -83,24 +106,29 @@ export async function main(options = {}) {
+         }
+         const recovered = await engine.recover();
+         await ledgers.orch.append('recovered', { pid: process.pid, ms: Math.round(performance.now() - recoveryStarted), ...recovered });
+-        await engine.loop(options.signal);
++        await engine.loop(loopController.signal);
++        if (authorityRevoked)
++            throw new Error(lockLostDetail || 'orchestrator lock lost');
+         const reason = options.signal?.reason;
+         exit = engine.restartRequested ? { reason: 'restart' }
+             : options.signal?.aborted ? { reason: 'signal', ...(typeof reason === 'string' ? { signal: reason } : {}) } : { reason: 'idle' };
+         return engine.restartRequested ? { restart: true } : {};
+     }
+     catch (error) {
+-        exit = { reason: 'error', error: String(error).slice(0, 300) };
++        if (!authorityRevoked)
++            exit = { reason: 'error', error: String(error).slice(0, 300) };
+         throw error;
+     }
+     finally {
++        options.signal?.removeEventListener('abort', onCallerAbort);
+         try {
+             await watcher?.stop();
+             await engine?.close();
+         }
+         finally {
+             try {
+-                await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
++                if (authority.alive())
++                    await ledgers?.orch.append('orchestrator-exit', { pid: process.pid, ...exit }).catch(() => { });
+                 await ledgers?.orch.close();
+             }
+             finally {
+diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
+index 321f5d1..3b1a0de 100644
+--- a/dist/orchestrator/store.js
++++ b/dist/orchestrator/store.js
+@@ -634,8 +634,9 @@ export class Store {
+         if (this.pruned().has(wid))
+             throw new Error(`Workflow ${wid} was pruned`);
+         const path = journalPath(this.ledgers.home, wid);
++        const journalOpts = this.ledgers.authority ? { authority: this.ledgers.authority } : undefined;
+         // A settled workflow (settled.ts) whose journal is still what its record describes opens without decoding it.
+-        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal);
++        const settled = readSettled(this.ledgers.home, wid), lazy = settled && await openLazyJournal(path, settled.journal, journalOpts);
+         if (settled && lazy) {
+             try {
+                 const current = settled.revised ?? intent, files = await this.pinnedFiles(wid, settled.revision, current, false);
+@@ -660,7 +661,7 @@ export class Store {
+         const fresh = await stat(path).then(() => false, error => { if (error.code === 'ENOENT')
+             return true; throw error; });
+         const first = fresh ? await this.pinnedFiles(wid, 1, intent) : undefined;
+-        const journal = await openJournal(path);
++        const journal = await openJournal(path, journalOpts);
+         let wf;
+         try {
+             const entries = journal.entries(), revised = entries.findLast(e => e.type === 'revised');
+diff --git a/dist/platform/lock.js b/dist/platform/lock.js
+index dd9e91a..81a2edc 100644
+--- a/dist/platform/lock.js
++++ b/dist/platform/lock.js
+@@ -485,7 +485,26 @@ export class OsLock {
+                 if (!acquired)
+                     return null;
+                 let release;
+-                return { release: () => release ??= (async () => {
++                let released = false;
++                let live = child.exitCode === null && child.signalCode === null;
++                let resolveLost;
++                const lost = new Promise(resolve => { resolveLost = resolve; });
++                void exited.then(code => {
++                    live = false;
++                    if (!released)
++                        resolveLost?.({ code, signal: child.signalCode });
++                }, () => {
++                    live = false;
++                    if (!released)
++                        resolveLost?.({ code: null, signal: child.signalCode });
++                });
++                return {
++                    pid: child.pid,
++                    alive: () => live && !released && child.exitCode === null && child.signalCode === null,
++                    lost,
++                    release: () => release ??= (async () => {
++                        released = true;
++                        live = false;
+                         child.stdin.end();
+                         const kill = setTimeout(() => child.kill("SIGKILL"), 1000);
+                         try {
+@@ -494,7 +513,8 @@ export class OsLock {
+                         finally {
+                             clearTimeout(kill);
+                         }
+-                    })() };
++                    })(),
++                };
+             }
+             catch (error) {
+                 child.kill("SIGKILL");

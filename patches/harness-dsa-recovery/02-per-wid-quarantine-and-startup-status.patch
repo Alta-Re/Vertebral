@@ -1,0 +1,637 @@
+diff --git a/dist/agent/main.js b/dist/agent/main.js
+index 1b96885..b327200 100644
+--- a/dist/agent/main.js
++++ b/dist/agent/main.js
+@@ -7,6 +7,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
+ import { Outbox, scanInbox } from "../kernel/mailbox.js";
+ import { fileId } from "../kernel/ids.js";
+ import { readerLedger } from "../orchestrator/reader-ledger.js";
++import { startupFailureBackoffMs } from "../orchestrator/ledger.js";
+ import { OsLock, isLockTimeout } from "../platform/lock.js";
+ import { launchOrchestrator } from "../platform/launch.js";
+ import { dsaHome, orchInbox, orchLock, outboxRoot } from "../paths.js";
+@@ -125,6 +126,13 @@ export function registerMain(pi, ui) {
+     async function starter(submitting = false, background = false) {
+         if (stopped)
+             return;
++        if (background && !submitting) {
++            try {
++                if (startupFailureBackoffMs(ledger().state.startupFailures) > 0)
++                    return;
++            }
++            catch { /* unreadable ledger: let explicit status/recovery surface it */ }
++        }
+         await reconcile();
+         // A running orchestrator (it holds its lock) serves every pending request and workflow: then nothing is scanned.
+         // Only without one is pending work looked for, stopping at the first; the scan reads workflow journals without
+diff --git a/dist/agent/main/snapshots.js b/dist/agent/main/snapshots.js
+index bd2f085..924c6d5 100644
+--- a/dist/agent/main/snapshots.js
++++ b/dist/agent/main/snapshots.js
+@@ -55,14 +55,25 @@ export function workflows(home, origin, fresh = false) {
+         releaseLoadedSettledJournals();
+         return prior.result;
+     }
+-    const ids = current ? prior.ids : [...new Set([...[...ix.created.keys()].map(String), ...names].filter(wid => !ix.pruned.has(wid)))].sort()
++    const ids = current ? prior.ids : [...new Set([...[...ix.created.keys()].map(String), ...names].filter(wid => !ix.pruned.has(wid) && !ix.state.quarantined.has(wid)))].sort()
+         .filter(wid => origin === undefined || !ix.created.has(wid) || ix.created.get(wid)?.origin === origin);
+     const digests = new Map(current ? prior.digests : []), old = new Map(prior?.result.map(w => [w.wid, w])), changes = new Map();
+     try {
+         for (const wid of current ? prior.pending : ids) {
+             const pendingRevision = (ix.revisions.get(wid) ?? 0) > (prior?.digests.get(wid)?.snapshot.rev ?? 0);
+-            const known = ix.created.get(wid), digest = workflowDigest(home, wid, fresh || pendingRevision ? undefined : mark), path = journalPath(home, wid);
+-            const from = known ? known.origin : readJournalUncached(path)?.entries.find(e => e.type === JT.created)?.origin;
++            const known = ix.created.get(wid), path = journalPath(home, wid);
++            let digest, from;
++            try {
++                digest = workflowDigest(home, wid, fresh || pendingRevision ? undefined : mark);
++                from = known ? known.origin : readJournalUncached(path)?.entries.find(e => e.type === JT.created)?.origin;
++            }
++            catch (error) {
++                if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? ""))) {
++                    old.delete(wid);
++                    continue;
++                }
++                throw error;
++            }
+             if (origin !== undefined && from !== origin) {
+                 old.delete(wid);
+                 digests.set(wid, digest);
+@@ -269,7 +280,7 @@ function startedCommand(path, known) {
+  *  (startedCommand), and an unchanged journal is not read again. */
+ export function unfinishedWorkflow(home, fresh = false) {
+     const { record, names } = readerWorkflowListing(home, fresh), ix = record.state, { created, pruned } = ix;
+-    const ids = [...new Set([...[...created.keys()].map(String), ...names].filter(wid => !pruned.has(wid)))].sort().reverse();
++    const ids = [...new Set([...[...created.keys()].map(String), ...names].filter(wid => !pruned.has(wid) && !ix.state.quarantined.has(wid)))].sort().reverse();
+     const finished = loadFinishedJournals(home), dirty = { value: false };
+     for (const wid of ids) {
+         const path = journalPath(home, wid);
+@@ -286,7 +297,14 @@ export function unfinishedWorkflow(home, fresh = false) {
+         }
+         let read;
+         if (!known) {
+-            read = readJournalUncached(path);
++            try {
++                read = readJournalUncached(path);
++            }
++            catch (error) {
++                if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++                    continue;
++                throw error;
++            }
+             if (readerHold(ix, wid, read?.entries.find(e => e.type === JT.created)?.origin)) {
+                 if (startedCommand(path, read)) {
+                     if (dirty.value)
+@@ -296,7 +314,16 @@ export function unfinishedWorkflow(home, fresh = false) {
+                 continue;
+             }
+         }
+-        if (unfinishedJournal(home, wid, path, finished, dirty, read)) {
++        let unfinished;
++        try {
++            unfinished = unfinishedJournal(home, wid, path, finished, dirty, read);
++        }
++        catch (error) {
++            if (/^Journal corruption at byte \d+/.test(error instanceof Error ? error.message : String(error ?? "")))
++                continue;
++            throw error;
++        }
++        if (unfinished) {
+             if (dirty.value)
+                 saveFinishedJournals(home, finished);
+             return true;
+diff --git a/dist/cli/control.js b/dist/cli/control.js
+index f768971..eb1db7b 100644
+--- a/dist/cli/control.js
++++ b/dist/cli/control.js
+@@ -9,6 +9,8 @@ import { isResolution } from "../kernel/lifecycle.js";
+ import { OsLock } from "../platform/lock.js";
+ import { launchOrchestrator } from "../platform/launch.js";
+ import { orchInbox, orchLedger, orchLock, outboxRoot } from "../paths.js";
++import { readerLedger } from "../orchestrator/reader-ledger.js";
++import { startupFailureBackoffMs } from "../orchestrator/ledger.js";
+ import { unfinishedWorkflow } from "../agent/main/snapshots.js";
+ import { cliInitiator } from "./restart.js";
+ import { restartInputError } from "../orchestrator/restart.js";
+@@ -19,14 +21,22 @@ import { fileId } from "../kernel/ids.js";
+  *  scope). Throws PiNotFound, starting nothing, when this environment has no pi: an orchestrator started here could
+  *  launch no subagent, and a request already published stays pending for the next starter that has pi. A replaced
+  *  entry (DSA_ORCHESTRATOR_ENTRY) may not launch pi at all and is started regardless. */
+-export async function startOrchestrator(home, env) {
++export async function startOrchestrator(home, env, options = {}) {
++    if (options.background) {
++        try {
++            if (startupFailureBackoffMs(readerLedger(home).state.state.startupFailures, options.now) > 0)
++                return false;
++        }
++        catch { /* unreadable ledger: do not spin in background */ }
++    }
+     const lock = await new OsLock().tryAcquire(orchLock(home));
+     if (!lock)
+-        return;
++        return false;
+     await lock.release();
+     const entry = env.DSA_ORCHESTRATOR_ENTRY ?? fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "../orchestrator/main.ts" : "../orchestrator/main.js", import.meta.url));
+     // The orchestrator serves every session: it never carries the starting pi session's $DSA_SESSION to its children.
+     await launchOrchestrator(entry, env, { home, requirePi: !env.DSA_ORCHESTRATOR_ENTRY });
++    return true;
+ }
+ /** P1, P38: Requests addressed to the orchestrator that some sender recorded as sent and that neither the sender nor the
+  *  ledger has resolved. Read-only: other senders' outboxes are never modified here. */
+@@ -60,11 +70,18 @@ export async function pendingWork(home) {
+ }
+ /** P1: The optional service's starter: start the orchestrator only when work is pending; publish no request
+  *  (unlike `resume`, it never undoes a drain or stop-all). Returns whether the starter was invoked. */
+-export async function start(home, env, starter = startOrchestrator) {
++export async function start(home, env, starter = startOrchestrator, options = {}) {
++    if (options.background) {
++        try {
++            if (startupFailureBackoffMs(readerLedger(home).state.state.startupFailures, options.now) > 0)
++                return false;
++        }
++        catch { /* unreadable ledger */ }
++    }
+     if (!await pendingWork(home))
+         return false;
+-    await starter(home, env);
+-    return true;
++    const launched = await starter(home, env, options);
++    return launched !== false;
+ }
+ /** P6, housekeeping: Wait (bounded) until the ledger resolves `rid`; undefined when it is still pending at the deadline. */
+ export async function resolution(home, rid, timeoutMs, interval = 100) {
+diff --git a/dist/orchestrator/engine.js b/dist/orchestrator/engine.js
+index 7769564..d11e0b8 100644
+--- a/dist/orchestrator/engine.js
++++ b/dist/orchestrator/engine.js
+@@ -582,6 +582,11 @@ export class Engine {
+             await this.executor.forward(req, this.context(found.wf, found.entry));
+         }
+     }
++    quarantinedRejection(address) {
++        const wid = typeof address === 'string' ? address.split(/[@/]/)[0] : '';
++        const q = wid ? this.store.quarantined.get(wid) : undefined;
++        return q ? { action: 'reject', reason: `quarantined:${wid}: ${q.reason}` } : undefined;
++    }
+     async decide(req) {
+         const body = req.body;
+         for (const address of [body?.to, body?.target, body?.wid, req.cond?.epoch]) {
+@@ -636,6 +641,9 @@ export class Engine {
+                 await this.startWorkflow(wf);
+         }
+         else if (req.kind === 'revise') {
++            const quarantined = this.quarantinedRejection(req.body?.wid);
++            if (quarantined)
++                return quarantined;
+             const wf = this.store.workflows.get(req.body?.wid);
+             if (!wf)
+                 return { action: 'reject', reason: 'unknown-workflow' };
+@@ -650,6 +658,9 @@ export class Engine {
+                 await this.startWorkflow(wf);
+         }
+         else if (req.kind === 'send') {
++            const quarantined = this.quarantinedRejection(req.body?.to);
++            if (quarantined)
++                return quarantined;
+             // A generation, model-choice or live forward that took this request is in the workflow it addresses (see findCall).
+             const addressed = this.workflowOf(req.body?.to);
+             const existing = addressed?.journal.entries().find(e => e.type === 'generation' && generationRids(e).includes(req.rid));
+@@ -741,6 +752,9 @@ export class Engine {
+         }
+         else if (req.kind === 'stop') {
+             const target = req.body?.target;
++            const quarantined = this.quarantinedRejection(target);
++            if (quarantined)
++                return quarantined;
+             const call = this.findCall(target), wf = call?.wf ?? this.store.workflows.get(target);
+             if (!wf)
+                 return { action: 'reject', reason: 'unknown-workflow' };
+@@ -769,6 +783,9 @@ export class Engine {
+         }
+         else if (req.kind === 'resume') {
+             const { wid, origin } = req.body ?? {};
++            const quarantined = this.quarantinedRejection(wid);
++            if (quarantined)
++                return quarantined;
+             if (wid && !this.store.workflows.has(wid))
+                 return { action: 'reject', reason: 'unknown-workflow' };
+             // A resume releases held work in its scope (one workflow, one session's, or all) and continues parked workflows;
+@@ -905,8 +922,26 @@ export class Engine {
+         if (this.ledgers.orch.entries().some(e => e.type === 'pruned' && e.rid === req.rid && e.wid === wid))
+             return { action: 'apply' };
+         const wf = this.store.workflows.get(wid);
+-        if (!wf)
++        if (!wf) {
++            if (this.store.quarantined.has(wid)) {
++                const bytes = await this.store.footprint(wid);
++                const entries = this.ledgers.orch.entries();
++                const createdBy = String(entries.find(e => e.type === JT.created && e.wid === wid)?.rid ?? '');
++                const admitted = requestId(createdBy) !== undefined ? entries.find(e => e.type === 'request' && e.request.rid === createdBy)?.request : undefined;
++                const identity = admitted ? { request: requestId(createdBy), spec_digest: specDigest(admitted) } : {};
++                await this.ledgers.orch.append('wf-unquarantined', { wid });
++                await this.ledgers.orch.append('pruned', { rid: req.rid, wid, endedAt: Date.now(), bytes, status: 'quarantined', ...identity });
++                await this.store.drop(wid);
++                try {
++                    await this.store.remove(wid);
++                }
++                catch (error) {
++                    console.error(`durable-subagents: removal of pruned quarantined workflow ${wid} failed, retrying at next start: ${String(error)}`);
++                }
++                return { action: 'apply' };
++            }
+             return { action: 'reject', reason: this.store.pruned().has(wid) ? 'already-pruned' : 'unknown-workflow' };
++        }
+         const reason = this.unprunable(wf, cutoff) ?? await this.pruneWorkflow(req.rid, wf);
+         return reason ? { action: 'reject', reason } : { action: 'apply' };
+     }
+diff --git a/dist/orchestrator/ledger.js b/dist/orchestrator/ledger.js
+index f3771ac..eff2cc7 100644
+--- a/dist/orchestrator/ledger.js
++++ b/dist/orchestrator/ledger.js
+@@ -15,9 +15,18 @@ import { EXHAUSTION_ENTRY_TYPES, foldExhaustion } from "./providers.js";
+ import { isEntry } from "../types.js";
+ /** Entry types consumed by applyLedger (excluding fold bookkeeping), shared with filtered readers. */
+ export const LEDGER_ENTRY_TYPES = ['hold', 'release', 'switch-observed', 'skip', 'config', 'config-rejected',
+-    'restart', 'orchestrator', 'recovered', 'writer-hold', 'writer-release', 'orchestrator-exit', ...EXHAUSTION_ENTRY_TYPES];
++    'restart', 'orchestrator', 'recovered', 'writer-hold', 'writer-release', 'orchestrator-exit',
++    'wf-quarantined', 'wf-unquarantined', ...EXHAUSTION_ENTRY_TYPES];
+ export function emptyLedger() {
+-    return { seen: 0, held: new Map(), writers: new Map(), observed: new Set(), skips: new Map(), exhausted: new Map() };
++    return { seen: 0, held: new Map(), writers: new Map(), observed: new Set(), skips: new Map(), exhausted: new Map(), quarantined: new Map() };
++}
++/** Remaining backoff (ms) before a background starter may relaunch after repeated startup error exits. */
++export function startupFailureBackoffMs(failures, now = Date.now()) {
++    if (!failures || failures.count < 3)
++        return 0;
++    const delayMs = Math.min(60_000, 5_000 * 2 ** Math.min(10, failures.count - 3));
++    const elapsed = Math.max(0, now - failures.lastTs);
++    return Math.max(0, delayMs - elapsed);
+ }
+ /** Apply one orchestrator ledger entry. */
+ export function applyLedger(state, e) {
+@@ -47,6 +56,14 @@ export function applyLedger(state, e) {
+     else if (isEntry(e, "recovered")) {
+         if (state.orchestrator && state.orchestrator.pid === Number(e.pid))
+             state.orchestrator.recovered = { ts: e.ts, ms: Number(e.ms) };
++        delete state.startupFailures;
++    }
++    else if (e.type === "wf-quarantined") {
++        const wid = String(e.wid);
++        state.quarantined.set(wid, { wid, byte: Number(e.byte), size: Number(e.size), reason: String(e.reason ?? ""), ts: e.ts });
++    }
++    else if (e.type === "wf-unquarantined") {
++        state.quarantined.delete(String(e.wid));
+     }
+     else if (e.type === "writer-hold") {
+         if (!state.writers.has(String(e.root)))
+@@ -61,6 +78,19 @@ export function applyLedger(state, e) {
+             state.orchestrator.exited = true;
+         if (e.reason)
+             state.lastExit = { pid: e.pid, ts: e.ts, reason: e.reason, ...(e.signal ? { signal: e.signal } : {}), ...(e.error ? { error: e.error } : {}) };
++        if (e.reason === "error") {
++            const prev = state.startupFailures;
++            state.startupFailures = {
++                count: (prev?.count ?? 0) + 1,
++                firstTs: prev?.firstTs ?? e.ts,
++                lastTs: e.ts,
++                pid: e.pid,
++                error: String(e.error ?? "unknown error"),
++            };
++        }
++        else if (e.reason === "idle" || e.reason === "restart" || e.reason === "signal") {
++            delete state.startupFailures;
++        }
+     }
+     foldExhaustion(state.exhausted, e);
+ }
+@@ -69,7 +99,7 @@ export function applyLedger(state, e) {
+ export function foldLedger(state, entries) {
+     // Journal readers keep the entry objects of a ledger as it grows (kernel/journal.ts), so identity tells them apart.
+     if (state.seen && entries[state.seen - 1] !== state.last)
+-        Object.assign(state, emptyLedger(), { config: undefined, rejected: undefined, orchestrator: undefined, pendingRestart: undefined, last: undefined, lastExit: undefined });
++        Object.assign(state, emptyLedger(), { config: undefined, rejected: undefined, orchestrator: undefined, pendingRestart: undefined, last: undefined, lastExit: undefined, startupFailures: undefined });
+     for (; state.seen < entries.length; state.seen++)
+         applyLedger(state, entries[state.seen]);
+     state.last = entries[state.seen - 1];
+diff --git a/dist/orchestrator/reader-ledger.js b/dist/orchestrator/reader-ledger.js
+index fb34843..a1c7606 100644
+--- a/dist/orchestrator/reader-ledger.js
++++ b/dist/orchestrator/reader-ledger.js
+@@ -70,6 +70,7 @@ export function applyReaderLedger(ix, e) {
+         ix.pruned.add(String(e.wid));
+         ix.labels.delete(String(e.wid));
+         ix.sessions.delete(String(e.wid));
++        ix.state.quarantined.delete(String(e.wid));
+     }
+     else if (e.type === "drain" || e.type === "undrain") {
+         const drain = { seq: e.seq, ts: e.ts, type: e.type };
+@@ -111,7 +112,7 @@ export function readerHold(ix, wid, origin) {
+ }
+ const readers = new Map();
+ const savedCheckpoints = new Map();
+-const READER_LEDGER_CHECKPOINT_VERSION = 1;
++const READER_LEDGER_CHECKPOINT_VERSION = 2;
+ const CHECKPOINT_MIN_BYTES = 64 * 1024;
+ const CHECKPOINT_STRIDE_BYTES = 256 * 1024;
+ export const readerLedgerCheckpointPath = (home) => join(cacheDir(home), "reader-ledger.bin");
+@@ -123,7 +124,7 @@ function isReaderLedger(value) {
+         ix.createdRids instanceof Map && ix.decisions instanceof Map && ix.resolutions instanceof Map &&
+         ix.sendNotes instanceof Map && ix.wakeRuns instanceof Map && ix.wakeByTo instanceof Map &&
+         !!ix.state && ix.state.held instanceof Map && ix.state.writers instanceof Map && ix.state.observed instanceof Set &&
+-        ix.state.skips instanceof Map && ix.state.exhausted instanceof Map;
++        ix.state.skips instanceof Map && ix.state.exhausted instanceof Map && ix.state.quarantined instanceof Map;
+ }
+ function loadReaderLedgerCheckpoint(home, path) {
+     const payload = readBinaryCache(readerLedgerCheckpointPath(home));
+diff --git a/dist/orchestrator/snapshot.js b/dist/orchestrator/snapshot.js
+index e8c1103..77a924c 100644
+--- a/dist/orchestrator/snapshot.js
++++ b/dist/orchestrator/snapshot.js
+@@ -7,7 +7,7 @@ import { FANOUT_BODIES } from "../compat/fanout.js";
+ import { fileIdentityKey, isFileId, isFileSize, statIdentitySync } from "../kernel/fsx.js";
+ import { crc32, forgetJournalSnapshot, forgetJournalSnapshotsIf, journalAppends, readJournalRecord, readJournalSnapshot, readJournalUncached } from "../kernel/journal.js";
+ import { readCache, writeCache } from "../kernel/cache.js";
+-import { digestDir, journalPath, pinnedDir, workflowDir } from "../paths.js";
++import { digestDir, journalPath, orchInbox, pinnedDir, workflowDir } from "../paths.js";
+ import { JT, askText, attentionEntries, isEntry } from "../types.js";
+ import { parseModel, resolveModel } from "../compat/model.js";
+ import { heldOn, isModelPool, modelLimit, modelPool, slotsFull } from "./slots.js";
+@@ -150,6 +150,26 @@ function plannedTotal(home, wid, rev) {
+ const zero = () => ({ input: 0, output: 0, costUsd: 0 });
+ const nonzero = (u) => !!u && (u.input > 0 || u.output > 0 || u.costUsd > 0);
+ const clip = (text, n) => text.length > n ? `${text.slice(0, n)}…` : text;
++function corruptionByte(error) {
++    const match = /^Journal corruption at byte (\d+)/.exec(error instanceof Error ? error.message : String(error ?? ""));
++    return match ? Number(match[1]) : undefined;
++}
++function quarantinedWorkflowSnapshot(wid, error, ledgerOrigin, labels, session) {
++    const reason = error instanceof Error ? error.message : String(error);
++    return labelled({
++        wid, rev: 1, ...(ledgerOrigin !== undefined ? { origin: ledgerOrigin } : {}),
++        status: "quarantined", quarantined: true, error: reason,
++        calls: [], counts: { queued: 0, running: 0, asking: 0, sealed: 0 }, attention: [], usage: zero(),
++    }, labels, session);
++}
++function pendingInboxCount(home) {
++    try {
++        return readdirSync(orchInbox(home)).filter(name => name.endsWith(".json")).length;
++    }
++    catch {
++        return 0;
++    }
++}
+ const MESSAGES = new Set(["steer", "notify", "follow-up", "answer", "continue", "task"]);
+ /** P7, P27: A pending send that carries a message to the agent (model switches and withdrawals are controls). */
+ export const pendingMessage = (s) => s.state === "pending" && MESSAGES.has(s.kind);
+@@ -1295,7 +1315,16 @@ export function ledgerIdentity(record) {
+ }
+ function snapshotWithLedger(home, wid, ix, mark) {
+     const pendingRevision = (ix.revisions.get(wid) ?? 0) > (digests.get(pathsOf(home, wid).journal)?.digest.snapshot.rev ?? 0);
+-    const base = workflowDigest(home, wid, pendingRevision ? undefined : mark).snapshot, planned = plannedTotal(home, wid, base.rev), l = ix.labels.get(wid), s = ix.sessions.get(wid);
++    let base;
++    try {
++        base = workflowDigest(home, wid, pendingRevision ? undefined : mark).snapshot;
++    }
++    catch (error) {
++        if (corruptionByte(error) === undefined)
++            throw error;
++        return quarantinedWorkflowSnapshot(wid, error, ix.origins.get(wid) ?? ix.intents.get(wid), ix.labels.get(wid), ix.sessions.get(wid));
++    }
++    const planned = plannedTotal(home, wid, base.rev), l = ix.labels.get(wid), s = ix.sessions.get(wid);
+     const paused = isLive(base) && !!readerHold(ix, wid, ix.created.get(wid)?.origin), hit = decorated.get(base);
+     const slotMark = queueMark(base, ix.state, mark);
+     if (hit && hit.planned === planned && hit.labels === l && hit.session === s && hit.paused === paused && hit.slotMark === slotMark)
+@@ -1422,6 +1451,7 @@ export function compactWorkflow(wf, leases) {
+     const progress = progressOf(wf); // v12 §4
+     return {
+         wid: wf.wid, ...(wf.name ? { name: wf.name } : {}), ...(wf.origin ? { origin: wf.origin } : {}), status: wf.status,
++        ...(wf.quarantined ? { quarantined: true } : {}),
+         ...(wf.active ? { active: true } : {}), rev: wf.rev,
+         ...(wf.startedAt !== undefined ? { startedAt: wf.startedAt } : {}), ...(wf.endedAt !== undefined ? { endedAt: wf.endedAt } : {}),
+         ...(wf.error ? { error: clip(wf.error, 500) } : {}), usage: wf.usage ?? zero(), counts: wf.counts,
+@@ -1455,11 +1485,25 @@ function snapshots(home, origin) {
+     const owned = (w) => !!origin && ownedBy(w, origin);
+     const { since, held, labels, session } = heldWorkflows(home);
+     const full = (wid, ledgerOrigin) => {
+-        const wf = labelled(workflowSnapshot(home, wid), labels(wid), session(wid)), withOrigin = wf.origin === undefined && ledgerOrigin !== undefined ? { ...wf, origin: ledgerOrigin } : wf;
+-        return isLive(withOrigin) && held(wid) ? { ...withOrigin, paused: true } : withOrigin;
++        try {
++            const wf = labelled(workflowSnapshot(home, wid), labels(wid), session(wid)), withOrigin = wf.origin === undefined && ledgerOrigin !== undefined ? { ...wf, origin: ledgerOrigin } : wf;
++            return isLive(withOrigin) && held(wid) ? { ...withOrigin, paused: true } : withOrigin;
++        }
++        catch (error) {
++            if (corruptionByte(error) === undefined)
++                throw error;
++            return quarantinedWorkflowSnapshot(wid, error, ledgerOrigin, labels(wid), session(wid));
++        }
+     };
+     const all = [...origins(home)].sort(([a], [b]) => a < b ? 1 : a > b ? -1 : 0).map(([wid, ledgerOrigin]) => {
+-        const facts = settledFacts(home, wid);
++        let facts;
++        try {
++            facts = settledFacts(home, wid);
++        }
++        catch (error) {
++            if (corruptionByte(error) === undefined)
++                throw error;
++        }
+         if (facts) {
+             let wf;
+             return { wid, settled: true, own: owned({ origin: facts.origin ?? ledgerOrigin, session: session(wid) || facts.session }),
+@@ -1473,6 +1517,19 @@ function snapshots(home, origin) {
+ /** P25, T10: Compact status of all workflows: own session first, then newest first; finished ones beyond the first `keep` collapse into a count. */
+ export function statusView(home, options = {}) {
+     const keep = options.keep ?? 10;
++    try {
++        readerLedger(home);
++    }
++    catch (error) {
++        const byte = corruptionByte(error);
++        if (byte === undefined)
++            throw error;
++        return {
++            workflows: [],
++            orchestrator: `not running (orchestrator ledger corrupt at byte ${byte})`,
++            orchestratorError: { error: `orchestrator ledger corrupt at byte ${byte}`, byte },
++        };
++    }
+     const { all, since } = snapshots(home, options.origin), leases = leaseState(home), byCall = leaseCalls(leases);
+     let finished = 0;
+     const shown = all.filter(w => !w.settled || ++finished <= keep).map(w => w.snapshot());
+@@ -1503,13 +1560,28 @@ const latestCalls = (wf) => [...new Map(wf.calls.map(c => [c.key, c])).values()]
+  *  its version is not the one this process loaded: running work stays on the version it started with. */
+ export function orchestratorView(state, loaded = packageVersion(), now = Date.now()) {
+     const o = state.orchestrator;
+-    if (!o || o.exited || !processAlive(o.pid, o.start))
+-        return {};
++    const quarantined = [...(state.quarantined?.values() ?? [])].map(q => ({ wid: q.wid, byte: q.byte, size: q.size, reason: q.reason }));
++    if (!o || o.exited || !processAlive(o.pid, o.start)) {
++        const f = state.startupFailures;
++        if (!f)
++            return quarantined.length ? { quarantined } : {};
++        const windowText = f.count > 1 ? `${age(now - f.firstTs)}–${age(now - f.lastTs)} ago` : `${age(now - f.lastTs)} ago`;
++        return {
++            orchestrator: `not running (startup failed ×${f.count}, ${windowText}: ${clip(f.error, 200)})`,
++            orchestratorError: { count: f.count, firstTs: f.firstTs, lastTs: f.lastTs, pid: f.pid, error: f.error },
++            ...(quarantined.length ? { quarantined } : {}),
++        };
++    }
+     const r = o.forceRestart, note = r && now - r.ts < 24 * 60 * 60_000
+         ? `; restarted by force ${age(now - r.ts)} ago by ${initiatorSummary(r.initiator, r.from)}: ${restartLine(r.reason ?? "no reason recorded")}` : "";
+     // Still recovering the home's workflows: nothing is dispatched yet, whatever the slots say.
+     const starting = orchestratorStarting(state), phase = starting ? `, starting ${age(now - starting.since)}` : "";
+-    return { orchestrator: `${o.version} (pid ${o.pid}${phase})${note}`, ...(o.version === loaded ? {} : { versionNote: versionNote(o.version, loaded) }) };
++    const qNote = quarantined.length ? `, ${quarantined.length} quarantined` : "";
++    return {
++        orchestrator: `${o.version} (pid ${o.pid}${phase}${qNote})${note}`,
++        ...(o.version === loaded ? {} : { versionNote: versionNote(o.version, loaded) }),
++        ...(quarantined.length ? { quarantined } : {}),
++    };
+ }
+ /** Whether the recorded orchestrator still runs. On Linux and Windows its start time also tells it from a later process
+  *  given the same pid after a crash (elsewhere the pid alone is checked). */
+@@ -1624,7 +1696,9 @@ export function slotsView(home, now = Date.now()) {
+         return list.length ? ` (${list.join(", ")})` : "";
+     };
+     const slots = names.map(p => slotLine(p, holders.get(p) ?? 0, limits[p]?.slots) + perModel(p) + who(p));
+-    return { ...orchestratorView(state, packageVersion(), now), ...(slots.length ? { slots } : {}), ...(Object.keys(modelSlots).length ? { modelSlots } : {}), ...(config ? { config: `${config.hash} since ${age(now - config.ts)} ago` } : {}),
++    const orch = orchestratorView(state, packageVersion(), now);
++    const queuedNotAdmitted = orch.orchestratorError ? pendingInboxCount(home) : 0;
++    return { ...orch, ...(queuedNotAdmitted ? { queuedNotAdmitted } : {}), ...(slots.length ? { slots } : {}), ...(Object.keys(modelSlots).length ? { modelSlots } : {}), ...(config ? { config: `${config.hash} since ${age(now - config.ts)} ago` } : {}),
+         ...(exhausted.length ? { exhausted } : {}),
+         ...(rejected ? { configRejected: `${clip(rejected.error, 200)} (${age(now - rejected.ts)} ago); ${config ? config.hash : "the start settings"} stay in effect` } : {}) };
+ }
+@@ -1632,6 +1706,20 @@ export function slotsView(home, now = Date.now()) {
+  *  The full view (every call's last line and usage) ran to tens of thousands of tokens on a busy home. */
+ export function statusBrief(home, options = {}) {
+     const keep = options.keep ?? 5, now = options.now ?? Date.now(), origin = options.origin;
++    try {
++        readerLedger(home);
++    }
++    catch (error) {
++        const byte = corruptionByte(error);
++        if (byte === undefined)
++            throw error;
++        return {
++            active: [],
++            finished: [],
++            orchestrator: `not running (orchestrator ledger corrupt at byte ${byte})`,
++            orchestratorError: { error: `orchestrator ledger corrupt at byte ${byte}`, byte },
++        };
++    }
+     const { all: listed } = snapshots(home, origin), leases = leaseState(home), byCall = leaseCalls(leases, now);
+     const mine = (w) => !origin || ownedBy(w, origin);
+     const line = (w) => {
+@@ -1661,7 +1749,7 @@ export function statusBrief(home, options = {}) {
+         const asking = open.filter(a => a.kind === "question" && a.call).map(a => ({ to: `${w.wid}/${callKey(a.call)}`, ...(a.qid ? { qid: a.qid } : {}),
+             ...(w.calls.some(c => c.callId === a.call && c.hibernated) ? { hibernated: true } : {}), question: clip(a.text, 300), ...(a.decision_needed !== undefined ? { rev: a.rev, decision_needed: clip(a.decision_needed, 300) } : {}) }));
+         const alerts = open.filter(a => a.kind !== "question").map(a => `${a.kind}${a.call ? ` ${w.wid}/${callKey(a.call)}` : ""}: ${clip(a.text, 200)}`);
+-        return { wid: w.wid, ...(w.labels ? { labels: labelsText(w.labels) } : {}), ...(w.name ? { name: w.name } : {}), status: w.status, ...(w.active ? { active: true } : {}), ...(w.paused ? { paused: true } : {}), ...(w.followUps ? { followUps: w.followUps } : {}),
++        return { wid: w.wid, ...(w.labels ? { labels: labelsText(w.labels) } : {}), ...(w.name ? { name: w.name } : {}), status: w.status, ...(w.quarantined ? { quarantined: true, ...(w.error ? { error: clip(w.error, 200) } : {}) } : {}), ...(w.active ? { active: true } : {}), ...(w.paused ? { paused: true } : {}), ...(w.followUps ? { followUps: w.followUps } : {}),
+             progress: `${p.done}/${p.total}${p.plus ? "+" : ""}`, tokens: tokens(w.usage), calls,
+             ...(asking.length ? { asking } : {}), ...(alerts.length ? { alerts } : {}) };
+     };
+@@ -1799,7 +1887,17 @@ export function statusDetail(home, wid) {
+     const origin = origins(home);
+     if (!origin.has(wid))
+         throw new Error(prunedIds(home).has(wid) ? `Workflow ${wid} was pruned` : `Unknown workflow: ${wid}`);
+-    const held = heldWorkflows(home), wf = labelled(workflowSnapshot(home, wid), held.labels(wid), held.session(wid)), log = scriptLogPath(home, wid);
++    const held = heldWorkflows(home);
++    let wf;
++    try {
++        wf = labelled(workflowSnapshot(home, wid), held.labels(wid), held.session(wid));
++    }
++    catch (error) {
++        if (corruptionByte(error) === undefined)
++            throw error;
++        return quarantinedWorkflowSnapshot(wid, error, origin.get(wid), held.labels(wid), held.session(wid));
++    }
++    const log = scriptLogPath(home, wid);
+     const calls = wf.calls.map(c => { const awaiting = awaitingRuns(home, wid, c.key, wf.rev); return awaiting ? { ...c, awaiting } : c; });
+     return { ...wf, calls, ...(wf.origin === undefined && origin.get(wid) !== undefined ? { origin: origin.get(wid) } : {}), ...(existsSync(log) ? { scriptLog: log } : {}),
+         ...(isLive(wf) && held.held(wid) ? { paused: true } : {}) };
+diff --git a/dist/orchestrator/store.js b/dist/orchestrator/store.js
+index 3b1a0de..ee1cf7e 100644
+--- a/dist/orchestrator/store.js
++++ b/dist/orchestrator/store.js
+@@ -202,9 +202,16 @@ export async function diskUsage(path) {
+         total += await diskUsage(join(path, name));
+     return total;
+ }
++/** First bad byte offset from a journal corruption error, or undefined for any other error. */
++export function journalCorruptionByte(error) {
++    const match = /^Journal corruption at byte (\d+)/.exec(error instanceof Error ? error.message : String(error ?? ''));
++    return match ? Number(match[1]) : undefined;
++}
+ /** A1, P11: Own shared workflow handles and reconcile create intents after a crash. */
+ export class Store {
+     workflows = new Map();
++    /** Workflows whose journal failed strict interior decode during recovery; kept untouched on disk. */
++    quarantined = new Map();
+     /** Called after each append to a workflow journal (the event pump derives from it). */
+     appended;
+     ledgers;
+@@ -235,14 +242,20 @@ export class Store {
+     }
+     /** What the store looks up in the orchestrator ledger, folded over appended entries only (first entry wins, as find). */
+     ix = { seen: 0, pruned: new Set(), created: new Set(), createIntents: [], createByRid: new Map(),
+-        createByWid: new Map(), reviseByRid: new Map(), rids: new Map() };
++        createByWid: new Map(), reviseByRid: new Map(), rids: new Map(), quarantined: new Map() };
+     constructor(ledgers) { this.ledgers = ledgers; }
+     index() {
+         const ix = this.ix, entries = this.ledgers.orch.committed?.() ?? this.ledgers.orch.entries();
+         while (ix.seen < entries.length) {
+             const e = entries[ix.seen++];
+-            if (e.type === 'pruned')
++            if (e.type === 'pruned') {
+                 ix.pruned.add(String(e.wid));
++                ix.quarantined.delete(String(e.wid));
++            }
++            else if (e.type === 'wf-quarantined')
++                ix.quarantined.set(String(e.wid), { byte: Number(e.byte), size: Number(e.size), reason: String(e.reason ?? '') });
++            else if (e.type === 'wf-unquarantined')
++                ix.quarantined.delete(String(e.wid));
+             else if (e.type === JT.created)
+                 ix.created.add(String(e.rid));
+             else if (e.type === 'create-intent' || e.type === 'revise-intent') {
+@@ -586,6 +599,7 @@ export class Store {
+     async drop(wid) {
+         clearTimeout(this.pinRest.get(wid));
+         this.pinRest.delete(wid);
++        this.quarantined.delete(wid);
+         const wf = this.workflows.get(wid);
+         this.workflows.delete(wid);
+         await wf?.journal.close();
+@@ -621,9 +635,30 @@ export class Store {
+                 console.error(`durable-subagents: removal of pruned workflow ${wid} failed, retrying at next start: ${String(error)}`);
+             }
+         }
+-        for (const intent of [...this.index().createIntents])
+-            if (!pruned.has(String(intent.wid)))
++        for (const intent of [...this.index().createIntents]) {
++            const wid = String(intent.wid);
++            if (pruned.has(wid))
++                continue;
++            try {
+                 await this.materialize(intent);
++                if (this.index().quarantined.has(wid))
++                    await this.ledgers.orch.append('wf-unquarantined', { wid });
++                this.quarantined.delete(wid);
++            }
++            catch (error) {
++                const byte = journalCorruptionByte(error);
++                if (byte === undefined)
++                    throw error;
++                const path = journalPath(this.ledgers.home, wid);
++                const size = await stat(path).then(info => info.size, () => 0);
++                const reason = error instanceof Error ? error.message : String(error);
++                const prior = this.index().quarantined.get(wid);
++                if (!prior || prior.byte !== byte || prior.size !== size || prior.reason !== reason)
++                    await this.ledgers.orch.append('wf-quarantined', { wid, byte, size, reason });
++                this.quarantined.set(wid, { wid, byte, size, reason, origin: intent.origin, cwd: intent.cwd, ...(intent.name !== undefined ? { name: intent.name } : {}) });
++                console.error(`durable-subagents: quarantined workflow ${wid} (${reason}); journal preserved at ${path}`);
++            }
++        }
+     }
+     /** A1: A workflow that already ended (its journal's current revision is terminal) is materialized from its pinned
+      *  files' record without verifying them (see ready): a start does not hash the pinned files of finished history. */

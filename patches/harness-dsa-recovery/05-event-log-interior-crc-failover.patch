@@ -1,0 +1,129 @@
+diff --git a/dist/events/log.js b/dist/events/log.js
+index 2181329..e4de2ca 100644
+--- a/dist/events/log.js
++++ b/dist/events/log.js
+@@ -285,13 +285,47 @@ export class EventLog {
+             let fd = openSync(this.path, "r");
+             let count = 0, highest = this.dropped;
+             try {
+-                scanLines(fd, 0, this.size, line => {
++                let bad, headerSeen = false;
++                scanLines(fd, 0, this.size, (line, start) => {
++                    if (bad !== undefined) {
++                        const err = new LogCorrupt(`event log corrupt at byte ${bad}`);
++                        this.failed = err;
++                        throw err;
++                    }
+                     const r = parseRecord(line);
+-                    if (r?.k === "ev" && drop(r)) {
++                    if (!r) {
++                        bad = start;
++                        return;
++                    }
++                    if (!headerSeen) {
++                        if (r.k !== "log") {
++                            const err = new LogCorrupt("event log has no header");
++                            this.failed = err;
++                            throw err;
++                        }
++                        headerSeen = true;
++                        return;
++                    }
++                    if (r.k === "log") {
++                        const err = new LogCorrupt(`event log has a second header at byte ${start}`);
++                        this.failed = err;
++                        throw err;
++                    }
++                    if (r.k === "ev" && drop(r)) {
+                         count++;
+                         highest = Math.max(highest, r.seq);
+                     }
+                 });
++                if (bad !== undefined) {
++                    const err = new LogCorrupt(`event log corrupt at byte ${bad}`);
++                    this.failed = err;
++                    throw err;
++                }
++                if (!headerSeen) {
++                    const err = new LogCorrupt("event log has no header");
++                    this.failed = err;
++                    throw err;
++                }
+                 if (!count && this.redundant < 1000)
+                     return 0;
+                 // Synchronous copy (bounded buffer): the kept lines are copied verbatim, never all held in memory.
+@@ -314,9 +348,14 @@ export class EventLog {
+                         }
+                     };
+                     put(Buffer.from(frameLine(JSON.stringify({ k: "log", v: 1, epoch: this.epoch, dropped: highest }))));
+-                    scanLines(fd, 0, this.size, line => {
++                    scanLines(fd, 0, this.size, (line, start) => {
+                         const r = parseRecord(line);
+-                        if (r?.k === "ev" && !drop(r)) {
++                        if (!r) {
++                            const err = new LogCorrupt(`event log corrupt at byte ${start}`);
++                            this.failed = err;
++                            throw err;
++                        }
++                        if (r.k === "ev" && !drop(r)) {
+                             put(line);
+                             put(NEWLINE);
+                         }
+diff --git a/dist/events/pump.js b/dist/events/pump.js
+index 308c44a..7dd4f9e 100644
+--- a/dist/events/pump.js
++++ b/dist/events/pump.js
+@@ -89,11 +89,12 @@ export class EventPump {
+             this.backfilled = opened.created;
+             // A source the store no longer has was pruned: its journal is gone and it is never derived again.
+             for (const [source, seq] of opened.marks)
+-                if (source === "orch" || this.options.store.workflows.has(source))
++                if (source === "orch" || (this.options.store.workflows.has(source) && !this.options.store.quarantined?.has(source)))
+                     this.marks.set(source, seq);
+             await this.compact();
+             for (const wid of this.options.store.workflows.keys())
+-                this.dirty.add(wid);
++                if (!this.options.store.quarantined?.has(wid))
++                    this.dirty.add(wid);
+             await this.pass().catch(() => { }); // logged; retried in the background
+         }).finally(() => this.isReady());
+     }
+@@ -287,6 +288,8 @@ export class EventPump {
+             if (orch.length > from)
+                 next.set("orch", orch.length);
+             for (const wid of dirty) {
++                if (this.options.store.quarantined?.has(wid))
++                    continue;
+                 const wf = this.options.store.workflows.get(wid);
+                 if (!wf)
+                     continue;
+@@ -335,8 +338,12 @@ export class EventPump {
+         const droppable = (wid) => {
+             let v = verdicts.get(wid);
+             if (v === undefined) {
+-                const wf = this.options.store.workflows.get(wid);
+-                v = wf ? (wf.journal.loaded === false && wf.settled ? wf.settled.quiet : quiet(wid, committed(wf.journal))) : pruned.has(wid);
++                if (this.options.store.quarantined?.has(wid))
++                    v = false;
++                else {
++                    const wf = this.options.store.workflows.get(wid);
++                    v = wf ? (wf.journal.loaded === false && wf.settled ? wf.settled.quiet : quiet(wid, committed(wf.journal))) : pruned.has(wid);
++                }
+                 verdicts.set(wid, v);
+             }
+             return v;
+@@ -349,6 +356,14 @@ export class EventPump {
+                 this.unsaved.clear();
+         }
+         catch (error) {
++            if (this.log?.broken) {
++                console.error(`durable-subagents: event log compaction failed (${String(error)}); failing over to a new epoch`);
++                try {
++                    await this.writer();
++                }
++                catch { /* writer() archived the corrupt log, cleared marks, and queued backfill */ }
++                return;
++            }
+             console.error(`durable-subagents: event log compaction failed: ${String(error)}`);
+         }
+     }
