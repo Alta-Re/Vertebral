@@ -42,34 +42,99 @@ index c0a092f..1170792 100644
      await containment.fence(exec, tracked, options);
  }
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 1cec9f3..cba73a2 100644
+index 1cec9f3..44428f5 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -342,6 +342,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -61,7 +61,7 @@ import { RECOVERED, RECOVERY_VERSION, completeCalls } from "./recovered.js";
+ import { observeExecution } from "./observe.js";
+ import { availableMemory } from "./memory.js";
+ import { reached, sessionUsage, totalUsage } from "./usage.js";
+-import { gateJobProcesses, indexSweep, seededSweep, recordFenceFailure, resolveFenceAttention, serialContainment, skipLostCandidate, sweepExecutions } from "./sweep.js";
++import { fenceIdentity, gateJobProcesses, hasUnresolvedFenceFailure, indexSweep, seededSweep, recordFenceFailure, resolveFenceAttention, serialContainment, skipLostCandidate, sweepExecutions } from "./sweep.js";
+ import { gateRetired } from "./effects/gate.js";
+ import { worktreePath } from "./effects/prepare.js";
+ import { checkKey, keyDir } from "./effects/worktree-path.js";
+@@ -342,6 +342,10 @@ export default function createExecutor(ledgers, options = {}) {
      const failing = new Set();
      // Orphaned holds (with or without an open workflow journal) whose fence failed and must be retried independently.
      const orphanFailing = new Map();
 +    // Executions observed live in the active sweep scan that have not finished fencing in this pass yet.
 +    const sweepLive = new Set();
++    // Historical fences under startup revalidation. Do not settle these calls or start a competing sweep for these identities.
++    const rechecking = new Set();
      const execCallOf = (exec) => callOf(exec.startsWith("command:") ? exec.slice(8) : exec);
      const callFailingFence = (callId) => {
          for (const id of failing)
-@@ -350,6 +352,9 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -350,6 +354,12 @@ export default function createExecutor(ledgers, options = {}) {
          for (const id of orphanFailing.keys())
              if (!id.startsWith("gate:") && execCallOf(id) === callId)
                  return id;
 +        for (const id of sweepLive)
-+            if (!id.startsWith("gate:") && execCallOf(id) === callId)
++            if (execCallOf(id) === callId)
++                return id;
++        for (const id of rechecking)
++            if (execCallOf(id) === callId)
 +                return id;
          return undefined;
      };
      async function parkWhileFailingFence(a) {
-@@ -552,10 +557,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -391,35 +401,16 @@ export default function createExecutor(ledgers, options = {}) {
+     /** The sweep state of settled journals not decoded (recover with `settled`). */
+     const seeds = new WeakMap();
+     const settlingStopped = new Map();
+-    /** Whether `exec` has a durable `fence-failed` record not superseded by a later durable `fenced` (or `gate`) record. */
+-    function hasUnresolvedFenceFailure(entries, exec) {
+-        for (let i = entries.length - 1; i >= 0; i--) {
+-            const e = entries[i];
+-            if (e.type === JT.fenced && e.exec === exec)
+-                return false;
+-            if (e.type === "gate" && e.id === exec)
+-                return false;
+-            if (e.type === "fence-failed" && e.exec === exec)
+-                return true;
+-        }
+-        return false;
+-    }
+-    /** Whether `call` has any execution with an unresolved durable `fence-failed` (no later durable `fenced` record). */
++    /** The latest durable outcome of each execution, not its attention status, controls settlement. */
+     function hasUnresolvedCallFenceFailure(entries, call) {
+-        const resolved = new Set();
++        const seen = new Set();
+         for (let i = entries.length - 1; i >= 0; i--) {
+-            const e = entries[i];
+-            if (typeof e.exec !== "string")
+-                continue;
+-            const id = e.exec;
+-            if (id.startsWith("gate:"))
++            const e = entries[i], id = fenceIdentity(e);
++            if (typeof id !== "string" || id.startsWith("gate:") || seen.has(id) || execCallOf(id) !== call)
+                 continue;
+-            if (e.type === JT.fenced) {
+-                resolved.add(id);
+-                continue;
+-            }
+-            if (e.type === "fence-failed" && !resolved.has(id) && execCallOf(id) === call)
++            if (e.type === "fence-failed")
+                 return true;
++            seen.add(id);
+         }
+         return false;
+     }
+@@ -494,7 +485,7 @@ export default function createExecutor(ledgers, options = {}) {
+             }
+             if (!closed && !journal.closed && (sealed(journal, call) || retiredCall(journal, call)) && writerFenced(journal.entries(), call) &&
+                 (writerWaits.has(call) || [...folded().writers.values()].some(w => w.call === call)))
+-                await writerRelease(call);
++                await writerRelease(journal, call);
+         })();
+         settlingStopped.set(call, run);
+         try {
+@@ -552,10 +543,11 @@ export default function createExecutor(ledgers, options = {}) {
      };
      const sweep = () => {
          if (!sweeping)
 -            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { failing: exec => failing.has(exec), fenced: swept, seeded: journal => seeds.get(journal),
-+            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, commandTracked: commandAttemptKnown, failing: exec => failing.has(exec), observedLive: execs => { for (const exec of execs)
++            sweeping = sweepExecutions([...journals.values()].filter(j => !j.closed), containment, { isClosed: () => closed, commandTracked: commandAttemptKnown, tracked, rechecking: exec => rechecking.has(exec), failing: exec => failing.has(exec), observedLive: execs => { for (const exec of execs)
 +                    sweepLive.add(exec); }, clearObserved: exec => { sweepLive.delete(exec); }, fenced: swept, seeded: journal => seeds.get(journal),
                  // A sweep's own failure never schedules another sweep: the interval is its retry.
                  failed: (journal, exec, call, error) => fenceFailed(journal, exec, call, error, false) })
@@ -78,7 +143,52 @@ index 1cec9f3..cba73a2 100644
          // Run orphan fence retries independently so a stalled or rejected ordinary observer scan never strands holds.
          retryOrphans();
      };
-@@ -800,7 +806,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -652,6 +644,9 @@ export default function createExecutor(ledgers, options = {}) {
+             const isPruned = prunedWids.has(wid);
+             if (!isPruned && !journal)
+                 continue;
++            // An old fence that failed revalidation must not release its hold here. The sweep retires it first.
++            if (journal && journal.loaded !== false && (failing.has(exec) || rechecking.has(exec)) && has(journal, JT.fenced, exec))
++                continue;
+             if (journal && journal.loaded !== false && has(journal, "quarantine-exec", exec)) {
+                 if (has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec)) {
+                     await release(exec);
+@@ -770,13 +765,32 @@ export default function createExecutor(ledgers, options = {}) {
+         });
+         return found;
+     }
++    /** A prior sweep may have seen another live identity, then crashed before recording its re-fence result. */
++    async function recheckRecoveredFences(journal, calls, { fenced, failed }) {
++        const execs = [...fenced.keys()].filter(exec => !exec.startsWith("gate:") && calls.has(execCallOf(exec)) && !failed.has(exec));
++        for (const exec of execs)
++            rechecking.add(exec);
++        try {
++            for (const exec of execs) {
++                if (closed || journal.closed)
++                    break;
++                if (await fence(journal, exec, { revalidate: true }))
++                    await release(exec);
++                rechecking.delete(exec);
++            }
++        }
++        finally {
++            for (const exec of execs)
++                rechecking.delete(exec);
++        }
++    }
+     /** P22, F1: Fence an execution; false when its processes did not provably exit. With `park` the call instead waits,
+      *  unsealed and without a new execution, until a sweep proves retirement (suspend/shutdown still interrupt it). */
+     async function fence(journal, exec, opts = {}) {
+         opts.child?.stdin.end();
+-        if (has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec))
++        if (!opts.revalidate && !failing.has(exec) && !rechecking.has(exec) && has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec))
+             return true;
+-        if (!failing.has(exec)) {
++        if (!failing.has(exec) && (opts.revalidate || !rechecking.has(exec))) {
+             let retired = false;
+             try {
+                 if (exec.startsWith("command:"))
+@@ -800,7 +814,11 @@ export default function createExecutor(ledgers, options = {}) {
      }
      async function fenceSucceeded(journal, exec) {
          failing.delete(exec);
@@ -90,7 +200,7 @@ index 1cec9f3..cba73a2 100644
              if (!has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec))
                  await journal.append(JT.fenced, { exec });
              await resolveFenceAttention(journal, exec);
-@@ -812,9 +822,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -812,9 +830,12 @@ export default function createExecutor(ledgers, options = {}) {
          if (!failing.has(exec))
              console.error(`durable-subagents: fence of ${exec} failed: ${String(error)}`);
          failing.add(exec);
@@ -105,18 +215,40 @@ index 1cec9f3..cba73a2 100644
              sweepNow();
      }
      async function parked(a, journal, exec) {
-@@ -844,6 +857,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -822,7 +843,7 @@ export default function createExecutor(ledgers, options = {}) {
+         for (const fn of a.onPark)
+             fn();
+         try {
+-            while (!has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec)) {
++            while (failing.has(exec) || rechecking.has(exec) || !has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec)) {
+                 if (closed || a.suspended)
+                     throw shutdownError();
+                 await new Promise(resolve => { const timer = setTimeout(resolve, config.k?.trackerMs ?? 1000); a.wake = () => { clearTimeout(timer); resolve(); }; });
+@@ -842,38 +863,41 @@ export default function createExecutor(ledgers, options = {}) {
+             void a.promise.then(resolve, reject).finally(() => a.onPark.delete(now));
+         });
      }
-     /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
+-    /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
      async function releaseQuarantinedWriter(journal, call) {
-+        if (closed || journal.closed)
-+            return;
-         const own = entriesOf(journal, "quarantine-exec").filter(e => String(e.call) === call);
-         if (!own.length || !own.every(e => has(journal, JT.fenced, String(e.exec)) && !hasUnresolvedFenceFailure(journal.entries(), String(e.exec))))
+-        const own = entriesOf(journal, "quarantine-exec").filter(e => String(e.call) === call);
+-        if (!own.length || !own.every(e => has(journal, JT.fenced, String(e.exec)) && !hasUnresolvedFenceFailure(journal.entries(), String(e.exec))))
+-            return;
+-        const writers = [...folded().writers.entries()].filter(([, owner]) => owner.call === call);
+-        if (!writers.length)
++        if (closed || journal.closed || !entriesOf(journal, "quarantine-exec").some(e => e.call === call))
              return;
-@@ -857,15 +872,20 @@ export default function createExecutor(ledgers, options = {}) {
+         await serial(async () => {
+-            for (const [root, owner] of writers)
+-                await orch.append("writer-release", { root, call: owner.call, ended: true });
++            if (closed || journal.closed || !writerFenced(journal.entries(), call))
++                return;
++            for (const [root, owner] of folded().writers)
++                if (owner.call === call)
++                    await orch.append("writer-release", { root, call, ended: true });
+         });
          wake();
      }
++    /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
      async function swept(journal, exec, call, wasFenced) {
 +        if (closed || journal.closed)
 +            return;
@@ -128,16 +260,18 @@ index 1cec9f3..cba73a2 100644
              return;
          }
          await fenceSucceeded(journal, exec);
+-        if (!wasFenced) {
 +        if (closed || journal.closed)
 +            return;
-         if (!wasFenced) {
++        // A startup recheck can fail while an old fence and its unreleased slots both survive.
++        if (!wasFenced || holdings().some(h => h.exec === exec))
              await release(exec);
 -            if (entriesOf(journal, "quarantine-exec").some(e => String(e.call) === call))
-+            if (!closed && !journal.closed && entriesOf(journal, "quarantine-exec").some(e => String(e.call) === call))
-                 await releaseQuarantinedWriter(journal, call);
-         }
+-                await releaseQuarantinedWriter(journal, call);
+-        }
++        await releaseQuarantinedWriter(journal, call);
          const a = active.get(call);
-@@ -873,7 +893,7 @@ export default function createExecutor(ledgers, options = {}) {
+         if (a) {
              a.wake();
              return;
          }
@@ -146,19 +280,85 @@ index 1cec9f3..cba73a2 100644
              return;
          await settleStoppedInactive(journal, call);
      }
+@@ -955,7 +979,8 @@ export default function createExecutor(ledgers, options = {}) {
+     async function finishCalls(journal, calls) {
+         for (const call of calls) {
+             // F1: an execution whose fence failed is fenced again by every start (and the sweep) until it is: no receipt yet.
+-            let clean = entriesFor(journal, call).every(e => e.type !== JT.exec || (has(journal, JT.fenced, String(e.exec)) && !hasUnresolvedFenceFailure(journal.entries(), String(e.exec))));
++            let clean = !callFailingFence(call) && !hasUnresolvedCallFenceFailure(journal.entries(), call) &&
++                entriesFor(journal, call).every(e => e.type !== JT.exec || has(journal, JT.fenced, String(e.exec)));
+             if (clean && sealed(journal, call))
+                 await collectSealed(call).catch(error => { clean = false; console.error(`durable-subagents: inbox cleanup of ${call} failed: ${String(error)}`); });
+             if (clean)
+@@ -1282,8 +1307,10 @@ export default function createExecutor(ledgers, options = {}) {
+         }
+         return false;
+     }
+-    async function writerRelease(call) {
++    async function writerRelease(journal, call) {
+         await serial(async () => {
++            if (closed || journal.closed || !writerFenced(journal.entries(), call))
++                return;
+             writerWaits.delete(call);
+             for (const [root, owner] of folded().writers)
+                 if (owner.call === call)
+@@ -3298,7 +3325,7 @@ export default function createExecutor(ledgers, options = {}) {
+                     // Not before every execution is fenced: a later sweep proves it, and the next writer's admission releases it.
+                     if ((sealed(ticket.journal, ticket.callId) || a.retired || ticket.journal.entries().some(e => e.type === "retired" && e.call === ticket.callId))
+                         && writerFenced(ticket.journal.entries(), ticket.callId))
+-                        await writerRelease(ticket.callId);
++                        await writerRelease(ticket.journal, ticket.callId);
+                 }
+                 finally {
+                     writerWaits.delete(ticket.callId);
+@@ -3567,12 +3594,16 @@ export default function createExecutor(ledgers, options = {}) {
+         },
+         async recover(wid, journal, options = {}) {
+             journals.set(wid, journal);
+-            // A settled workflow (orchestrator/settled.ts) not decoded: every call recovered; only the sweep needs its executions.
+-            if (journal.loaded === false && options.settled) {
++            const callsToRecheck = new Set([...folded().writers.values()].map(w => w.call).filter(call => callWid(call) === wid));
++            // Settled journals can stay lazy unless a durable writer hold still needs verification.
++            if (journal.loaded === false && options.settled && !callsToRecheck.size) {
+                 seeds.set(journal, seededSweep(options.settled.sweep));
+                 return { calls: 0, skipped: options.settled.calls };
+             }
+-            indexSweep(journal);
++            for (const e of entriesOf(journal, "stop-intent"))
++                if (!sealed(journal, e.call) && !retiredCall(journal, e.call))
++                    callsToRecheck.add(e.call);
++            await recheckRecoveredFences(journal, callsToRecheck, indexSweep(journal));
+             // Batched (the engine recovers every workflow, then calls finishRecovery): the steps that do not depend on the
+             // workflow run once, in finishRecovery.
+             if (!options.batch)
 diff --git a/dist/orchestrator/executor/sweep.js b/dist/orchestrator/executor/sweep.js
-index 2f682fe..37c2739 100644
+index 2f682fe..adcdd61 100644
 --- a/dist/orchestrator/executor/sweep.js
 +++ b/dist/orchestrator/executor/sweep.js
-@@ -74,15 +74,21 @@ export function recordFenceFailure(journal, id, call, error) {
+@@ -69,20 +69,36 @@ export function recordOnce(journal, operation) {
+         sections.delete(journal); });
+     return result;
+ }
++/** The identity of a durable fence failure or retirement. Attention reports this state, but does not change it. */
++export function fenceIdentity(entry) {
++    if (entry.type === JT.fenced || entry.type === "fence-failed")
++        return entry.exec;
++    if (entry.type === "gate")
++        return entry.id;
++}
++/** A later durable retirement, not an attention receipt, clears a fence failure. */
++export function hasUnresolvedFenceFailure(entries, id) {
++    return entries.findLast(e => fenceIdentity(e) === id)?.type === "fence-failed";
++}
+ /** F1: Record a fence timeout of an execution or gate identity once, with one unknown attention item for the origin. */
+ export function recordFenceFailure(journal, id, call, error) {
      return recordOnce(journal, () => fenceFailure(journal, id, call, error));
  }
  async function fenceFailure(journal, id, call, error) {
 -    if (!journal.entries().some(e => e.type === "fence-failed" && e.exec === id))
 +    if (journal.closed)
 +        return;
-+    const latest = journal.entries().findLast(e => (e.type === "fence-failed" && e.exec === id) || (e.type === JT.fenced && e.exec === id) || (e.type === "gate" && e.id === id));
-+    if (latest?.type !== "fence-failed")
++    if (!hasUnresolvedFenceFailure(journal.entries(), id))
          await journal.append("fence-failed", { exec: id, error: String(error) });
 +    if (journal.closed)
 +        return;
@@ -175,7 +375,7 @@ index 2f682fe..37c2739 100644
  }
  /** F1: Resolve the fence attention item of an identity that a later fence proved retired. */
  export function resolveFenceAttention(journal, id) {
-@@ -90,7 +96,9 @@ export function resolveFenceAttention(journal, id) {
+@@ -90,7 +106,9 @@ export function resolveFenceAttention(journal, id) {
  }
  /** The same, inside a `recordOnce` section. */
  export async function fenceAttentionResolved(journal, id) {
@@ -186,35 +386,110 @@ index 2f682fe..37c2739 100644
      if (item && !journal.entries().some(e => e.type === JT.attentionResolved && e.id === `fence:${id}` && e.rev === item.rev))
          await journal.append(JT.attentionResolved, { id: `fence:${id}`, rev: item.rev, resolution: "fenced" });
  }
-@@ -120,6 +128,7 @@ export function indexSweep(journal) {
-             if (!fenced.has(e.exec))
+@@ -105,12 +123,18 @@ export function seededSweep(seed) { return seed; }
+ export function indexSweep(journal) {
+     let state = sweeps.get(journal);
+     if (!state) {
+-        state = { count: 0, fenced: new Map(), retired: new Set(), failed: new Set(), gated: new Set(), tracked: new Map(), execs: [], gates: [] };
++        state = { count: 0, fenced: new Map(), retired: new Set(), failed: new Set(), gated: new Set(), openFenceAttention: new Map(), tracked: new Map(), execs: [], gates: [] };
+         sweeps.set(journal, state);
+     }
+-    const { fenced, retired, failed, gated, tracked, execs, gates } = state, entries = journal.entries();
++    const { fenced, retired, failed, gated, openFenceAttention, tracked, execs, gates } = state, entries = journal.entries();
+     while (state.count < entries.length) {
+-        const e = entries[state.count++];
++        const e = entries[state.count++], id = fenceIdentity(e);
++        if (id !== undefined) {
++            if (e.type === "fence-failed")
++                failed.add(id);
++            else
++                failed.delete(id);
++        }
+         if (e.type === JT.exec || e.type === "quarantine-exec")
+             execs.push(e);
+         else if (e.type === "gate-intent")
+@@ -121,16 +145,18 @@ export function indexSweep(journal) {
                  fenced.set(e.exec, execs.find(exec => exec.exec === e.exec)?.seq ?? e.seq);
              tracked.delete(String(e.exec));
-+            failed.delete(e.exec);
          }
-         else if (e.type === JT.attentionResolved && typeof e.id === "string" && e.id.startsWith("fence:"))
-             failed.delete(e.id.slice(6));
-@@ -153,6 +162,8 @@ export function indexSweep(journal) {
+-        else if (e.type === JT.attentionResolved && typeof e.id === "string" && e.id.startsWith("fence:"))
+-            failed.delete(e.id.slice(6));
++        else if (e.type === JT.attention && e.item.id.startsWith("fence:"))
++            openFenceAttention.set(e.item.id.slice(6), e.item.rev);
++        else if (e.type === JT.attentionResolved && typeof e.id === "string" && e.id.startsWith("fence:")) {
++            const exec = e.id.slice(6);
++            if (openFenceAttention.get(exec) === e.rev)
++                openFenceAttention.delete(exec);
++        }
+         else if (e.type === "retired")
+             retired.add(e.call);
+-        else if (e.type === "fence-failed")
+-            failed.add(e.exec);
+         else if (e.type === "gate") {
+             gated.add(e.id);
+             tracked.delete(String(e.id));
+-            failed.delete(e.id);
+         }
+         else if (e.type === "tracked" || e.type === "gate-tracked") {
+             const id = String(e.type === "tracked" ? e.exec : e.id);
+@@ -148,11 +174,19 @@ export function indexSweep(journal) {
+         retired.clear();
+     return state;
+ }
++/** Attention revisions that survived a durable retirement without their resolution append. */
++export function* staleFenceAttention({ openFenceAttention, fenced, gated, failed }) {
++    for (const id of openFenceAttention.keys())
++        if (!failed.has(id) && (fenced.has(id) || gated.has(id)))
++            yield id;
++}
+ /** P23, F1, F2: Every K1 re-fence retired identities and retry failed fences (executions and gates without an outcome)
+  *  with one shared scan; a failing identity is reported through `failed` and never stops the sweep of the others. */
  export async function sweepExecutions(journals, containment, hooks = {}) {
-     const targets = [];
+-    const targets = [];
++    const targets = [], repairs = [];
      for (const journal of journals) {
 +        if (journal.closed || hooks.isClosed?.())
 +            continue;
          const seed = journal.loaded === false ? hooks.seeded?.(journal) : undefined;
          const callOfExec = (exec) => { const s = exec.startsWith("command:") ? exec.slice(8) : exec; const cut = s.lastIndexOf("#"); return cut > 0 ? s.slice(0, cut) : s; };
          if (seed) {
-@@ -173,29 +184,52 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+@@ -160,7 +194,10 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+                 targets.push({ journal, exec, call: callOfExec(exec), fenced: true, failed: !!hooks.failing?.(exec), tracked: [] });
+             continue;
+         }
+-        const { fenced, retired, failed, gated, tracked, execs, gates } = indexSweep(journal);
++        const state = indexSweep(journal);
++        const { fenced, retired, failed, gated, tracked, execs, gates } = state;
++        for (const exec of staleFenceAttention(state))
++            repairs.push({ journal, exec });
+         // A gate whose recovery fence failed has no outcome yet; it is retried here until its processes are gone.
+         for (const e of gates) {
+             const id = String(e.id);
+@@ -172,30 +209,63 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+             ...[...fenced].map(([id, order]) => { const exec = String(id); return { exec, call: callOfExec(exec), order, fenced: true, quarantined: false }; }),
          ].sort((a, b) => a.order - b.order);
          for (const e of ordered) {
++            if (hooks.rechecking?.(e.exec))
++                continue;
              const isFailed = failed.has(e.exec) || !!hooks.failing?.(e.exec);
 -            if (e.fenced || retired.has(e.call) || isFailed || e.quarantined)
 -                targets.push({ journal, exec: e.exec, call: e.call, fenced: e.fenced, failed: isFailed, tracked: e.fenced ? [] : tracked.get(e.exec) ?? [] });
 +            if (e.fenced || retired.has(e.call) || isFailed || e.quarantined) {
-+                const known = e.fenced ? [] : (e.exec.startsWith("command:") && hooks.commandTracked ? hooks.commandTracked(e.exec) : tracked.get(e.exec) ?? []);
-+                targets.push({ journal, exec: e.exec, call: e.call, fenced: e.fenced, failed: isFailed, tracked: known });
++                // A failed recheck must retry with persisted identities, even if the execution once had a fence receipt.
++                const known = e.fenced ? (isFailed ? hooks.tracked?.(journal, e.exec) ?? [] : []) : tracked.get(e.exec) ?? [];
++                const identities = (!e.fenced || isFailed) && e.exec.startsWith("command:") && hooks.commandTracked
++                    ? hooks.commandTracked(e.exec) : known;
++                targets.push({ journal, exec: e.exec, call: e.call, fenced: e.fenced, failed: isFailed, tracked: identities });
 +            }
          }
      }
++    // A durable retirement can repair its alert even when the process observer is unavailable.
++    for (const { journal, exec } of repairs)
++        await recordOnce(journal, () => {
++            if (!journal.closed && !hooks.isClosed?.() && !hooks.failing?.(exec) && !hooks.rechecking?.(exec) &&
++                !hasUnresolvedFenceFailure(journal.entries(), exec))
++                return fenceAttentionResolved(journal, exec);
++        });
      if (!targets.length)
          return;
      const live = await containment.scan(new Map(targets.map(t => [t.exec, t.tracked])));
@@ -245,11 +520,9 @@ index 2f682fe..37c2739 100644
 +                hooks.clearObserved?.(t.exec);
 +                continue;
 +            }
-+            if (t.fenced && !live.get(t.exec)?.length) {
-+                if (t.failed && !t.journal.closed && !hooks.isClosed?.())
-+                    await hooks.fenced?.(t.journal, t.exec, t.call, true);
++            // An observer scan can share a pre-request snapshot; only a fresh fence can clear a failed recheck.
++            if (t.fenced && !t.failed && !live.get(t.exec)?.length)
 +                continue;
-+            }
 +            try {
 +                if (t.exec.startsWith("gate:") || t.exec.startsWith("command:"))
 +                    await containment.fence(t.exec, t.tracked);
@@ -273,6 +546,38 @@ index 2f682fe..37c2739 100644
 +            hooks.clearObserved?.(exec);
      }
  }
+diff --git a/dist/orchestrator/settled.js b/dist/orchestrator/settled.js
+index 234192d..723fae0 100644
+--- a/dist/orchestrator/settled.js
++++ b/dist/orchestrator/settled.js
+@@ -16,11 +16,11 @@ import { foldWaits, liveWaitCalls } from "../events/waiting.js";
+ import { pendingFollowUps } from "./notes.js";
+ import { revisionEntries, terminalEntry } from "./store.js";
+ import { RECOVERY_VERSION } from "./executor/recovered.js";
+-import { sweepSeed } from "./executor/sweep.js";
++import { indexSweep, staleFenceAttention, sweepSeed } from "./executor/sweep.js";
+ import { callEntries } from "./executor/indexes.js";
+ import { unsealedCommandCalls } from "./executor/command.js";
+ /** Bump whenever the record gains a field or settledFacts a condition: every record is then rebuilt once. */
+-export const SETTLED_VERSION = 2;
++export const SETTLED_VERSION = 3;
+ export const settledPath = (home, wid) => join(cacheDir(home), "settled", `${wid}.json`);
+ /** Why a workflow is not settled, or its facts. Settled: it ended (its current revision is terminal) and nothing a start
+  *  or a later request would act on is left: every call with an execution is fenced, ended and recovered (`recovered`:
+@@ -98,9 +98,11 @@ export function settledFacts(wf, recovered) {
+     for (const e of log)
+         if (e.type === "writer-wait" && !log.some(r => r.seq > e.seq && r.call === e.call && (r.type === "writer-acquired" || r.type === JT.sealed || r.type === "retired")))
+             return `writer-wait:${String(e.call)}`;
+-    if (log.some(e => e.type === "fence-failed" && !log.some(r => r.seq > e.seq && ((r.type === JT.fenced && r.exec === e.exec) || (r.type === "gate" && r.id === e.exec) ||
+-        (r.type === JT.attentionResolved && r.id === `fence:${String(e.exec)}`)))))
++    const sweep = indexSweep(wf.journal);
++    if (sweep.failed.size)
+         return "fence-failed";
++    if (!staleFenceAttention(sweep).next().done)
++        return "fence-attention";
+     // The workflow's own finished attention (Engine.attention) is recorded for its latest end.
+     if (!attention.has(`finished:${wf.wid}\0${log.filter(e => e.type === JT.done).length}`))
+         return "finished-attention";
 diff --git a/dist/platform/containment.js b/dist/platform/containment.js
 index d88c1b9..0739c19 100644
 --- a/dist/platform/containment.js

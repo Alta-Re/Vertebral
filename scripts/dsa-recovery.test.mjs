@@ -2180,8 +2180,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		const waitSweep2 = new Promise((r) => { allowSweep2 = r; });
 		let allowSweep3;
 		const waitSweep3 = new Promise((r) => { allowSweep3 = r; });
-		let sealRefenceEntered;
-		const sealRefencePaused = new Promise((r) => { sealRefenceEntered = r; });
+		let sealRefenceEntered = false;
 		let allowSealRefence;
 		const waitSealRefence = new Promise((r) => { allowSealRefence = r; });
 		let pairedScans = 0;
@@ -2215,7 +2214,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 							if (sealAttempts === 1) throw new Error("Fence timeout: initial #1.2 fence");
 							if (sealAttempts === 2) return;
 							if (sealAttempts === 3) {
-								sealRefenceEntered();
+								sealRefenceEntered = true;
 								await waitSealRefence;
 								if (sealRefenceFail) throw new Error("Fence timeout: live #1.2 re-fence failed");
 							}
@@ -2272,7 +2271,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		// while #1.2's re-fence pauses before failing. Settlement MUST NOT seal or release the writer lock before #1.2 is fenced!
 		orphanRefenceFail = false;
 		allowSweep2();
-		await waitFor(sealRefencePaused, 5000, "live #1.2 re-fence to pause");
+		await waitUntil(() => sealRefenceEntered, 5000, 15, "live #1.2 re-fence to pause");
 		assert.ok(
 			rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfOrphan && e.seq > orphanFailSeq),
 			"successful #1.1 re-fence must append a new durable fenced record after fence-failed",
@@ -2653,14 +2652,13 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		let jgRecoverFailed = false;
 		let allowJgSweep;
 		const waitJgSweep = new Promise((r) => { allowJgSweep = r; });
-		let sealEntered;
-		const sealPaused = new Promise((r) => { sealEntered = r; });
+		let sealEntered = false;
 		let allowSealCheck;
 		const waitSealCheck = new Promise((r) => { allowSealCheck = r; });
 		const origJgAppend = jgJournal1.append.bind(jgJournal1);
 		jgJournal1.append = async (type, payload) => {
 			if (type === "sealed" && payload?.call === jgCall) {
-				sealEntered();
+				sealEntered = true;
 				await waitSealCheck;
 				throw Object.assign(new Error("simulated crash before journaled seal"), { name: "ExecutorShutdown" });
 			}
@@ -2694,7 +2692,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await jgExec1.finishRecovery();
 
 		allowJgSweep();
-		await waitFor(sealPaused, 5000, "journaled seal to pause");
+		await waitUntil(() => sealEntered, 5000, 15, "journaled seal to pause");
 		// Shut down Startup #1 right after the ordinary sweep fenced jgExecId and released its last hold, before sealing.
 		const jgShut1 = jgExec1.shutdown();
 		allowSealCheck();
@@ -2741,6 +2739,166 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 
 	await wfJournal.close();
 	await orch.close();
+});
+
+// Use real journals and executor hooks; the containment fixtures never start an orchestrator or processes.
+async function withFenceFixture(t, scenario) {
+	const { openJournal } = await importPatched("dist/kernel/journal.js");
+	const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
+	const { journalPath, orchLedger } = await importPatched("dist/paths.js");
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-fence-replay-"));
+	const wid = "01MA6FNC000000000000000001", call = `${wid}@1/k@1`;
+	let executor, orch, journal;
+	t.after(async () => {
+		await executor?.shutdown();
+		await journal?.close();
+		await orch?.close();
+		await rm(home, { recursive: true, force: true });
+	});
+	orch = await openJournal(orchLedger(home));
+	journal = await openJournal(journalPath(home, wid));
+	await orch.append("created", { rid: "rfence", wid, origin: "main:s1" });
+	await journal.append("wf-created", { rid: "rfence", origin: "main:s1", cwd: home, revision: 1 });
+	await journal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpfence" });
+	const create = (containment) => {
+		executor = createExecutor({ home, config: { writerLock: "queue" }, orch }, { containment, sweepMs: 25 });
+		return executor;
+	};
+	await scenario({ home, wid, call, orch, journal, create });
+}
+
+test("Round 12 P0: quarantine writer stays held until the last observed-live historical fence succeeds", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, orch, journal, create }) => {
+		const first = `${call}#1.1`, second = `${call}#1.2`;
+		const row = { pid: 9191, ppid: 1, start: "639000000000000000" };
+		await orch.append("writer-hold", { root: home, call });
+		await orch.append("hold", { pool: "memory", slot: 0, exec: first });
+		await journal.append("quarantine-exec", { call, exec: first });
+		await journal.append("quarantine-exec", { call, exec: second });
+		await journal.append("fenced", { exec: second });
+		let allowScan, allowSecondFence;
+		const scanGate = new Promise((r) => { allowScan = r; });
+		const secondGate = new Promise((r) => { allowSecondFence = r; });
+		let sweeping = false, secondPaused = false;
+		const executor = create({
+			async scan(targets) {
+				if (!targets.has(first) || !targets.has(second)) return new Map();
+				await scanGate;
+				if (sweeping) return new Map();
+				sweeping = true;
+				return new Map([[first, [row]], [second, [{ ...row, pid: row.pid + 1 }]]]);
+			},
+			async fence(exec) {
+				if (!sweeping && exec === first) throw new Error("Fence timeout: quarantined execution still alive");
+				if (sweeping && exec === second) {
+					secondPaused = true;
+					await secondGate;
+				}
+			},
+		});
+		try {
+			await executor.recover(wid, journal, { batch: true });
+			await executor.finishRecovery();
+			allowScan();
+			await waitUntil(() => secondPaused, 5000, 15, "the quarantine sweep's second fence to pause");
+			assert.ok(journal.entries().some((e) => e.type === "fenced" && e.exec === first));
+			assert.ok(orch.entries().some((e) => e.type === "release" && e.exec === first));
+			assert.equal(orch.entries().some((e) => e.type === "writer-release" && e.call === call), false, "writer released before the scan's second live execution was fenced");
+			allowSecondFence();
+			await waitUntil(() => orch.entries().some((e) => e.type === "writer-release" && e.call === call), 5000, 15, "writer release on wasFenced completion");
+		} finally {
+			allowScan();
+			allowSecondFence();
+		}
+	});
+});
+
+test("Round 12 P0: restart revalidates every historical fence before stopped-call settlement", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, orch, journal, create }) => {
+		const older = `${call}#1.1`, current = `${call}#1.2`;
+		const identity = { pid: 9192, ppid: 0, start: "639000000000000001" };
+		await orch.append("writer-hold", { root: home, call });
+		await journal.append("fenced", { exec: older, orphan: true });
+		await journal.append("exec", { exec: current, call });
+		await journal.append("tracked", { exec: current, pid: identity.pid, start: identity.start });
+		await journal.append("fenced", { exec: current });
+		await journal.append("stop-intent", { call });
+		await journal.append("fence-failed", { exec: older, error: "Fence timeout: older attempt alive" });
+		// The prior sweep fenced #1.1, but crashed during #1.2's check (or after a non-timeout failure) without recording it.
+		await journal.append("fenced", { exec: older, orphan: true });
+		let allowRetry;
+		const retryGate = new Promise((r) => { allowRetry = r; });
+		const attempts = [];
+		let retry = false, live = true;
+		const executor = create({
+			async scan(targets) {
+				if (!targets.has(current)) return new Map();
+				await retryGate;
+				// The ordinary observer can share an older empty scan. Only the fresh fence sees the process.
+				return new Map();
+			},
+			async fence(exec, known) {
+				attempts.push({ exec, known });
+				if (exec !== current) return;
+				if (!retry) throw new Error("observer failed before proving retirement");
+				if (known.some((p) => p.pid === identity.pid)) live = false;
+			},
+		});
+		try {
+			await executor.recover(wid, journal, { batch: true });
+			await executor.finishRecovery();
+			assert.equal(journal.entries().some((e) => e.type === "sealed"), false, "restart sealed while #1.2 was still alive");
+			assert.equal(orch.entries().some((e) => e.type === "writer-release"), false, "restart released writer before #1.2 retired");
+			assert.deepEqual(attempts, [{ exec: older, known: [] }, { exec: current, known: [identity] }]);
+			assert.equal(journal.entries().some((e) => e.type === "fence-failed" && e.exec === current), false, "exercise a failure with no durable record");
+			retry = true;
+			allowRetry();
+			await waitUntil(() => orch.entries().some((e) => e.type === "writer-release"), 5000, 15, "stopped call's writer release after restart re-fence");
+			assert.equal(live, false, "the sweep must re-check the tracked identity, not just the old tag");
+			assert.equal(journal.entries().find((e) => e.type === "sealed")?.result.status, "stopped");
+		} finally {
+			allowRetry();
+		}
+	});
+});
+
+test("Round 12 P1: fence replay ignores legacy attention resolution and repairs stale open attention", async (t) => {
+	await withFenceFixture(t, async ({ wid, call, journal, create }) => {
+		const legacy = `${call}#1.1`, stale = `${call}#1.2`;
+		for (const exec of [legacy, stale]) {
+			await journal.append("fenced", { exec, orphan: true });
+			await journal.append("fence-failed", { exec, error: "Fence timeout: prior re-fence" });
+			await journal.append("attention", { item: { id: `fence:${exec}`, rev: 1, kind: "unknown", text: "fixture", wid, call } });
+		}
+		// Older code appended only an attention receipt. New code can crash between committing fenced and resolving attention.
+		await journal.append("attention-resolved", { id: `fence:${legacy}`, rev: 1, resolution: "fenced" });
+		await journal.append("fenced", { exec: stale });
+		const attempts = [];
+		let observerAvailable = false;
+		const executor = create({
+			async scan() {
+				if (!observerAvailable) throw new Error("observer unavailable during alert repair");
+				return new Map();
+			},
+			async fence(exec) { attempts.push(exec); },
+		});
+		await executor.recover(wid, journal, { batch: true });
+		await executor.finishRecovery();
+		await executor.stop({ wid, callId: call });
+		await waitUntil(
+			() => journal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${stale}` && e.rev === 1),
+			5000,
+			15,
+			"stale fence attention repair while observer is unavailable",
+		);
+		observerAvailable = true;
+		await waitUntil(() => journal.entries().some((e) => e.type === "sealed" && e.result.status === "stopped"), 5000, 15, "legacy failed fence settlement");
+		const entries = journal.entries();
+		assert.ok(entries.findLast((e) => e.type === "fenced" && e.exec === legacy).seq > entries.find((e) => e.type === "fence-failed" && e.exec === legacy).seq);
+		assert.ok(attempts.includes(legacy), "legacy attention resolution must not replace a successful fence");
+		assert.equal(entries.filter((e) => e.type === "fenced" && e.exec === stale).length, 2, "attention repair must not record another fence");
+		assert.ok(!attempts.includes(stale), "repairing an already retired execution's attention needs no extra fence");
+	});
 });
 
 test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep/beforeKill shutdown guard", async (t) => {
