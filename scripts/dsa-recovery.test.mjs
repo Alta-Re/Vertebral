@@ -2113,6 +2113,227 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await ssOrch.close();
 	}
 
+	// Case G5b (P1 regression): older already-fenced execution (#1.1) fails a re-fence during sweep while current
+	// execution (#1.2) succeeds; settlement defers because callFailingFence() still sees #1.1. When #1.1's re-fence
+	// finally succeeds (`wasFenced = true`), swept() must skip only redundant slot release and still retry settlement
+	// so the inactive stopped call seals `stopped` and releases its writer lock.
+	{
+		const refenceHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-refence-stop-settle-"));
+		t.after(() => rm(refenceHome, { recursive: true, force: true }));
+		const refenceRepo = join(refenceHome, "repo");
+		await mkdir(refenceRepo, { recursive: true });
+		const rfWid = "01MA6RFS000000000000000001";
+		const rfCall = `${rfWid}@1/k@1`;
+		const rfOrphan = `${rfCall}#1.1`;
+		const rfSealExec = `${rfCall}#1.2`;
+		const rfOrch = await openJournal(orchLedger(refenceHome));
+		await rfOrch.append("created", { rid: "rrfs1", wid: rfWid, origin: "main:s1" });
+		await rfOrch.append("hold", { pool: "memory", slot: 0, exec: rfOrphan });
+		await rfOrch.append("writer-hold", { root: refenceRepo, call: rfCall });
+		const rfJournal = await openJournal(journalPath(refenceHome, rfWid));
+		await rfJournal.append("wf-created", { rid: "rrfs1", origin: "main:s1", cwd: refenceRepo, revision: 1 });
+		await rfJournal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fprfs1" });
+
+		let sealAttempts = 0;
+		let orphanRefenceAttempts = 0;
+		let orphanRefenceFail = true;
+		let allowSweep1;
+		const waitSweep1 = new Promise((r) => { allowSweep1 = r; });
+		let allowSweep2;
+		const waitSweep2 = new Promise((r) => { allowSweep2 = r; });
+		let scanCalls = 0;
+		const rfExec = createExecutor(
+			{ home: refenceHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: rfOrch },
+			{
+				containment: {
+					async scan(targets) {
+						scanCalls++;
+						if (scanCalls === 1) await waitSweep1;
+						if (scanCalls >= 2) await waitSweep2;
+						const out = new Map();
+						if (targets.has(rfOrphan)) {
+							out.set(rfOrphan, [{ pid: 9011, ppid: 1, start: "639000000000000000" }]);
+						}
+						return out;
+					},
+					async fence(execId) {
+						if (execId === rfSealExec) {
+							sealAttempts++;
+							if (sealAttempts === 1) throw new Error("Fence timeout: initial #1.2 fence");
+							return;
+						}
+						if (execId === rfOrphan && sealAttempts >= 1) {
+							orphanRefenceAttempts++;
+							if (orphanRefenceFail) throw new Error("Fence timeout: older #1.1 re-fence failed");
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(() => rfExec.shutdown());
+		await rfExec.recover(rfWid, rfJournal, { batch: true });
+		await rfExec.finishRecovery();
+
+		const initialOrphanReleases = rfOrch.entries().filter((e) => e.type === "release" && e.exec === rfOrphan).length;
+		assert.equal(initialOrphanReleases, 1, "initial recovery must release #1.1 slot once");
+		assert.ok(rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfOrphan));
+
+		// Late stop() allocates #1.2 whose first fence fails, scheduling sweep #1.
+		await rfExec.stop({ wid: rfWid, callId: rfCall });
+		assert.equal(sealAttempts, 1);
+		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false);
+
+		// Sweep #1: older already-fenced #1.1 re-fence fails FIRST, then current #1.2 fence succeeds.
+		// Settlement MUST defer because callFailingFence() still sees #1.1.
+		allowSweep1();
+		await waitUntil(
+			() => rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfSealExec) &&
+				rfJournal.entries().some((e) => e.type === "fence-failed" && e.exec === rfOrphan),
+			3000,
+			15,
+			"sweep #1 to fail #1.1 re-fence and succeed #1.2 fence",
+		);
+		assert.equal(orphanRefenceAttempts, 1);
+		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false, "must defer sealing while older #1.1 re-fence is failing");
+		assert.equal(foldLedger(emptyLedger(), rfOrch.entries()).writers.get(refenceRepo)?.call, rfCall, "writer lock must stay held while older #1.1 re-fence is failing");
+
+		// Sweep #2: older #1.1 re-fence succeeds (`wasFenced = true`); swept() must retry settlement and release writer lock without redundant slot release.
+		orphanRefenceFail = false;
+		allowSweep2();
+		await waitUntil(
+			() => rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), rfOrch.entries()).writers.has(refenceRepo),
+			3000,
+			15,
+			"successful re-fence of older #1.1 (wasFenced=true) to seal stopped and release writer lock",
+		);
+		assert.ok(orphanRefenceAttempts >= 2, "sweep #2 must have re-fenced #1.1");
+		assert.ok(rfJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${rfOrphan}` && e.resolution === "fenced"));
+		assert.ok(rfJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${rfSealExec}` && e.resolution === "fenced"));
+		assert.equal(
+			rfOrch.entries().filter((e) => e.type === "release" && e.exec === rfOrphan).length,
+			initialOrphanReleases,
+			"wasFenced re-fence completion must skip redundant slot release",
+		);
+
+		await rfExec.shutdown();
+		await rfJournal.close();
+		await rfOrch.close();
+	}
+
+	// Case G6 (P1 regression): restart after recovery releases a stopped call's last orphan slot but dies before draining
+	// the in-memory `settleCandidates` map (e.g. while fencing an unrelated call's orphan). The next startup sees ZERO
+	// remaining holds for the call, rebuilds settlement candidates from durable `stop-intent` + orphan `fenced` records,
+	// seals the call `stopped`, and releases its writer lock.
+	{
+		const restartHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-restart-orphan-settle-"));
+		t.after(() => rm(restartHome, { recursive: true, force: true }));
+		const r1Repo = join(restartHome, "repo");
+		await mkdir(r1Repo, { recursive: true });
+		const r1Wid = "01MA6RST000000000000000001";
+		const r2Wid = "01MA6RST000000000000000002";
+		const r1Call = `${r1Wid}@1/k@1`;
+		const r2Call = `${r2Wid}@1/u@1`;
+		const r1Orphan = `${r1Call}#1.1`;
+		const r2Orphan = `${r2Call}#1.1`;
+
+		const rOrch1 = await openJournal(orchLedger(restartHome));
+		await rOrch1.append("created", { rid: "rrst1", wid: r1Wid, origin: "main:s1" });
+		await rOrch1.append("created", { rid: "rrst2", wid: r2Wid, origin: "main:s1" });
+		await rOrch1.append("hold", { pool: "memory", slot: 0, exec: r1Orphan });
+		await rOrch1.append("hold", { pool: "memory", slot: 1, exec: r2Orphan });
+		await rOrch1.append("writer-hold", { root: r1Repo, call: r1Call });
+
+		const r1Journal1 = await openJournal(journalPath(restartHome, r1Wid));
+		await r1Journal1.append("wf-created", { rid: "rrst1", origin: "main:s1", cwd: r1Repo, revision: 1 });
+		await r1Journal1.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fprst1" });
+		await r1Journal1.append("stop-intent", { call: r1Call });
+
+		const r2Journal1 = await openJournal(journalPath(restartHome, r2Wid));
+		await r2Journal1.append("wf-created", { rid: "rrst2", origin: "main:s1", cwd: restartHome, revision: 1 });
+		await r2Journal1.append("call", { pos: 0, key: "u", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fprst2" });
+
+		// Startup #1: fences and releases r1Orphan, then dies while fencing unrelated r2Orphan before draining settleCandidates.
+		let r2FenceEntered;
+		const r2FencePaused = new Promise((r) => { r2FenceEntered = r; });
+		let allowR2Fence;
+		const waitR2Fence = new Promise((r) => { allowR2Fence = r; });
+		const rExec1 = createExecutor(
+			{ home: restartHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: rOrch1 },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence(execId) {
+						if (execId === r2Orphan) {
+							r2FenceEntered();
+							await waitR2Fence;
+							throw new Error("Fence timeout: startup #1 interrupted on unrelated call");
+						}
+					},
+				},
+				sweepMs: 60_000,
+			},
+		);
+		await rExec1.recover(r1Wid, r1Journal1, { batch: true });
+		await rExec1.recover(r2Wid, r2Journal1, { batch: true });
+		const finish1 = rExec1.finishRecovery();
+
+		await r2FencePaused;
+		// Verify r1Orphan is fenced and ALL its holds are released, while r1Call is still unsealed and holding its writer lock.
+		assert.ok(r1Journal1.entries().some((e) => e.type === "fenced" && e.exec === r1Orphan && e.orphan === true));
+		assert.equal(holdings(foldLedger(emptyLedger(), rOrch1.entries())).filter((h) => h.exec === r1Orphan).length, 0, "r1Orphan slot must already be released");
+		assert.equal(r1Journal1.entries().some((e) => e.type === "sealed" && e.call === r1Call), false, "r1Call must not be sealed yet before settleCandidates drains");
+		assert.equal(foldLedger(emptyLedger(), rOrch1.entries()).writers.get(r1Repo)?.call, r1Call);
+
+		// Abort/shut down Startup #1 before settleCandidates can drain, then close all journals to simulate process restart.
+		const shutdown1 = rExec1.shutdown();
+		allowR2Fence();
+		await finish1;
+		await shutdown1;
+		await r1Journal1.close();
+		await r2Journal1.close();
+		await rOrch1.close();
+
+		// Startup #2: reopen fresh journals from disk; ZERO holds remain for r1Call, yet recovery must still settle it!
+		const rOrch2 = await openJournal(orchLedger(restartHome));
+		const r1Journal2 = await openJournal(journalPath(restartHome, r1Wid));
+		const r2Journal2 = await openJournal(journalPath(restartHome, r2Wid));
+		assert.equal(holdings(foldLedger(emptyLedger(), rOrch2.entries())).filter((h) => h.exec === r1Orphan).length, 0, "startup #2 sees zero holds for r1Call");
+		assert.equal(r1Journal2.entries().some((e) => e.type === "sealed" && e.call === r1Call), false, "r1Call is still unsealed at startup #2 entry");
+		assert.equal(foldLedger(emptyLedger(), rOrch2.entries()).writers.get(r1Repo)?.call, r1Call, "writer lock is still held at startup #2 entry");
+
+		const rExec2 = createExecutor(
+			{ home: restartHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: rOrch2 },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence() {},
+				},
+				sweepMs: 60_000,
+			},
+		);
+		t.after(() => rExec2.shutdown());
+		await rExec2.recover(r1Wid, r1Journal2, { batch: true });
+		await rExec2.recover(r2Wid, r2Journal2, { batch: true });
+		await rExec2.finishRecovery();
+
+		assert.equal(
+			r1Journal2.entries().find((e) => e.type === "sealed" && e.call === r1Call)?.result?.status,
+			"stopped",
+			"startup #2 must rebuild settlement candidates from durable stop-intent + orphan fenced records and seal stopped",
+		);
+		assert.ok(r1Journal2.entries().some((e) => e.type === "exec" && e.exec === `${r1Call}#1.2`));
+		assert.ok(r1Journal2.entries().some((e) => e.type === "fenced" && e.exec === `${r1Call}#1.2`));
+		assert.equal(foldLedger(emptyLedger(), rOrch2.entries()).writers.has(r1Repo), false, "startup #2 must release writer lock after sealing stopped");
+		assert.equal(holdings(foldLedger(emptyLedger(), rOrch2.entries())).filter((h) => h.exec === r2Orphan).length, 0, "unrelated orphan r2Orphan must also be reconciled");
+
+		await rExec2.shutdown();
+		await r1Journal2.close();
+		await r2Journal2.close();
+		await rOrch2.close();
+	}
+
 	await wfJournal.close();
 	await orch.close();
 });
