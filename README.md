@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://pi.dev">
-    <img alt="pi logo" src="https://pi.dev/logo-auto.svg" width="128">
+  <a href="https://github.com/mikelpixel7/Vertebral">
+    <img alt="Vertebral logo (upstream pi)" src="https://pi.dev/logo-auto.svg" width="128">
   </a>
 </p>
 <p align="center">
@@ -22,48 +22,46 @@ Use Vertebral [interactively](packages/coding-agent/docs/usage.md), automate it 
 
 ## Getting started
 
-Install the command-line interface:
+For a step-by-step Windows-first setup guide, known alpha limitations, and bug reporting instructions, see the [Alpha Testing Quickstart](docs/ALPHA_TESTING.md).
 
-```bash
-curl -fsSL https://pi.dev/install.sh | sh
-```
+Install Vertebral using either a standalone release archive or npm:
 
-On Windows:
+### Option 1: Standalone binaries (GitHub Releases)
 
-```shell
-powershell -c "irm https://pi.dev/install.ps1 | iex"
-```
+Download an archive from [Vertebral Releases (`v0.1.3`)](https://github.com/mikelpixel7/Vertebral/releases/tag/v0.1.3) (`pi-windows-x64.zip`, `pi-windows-arm64.zip`, `pi-darwin-arm64.tar.gz`, `pi-darwin-x64.tar.gz`, `pi-linux-x64.tar.gz`, `pi-linux-arm64.tar.gz`, with `SHA256SUMS`), unpack it, and run `pi.exe` (Windows) or `./pi/pi` (macOS/Linux). Windows is currently the supported platform; see [docs/DISTRIBUTION_OWNERSHIP.md](docs/DISTRIBUTION_OWNERSHIP.md).
 
-The installer pins all dependencies and updates Pi with `pi update`. Alternatively, install directly with npm, which does not pin transitive dependencies:
+### Option 2: npm
 
 ```bash
 npm install -g --ignore-scripts @vertebral/cli
 ```
 
-Vertebral requires Node.js 22.19 or newer. The macOS, Linux, and Windows installers can install it if needed. Vertebral does not require dependency lifecycle scripts for a normal npm installation.
+Vertebral requires Node.js 22.19 or newer. The npm package provides both `vert` and `pi` commands and does not require dependency lifecycle scripts for a normal installation.
 
 Start Vertebral in the directory where you want it to work:
 
 ```bash
 cd /path/to/project
-pi
+vert
 ```
+
+(You can also run `pi` when installed via npm, or `pi.exe` / `pi` from a standalone release archive.)
 
 For a built-in AI provider, run `/login` inside Vertebral to connect a subscription or API key. Then give Vertebral a task.
 
-See the [documentation](https://pi.dev/docs/latest) for full setup and usage instructions, or [visit pi.dev](https://pi.dev) for demos.
+See [docs/ALPHA_TESTING.md](docs/ALPHA_TESTING.md) for alpha setup, [packages/coding-agent/docs/usage.md](packages/coding-agent/docs/usage.md) for terminal usage, and [docs/VERTEBRAL_BUILD_AND_RUN.md](docs/VERTEBRAL_BUILD_AND_RUN.md) to build from source. Vertebral is forked from upstream `pi` ([earendil-works/pi](https://github.com/earendil-works/pi), docs and demos at [pi.dev](https://pi.dev)).
 
 ## Run with Nix
 
 ```bash
-nix run github:earendil-works/pi/stable
+nix run github:mikelpixel7/Vertebral/stable
 ```
 
-`stable` points at the latest release. Install it with `nix profile add github:earendil-works/pi/stable` and update with `nix profile upgrade pi`. Use a release tag such as `github:earendil-works/pi/v1.0.0` to pin a version, or `github:earendil-works/pi` for unreleased changes on `main`. Nix builds Pi from source.
+`stable` points at the latest Vertebral release. Install it with `nix profile add github:mikelpixel7/Vertebral/stable` and update with `nix profile upgrade pi`. Use a release tag such as `github:mikelpixel7/Vertebral/v0.1.3` to pin a version, or `github:mikelpixel7/Vertebral` for unreleased changes on `main`. Nix builds Vertebral from source.
 
-Supports ARM64 and x86-64 on Linux and macOS. Use `nix build .` or `nix run .` to build or run your checkout.
+Supports ARM64 and x86-64 on Linux and macOS (best-effort; Windows is the supported product platform). Use `nix build .` or `nix run .` to build or run your checkout.
 
-Nix builds are offline, so the bundled model data comes from a pi.dev model catalog revision pinned in `nix/model-catalog.json`. At runtime, Pi still overlays newer catalog data from pi.dev as usual. The Nix workflow replaces the pin on `main` when it no longer matches the checkout, for example after a provider is added or gains a new model type. To refresh it by hand:
+Nix builds are offline, so the bundled model data comes from an upstream `pi.dev` model catalog revision pinned in `nix/model-catalog.json`. At runtime, Vertebral still overlays newer catalog data from upstream `pi.dev` as usual. The Nix workflow replaces the pin on `main` when it no longer matches the checkout, for example after a provider is added or gains a new model type. To refresh it by hand:
 
 ```bash
 npm run update:model-catalog-pin
@@ -76,14 +74,14 @@ This monorepo contains the Vertebral CLI and its supporting libraries.
 | Package | Description |
 |---------|-------------|
 | **[@vertebral/chord](packages/chord)** | Object runtime for apps across processes: contracts, documents, a store, links, plugins with hot reload, HTTP, workers, web and terminal clients |
-| **[@earendil-works/pi-telemetry](packages/telemetry)** | Vendor-neutral telemetry contracts, reference adapter, conformance tests, and typed schemas |
-| **[@earendil-works/pi-ai](packages/ai)** | Unified multi-provider LLM API (OpenAI, Anthropic, Google, etc.) |
-| **[@earendil-works/pi-durable](packages/durable)** | Durable conversation, task, and document runtime |
-| **[@earendil-works/pi-agent-core](packages/agent)** | Agent runtime with tool calling and state management |
+| **[@vertebral/pi-telemetry](packages/telemetry)** | Vendor-neutral telemetry contracts, reference adapter, conformance tests, and typed schemas |
+| **[@vertebral/pi-ai](packages/ai)** | Unified multi-provider LLM API (OpenAI, Anthropic, Google, etc.) |
+| **[@vertebral/pi-durable](packages/durable)** | Durable conversation, task, and document runtime |
+| **[@vertebral/pi-agent-core](packages/agent)** | Agent runtime with tool calling and state management |
 | **[@vertebral/cli](packages/coding-agent)** | Interactive coding agent CLI |
-| **[@earendil-works/pi-tui](packages/tui)** | Terminal UI library with differential rendering |
+| **[@vertebral/pi-tui](packages/tui)** | Terminal UI library with differential rendering |
 
-For Slack/chat automation and workflows see [earendil-works/pi-chat](https://github.com/earendil-works/pi-chat).
+For upstream Pi Slack/chat automation and workflows see [earendil-works/pi-chat](https://github.com/earendil-works/pi-chat).
 
 ## Permissions & Containerization
 
@@ -97,7 +95,7 @@ If you need stronger boundaries, containerize or sandbox Vertebral. See [package
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.md](AGENTS.md) for project-specific rules (for both humans and agents).  Longer term plans for Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.md](AGENTS.md) for project-specific rules (for both humans and agents). Longer term plans for upstream Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
 
 ## Development
 
@@ -128,8 +126,8 @@ its Vertebral dependencies from the same artifact set. npm is the default:
 node scripts/use-local-packages.mjs \
   --manifest .artifacts/pi-packages/manifest.json \
   --consumer ../my-project \
-  --package @earendil-works/pi-durable \
-  --package @earendil-works/pi-agent-core
+  --package @vertebral/pi-durable \
+  --package @vertebral/pi-agent-core
 cd ../my-project
 npm install --ignore-scripts
 ```
@@ -140,7 +138,7 @@ For a pnpm project, point `--consumer` at the workspace root:
 node scripts/use-local-packages.mjs \
   --manifest .artifacts/pi-packages/manifest.json \
   --consumer ../my-project \
-  --package @earendil-works/pi-agent-core \
+  --package @vertebral/pi-agent-core \
   --package-manager pnpm
 cd ../my-project
 pnpm install --ignore-scripts
@@ -173,7 +171,7 @@ We treat npm dependency changes as reviewed code changes.
 - `.npmrc` sets `save-exact=true` and `min-release-age=2` to avoid same-day dependency releases during npm resolution.
 - `package-lock.json` is the dependency ground truth. Pre-commit blocks accidental lockfile commits unless `PI_ALLOW_LOCKFILE_CHANGE=1` is set.
 - `npm run check` verifies pinned direct deps, native TypeScript import compatibility, and the generated coding-agent install lock.
-- The pi.dev installer installs from `packages/coding-agent/install-lock/`, generated from the root lockfile, to pin transitive deps. The npm package does not pin transitive deps.
+- Upstream's `pi.dev` installer installs from `packages/coding-agent/install-lock/`, generated from the root lockfile, to pin transitive deps. The npm package does not pin transitive deps.
 - Local release smoke tests and npm publication use the same tarball packer; npm publishes the validated tarballs rather than repacking workspace directories.
 - Local release installs, documented npm installs, and `pi update --self` use `--ignore-scripts` where supported.
 - CI installs with `npm ci --ignore-scripts`, and a scheduled GitHub workflow runs `npm audit --omit=dev` plus `npm audit signatures --omit=dev`.
@@ -200,7 +198,7 @@ I regularly publish my own `pi-mono` work sessions here:
 MIT
 
 <p align="center">
-  <a href="https://pi.dev">pi.dev</a> domain graciously donated by
+  Upstream <a href="https://pi.dev">pi.dev</a> domain graciously donated by
   <br /><br />
   <a href="https://exe.dev"><img src="packages/coding-agent/docs/images/exy.png" alt="Exy mascot" width="48" /><br />exe.dev</a>
 </p>
