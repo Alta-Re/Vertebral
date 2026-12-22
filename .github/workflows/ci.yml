@@ -130,7 +130,9 @@ jobs:
             case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
             args+=(--workspace "${dir%/}")
           done
-          npm run test:scripts
+          # scripts/dsa-recovery.test.mjs fails closed without the pinned 1.8.2 tarball (SHA-256 checked inside the test).
+          dsa_tgz=$(npm pack pi-durable-subagents@1.8.2 --pack-destination "$RUNNER_TEMP" --silent | tail -1)
+          PI_DSA_182_TGZ="$RUNNER_TEMP/$dsa_tgz" npm run test:scripts
           npm run test --if-present "${args[@]}"
 
   mcp-conformance:
