@@ -51,6 +51,22 @@ async function waitUntil(predicate, timeoutMs = 5000, intervalMs = 15, label = "
 	}
 }
 
+// Keep a ref'd timer active while awaiting barrier promises whose triggers run on `.unref()`ed sweep timers;
+// otherwise Node 22's event loop drains on Linux and node:test fails this and all subsequent tests.
+async function waitFor(promise, timeoutMs = 5000, label = "event") {
+	let timer;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`)), timeoutMs);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 function resolvePristine182Dir() {
 	if (!pristine182DirEnv) return undefined;
 	const pkg = JSON.parse(readFileSync(join(pristine182DirEnv, "package.json"), "utf8"));
@@ -1831,13 +1847,17 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 25,
 			},
 		);
-		t.after(() => raceExec.shutdown());
+		t.after(async () => {
+			allowRelease?.();
+			allowStopIntent?.();
+			await raceExec.shutdown();
+		});
 		await raceExec.recover(raceWid, raceJournal, { batch: true });
 		await raceExec.finishRecovery();
 
 		// Let orphan retry fence raceOrphan and pause right while slot release is committing.
 		raceFail = false;
-		await releasePaused;
+		await waitFor(releasePaused, 5000, "orphan release to pause");
 		assert.ok(raceJournal.entries().some((e) => e.type === "fenced" && e.exec === raceOrphan), "orphan fence must be committed before release");
 		assert.equal(foldLedger(emptyLedger(), raceOrch.entries()).writers.get(raceRepo)?.call, raceCall);
 
@@ -1845,7 +1865,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		const stopPromise = raceExec.stop({ wid: raceWid, callId: raceCall });
 		await new Promise((r) => setTimeout(r, 20));
 		allowRelease();
-		await stopIntentPaused;
+		await waitFor(stopIntentPaused, 5000, "stop-intent to pause");
 		// Let retryOrphans() finish removing raceOrphan from orphanFailing while stop-intent is still paused.
 		await new Promise((r) => setTimeout(r, 40));
 		assert.equal(raceJournal.entries().some((e) => e.type === "stop-intent" && e.call === raceCall), false, "stop-intent must still be paused");
@@ -1936,13 +1956,18 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 25,
 			},
 		);
-		t.after(() => race2Exec.shutdown());
+		t.after(async () => {
+			allowFence2?.();
+			allowRelease2?.();
+			allowIntent2?.();
+			await race2Exec.shutdown();
+		});
 		await race2Exec.recover(race2Wid, race2Journal, { batch: true });
 		await race2Exec.finishRecovery();
 
-		await fence2Paused;
+		await waitFor(fence2Paused, 5000, "second orphan fence to pause");
 		const stop2Promise = race2Exec.stop({ wid: race2Wid, callId: race2Call });
-		await intent2Paused;
+		await waitFor(intent2Paused, 5000, "stop-intent to pause");
 		allowIntent2();
 		await stop2Promise;
 		assert.ok(race2Journal.entries().some((e) => e.type === "stop-intent" && e.call === race2Call));
@@ -1950,7 +1975,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		assert.equal(foldLedger(emptyLedger(), race2Orch.entries()).writers.get(race2Repo)?.call, race2Call);
 
 		allowFence2();
-		await release2Paused;
+		await waitFor(release2Paused, 5000, "orphan release to pause");
 		assert.equal(race2Journal.entries().some((e) => e.type === "sealed" && e.call === race2Call), false, "must not seal before slot release completes");
 		assert.equal(foldLedger(emptyLedger(), race2Orch.entries()).writers.get(race2Repo)?.call, race2Call);
 
@@ -2009,11 +2034,14 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 25,
 			},
 		);
-		t.after(() => multiExec.shutdown());
+		t.after(async () => {
+			allowSecondFence?.();
+			await multiExec.shutdown();
+		});
 		await multiExec.recover(multiWid, multiJournal, { batch: true });
 		const finishPromise = multiExec.finishRecovery();
 
-		await secondFencePaused;
+		await waitFor(secondFencePaused, 5000, "second orphan fence to pause");
 		// First orphan is already fenced and released, while second orphan is still unfenced and holding slot 1.
 		assert.ok(multiJournal.entries().some((e) => e.type === "fenced" && e.exec === orphan1), "first orphan must already be fenced");
 		assert.equal(holdings(foldLedger(emptyLedger(), multiOrch.entries())).filter((h) => h.exec === orphan1).length, 0, "first orphan slot must be released");
@@ -2078,7 +2106,10 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 25,
 			},
 		);
-		t.after(() => ssExec.shutdown());
+		t.after(async () => {
+			allowSweepRetry?.();
+			await ssExec.shutdown();
+		});
 		await ssExec.recover(ssWid, ssJournal, { batch: true });
 		await ssExec.finishRecovery();
 		// Orphan #1.1 fenced and released cleanly; no stop-intent yet so writer lock stays held.
@@ -2241,7 +2272,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		// while #1.2's re-fence pauses before failing. Settlement MUST NOT seal or release the writer lock before #1.2 is fenced!
 		orphanRefenceFail = false;
 		allowSweep2();
-		await sealRefencePaused;
+		await waitFor(sealRefencePaused, 5000, "live #1.2 re-fence to pause");
 		assert.ok(
 			rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfOrphan && e.seq > orphanFailSeq),
 			"successful #1.1 re-fence must append a new durable fenced record after fence-failed",
@@ -2344,11 +2375,15 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 60_000,
 			},
 		);
+		t.after(async () => {
+			allowR2Fence?.();
+			await rExec1.shutdown();
+		});
 		await rExec1.recover(r1Wid, r1Journal1, { batch: true });
 		await rExec1.recover(r2Wid, r2Journal1, { batch: true });
 		const finish1 = rExec1.finishRecovery();
 
-		await r2FencePaused;
+		await waitFor(r2FencePaused, 5000, "r2 orphan fence to pause");
 		// Verify r1Orphan is fenced and ALL its holds are released, while r1Call is still unsealed and holding its writer lock.
 		assert.ok(r1Journal1.entries().some((e) => e.type === "fenced" && e.exec === r1Orphan && e.orphan === true));
 		assert.equal(holdings(foldLedger(emptyLedger(), rOrch1.entries())).filter((h) => h.exec === r1Orphan).length, 0, "r1Orphan slot must already be released");
@@ -2659,7 +2694,7 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await jgExec1.finishRecovery();
 
 		allowJgSweep();
-		await sealPaused;
+		await waitFor(sealPaused, 5000, "journaled seal to pause");
 		// Shut down Startup #1 right after the ordinary sweep fenced jgExecId and released its last hold, before sealing.
 		const jgShut1 = jgExec1.shutdown();
 		allowSealCheck();
