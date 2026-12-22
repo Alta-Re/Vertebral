@@ -2818,6 +2818,7 @@ test("Round 12 P0: restart revalidates every historical fence before stopped-cal
 		const older = `${call}#1.1`, current = `${call}#1.2`;
 		const identity = { pid: 9192, ppid: 0, start: "639000000000000001" };
 		await orch.append("writer-hold", { root: home, call });
+		await orch.append("hold", { pool: "memory", slot: 0, exec: current });
 		await journal.append("fenced", { exec: older, orphan: true });
 		await journal.append("exec", { exec: current, call });
 		await journal.append("tracked", { exec: current, pid: identity.pid, start: identity.start });
@@ -2849,12 +2850,14 @@ test("Round 12 P0: restart revalidates every historical fence before stopped-cal
 			await executor.finishRecovery();
 			assert.equal(journal.entries().some((e) => e.type === "sealed"), false, "restart sealed while #1.2 was still alive");
 			assert.equal(orch.entries().some((e) => e.type === "writer-release"), false, "restart released writer before #1.2 retired");
+			assert.equal(orch.entries().some((e) => e.type === "release" && e.exec === current), false, "restart freed the surviving slot before revalidation");
 			assert.deepEqual(attempts, [{ exec: older, known: [] }, { exec: current, known: [identity] }]);
 			assert.equal(journal.entries().some((e) => e.type === "fence-failed" && e.exec === current), false, "exercise a failure with no durable record");
 			retry = true;
 			allowRetry();
 			await waitUntil(() => orch.entries().some((e) => e.type === "writer-release"), 5000, 15, "stopped call's writer release after restart re-fence");
 			assert.equal(live, false, "the sweep must re-check the tracked identity, not just the old tag");
+			assert.ok(orch.entries().some((e) => e.type === "release" && e.exec === current), "the successful re-fence frees the surviving slot");
 			assert.equal(journal.entries().find((e) => e.type === "sealed")?.result.status, "stopped");
 		} finally {
 			allowRetry();
@@ -2898,6 +2901,203 @@ test("Round 12 P1: fence replay ignores legacy attention resolution and repairs 
 		assert.ok(attempts.includes(legacy), "legacy attention resolution must not replace a successful fence");
 		assert.equal(entries.filter((e) => e.type === "fenced" && e.exec === stale).length, 2, "attention repair must not record another fence");
 		assert.ok(!attempts.includes(stale), "repairing an already retired execution's attention needs no extra fence");
+	});
+});
+
+test("Round 13 P0: a fresh sweep fence and its retry keep the detached child's identity", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, orch, journal, create }) => {
+		const { Containment } = await importPatched("dist/platform/containment.js");
+		const { attachScannedCommand } = await importPatched("dist/platform/windows.js");
+		const older = `${call}#1.1`, waiting = `${call}#1.2`;
+		const parent = { pid: 9194, ppid: 1, start: "639000000000000001", tag: older };
+		const child = attachScannedCommand({ pid: 9195, ppid: parent.pid, start: "639000000000000002" }, "fixture-child");
+		await orch.append("writer-hold", { root: home, call });
+		await orch.append("hold", { pool: "memory", slot: 0, exec: waiting });
+		await journal.append("quarantine-exec", { call, exec: older });
+		await journal.append("fenced", { exec: older });
+		await journal.append("quarantine-exec", { call, exec: waiting });
+		let allowRetry;
+		const retryGate = new Promise((resolve) => { allowRetry = resolve; });
+		const kills = [];
+		let sweeping = false, observed = false, childAlive = true;
+		const containment = new Containment({
+			async list(_execs, options) {
+				if (options?.fresh) return childAlive ? [child] : [];
+				if (!observed) {
+					observed = true;
+					return [parent, child];
+				}
+				await retryGate;
+				return []; // A retry cannot rediscover the lineage from this observer snapshot.
+			},
+		}, {
+			platform: "win32", fenceTimeoutMs: 1500,
+			async killWindows(batch) {
+				kills.push(batch);
+				if (kills.length === 1) throw new Error("fixture: first kill failed before retirement");
+				childAlive = false;
+			},
+		});
+		const executor = create({
+			async scan(...args) { return sweeping ? containment.scan(...args) : new Map(); },
+			async fence(exec, ...args) {
+				if (!sweeping && exec === waiting) throw new Error("Fence timeout: hold the writer until the sweep");
+				if (sweeping && exec === older) await containment.fence(exec, ...args);
+			},
+		});
+		const writerReleased = () => orch.entries().some((e) => e.type === "writer-release" && e.call === call);
+		const target = [{ pid: child.pid, start: child.start }];
+		try {
+			await executor.recover(wid, journal, { batch: true });
+			await executor.finishRecovery();
+			sweeping = true;
+			await waitUntil(() => kills.length || writerReleased(), 5000, 15, "the first re-fence or premature writer release");
+			assert.deepEqual(kills, [target], "fresh fence lost the untagged child when the tagged parent exited");
+			assert.equal(writerReleased(), false, "writer can still be used by the detached child");
+			const historical = journal.entries().find((e) => e.type === "fenced" && e.exec === older);
+			assert.ok(journal.entries().some((e) => e.type === "tracked" && e.exec === older && e.pid === child.pid && e.start === child.start && e.seq > historical.seq), "child identity must survive restart");
+			allowRetry();
+			await waitUntil(writerReleased, 5000, 15, "writer release after the child is fenced");
+			assert.deepEqual(kills, [target, target], "retry must retain the child even after an empty observation");
+			assert.equal(childAlive, false);
+		} finally {
+			allowRetry();
+		}
+	});
+});
+
+test("Round 13 P1: a rejected attention repair does not skip a healthy journal's failed fence", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, journal }) => {
+		const { openJournal } = await importPatched("dist/kernel/journal.js");
+		const { sweepExecutions } = await importPatched("dist/orchestrator/executor/sweep.js");
+		const healthy = await openJournal(join(home, "healthy.jsonl"));
+		try {
+			const stale = `${call}#1.1`, failed = "healthy@1/k@1#1.1";
+			await journal.append("fenced", { exec: stale });
+			await journal.append("attention", { item: { id: `fence:${stale}`, rev: 1, kind: "unknown", text: "fixture", wid, call } });
+			await healthy.append("exec", { exec: failed, call: "healthy@1/k@1" });
+			await healthy.append("fence-failed", { exec: failed, error: "Fence timeout: fixture" });
+			const append = journal.append.bind(journal);
+			let repairAttempts = 0;
+			journal.append = async (type, fields) => {
+				if (type === "attention-resolved") {
+					repairAttempts++;
+					throw new Error("fixture: journal refuses attention resolution");
+				}
+				return append(type, fields);
+			};
+			const fences = [];
+			const containment = { async scan() { return new Map(); }, async fence(exec) { fences.push(exec); } };
+			const hooks = { fenced: (j, exec) => j.append("fenced", { exec }) };
+			await sweepExecutions([journal, healthy], containment, hooks);
+			assert.equal(repairAttempts, 1);
+			assert.deepEqual(fences, [failed]);
+			assert.equal(healthy.entries().at(-1).type, "fenced");
+			assert.equal(journal.entries().at(-1).type, "attention");
+		} finally {
+			await healthy.close();
+		}
+	});
+});
+
+test("Round 13 P1: startup quarantines a corrupt lazy writer journal and recovers its healthy sibling", async (t) => {
+	const { journalExpectation, openJournal } = await importPatched("dist/kernel/journal.js");
+	const { readCache, writeCache } = await importPatched("dist/kernel/cache.js");
+	const { EventPump } = await importPatched("dist/events/pump.js");
+	const { Store } = await importPatched("dist/orchestrator/store.js");
+	const { Engine } = await importPatched("dist/orchestrator/engine.js");
+	const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
+	const { settledPath, writeSettled } = await importPatched("dist/orchestrator/settled.js");
+	const { journalPath, orchLedger, workflowDir } = await importPatched("dist/paths.js");
+	const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-startup-lazy-"));
+	const orch = await openJournal(orchLedger(home));
+	const ledgers = { home, config: { writerLock: "queue" }, orch };
+	const bad = "01MA6LAZ000000000000000001", good = "01MA6LAZ000000000000000002";
+	const badCall = `${bad}@1/k@1`, goodCall = `${good}@1/k@1`;
+	const badExec = `${badCall}#1.1`, goodExec = `${goodCall}#1.1`;
+	let engine;
+	t.after(async () => {
+		await engine?.close();
+		await orch.close();
+		await rm(home, { recursive: true, force: true });
+	});
+	for (const wid of [bad, good]) {
+		await orch.append("create-intent", { rid: `r-${wid}`, wid, origin: "main:s1", cwd: home, pins: { source: "export default () => 1;", args: null, agents: [], inputs: {} } });
+	}
+	await orch.append("writer-hold", { root: home, call: badCall });
+	await orch.append("hold", { pool: "memory", slot: 0, exec: badExec });
+	await orch.append("hold", { pool: "memory", slot: 1, exec: goodExec });
+	const store = new Store(ledgers);
+	const pump = new EventPump({ home, orch, store });
+	let marks;
+	try {
+		await store.recover();
+		const bw = store.workflows.get(bad), gw = store.workflows.get(good);
+		await bw.journal.append("quarantine-exec", { call: badCall, exec: badExec });
+		await bw.journal.append("workflow-done", { status: "failed", quarantined: true, error: "already quarantined" });
+		await bw.journal.append("fenced", { exec: badExec });
+		await bw.journal.append("attention", { item: { id: `finished:${bad}`, rev: 1, kind: "finished", wid: bad, text: "done" } });
+		await gw.journal.append("quarantine-exec", { call: goodCall, exec: goodExec });
+		const done = await gw.journal.append("workflow-done", { status: "failed", quarantined: true, error: "fixture" });
+		await gw.journal.append("fenced", { exec: goodExec });
+		await gw.journal.append("fence-failed", { exec: goodExec, error: "Fence timeout: fixture" });
+		await gw.journal.append("attention", { item: { id: `fence:${goodExec}`, rev: 1, kind: "unknown", wid: good, call: goodCall, text: "fixture" } });
+		await gw.journal.append("attention-resolved", { id: `fence:${goodExec}`, rev: 1, resolution: "fenced" });
+		await gw.journal.append("attention", { item: { id: `finished:${good}`, rev: 1, kind: "finished", wid: good, text: "done" } });
+		assert.equal(writeSettled(home, bw, () => assert.fail("quarantine claims are not counted as recovered calls")), true);
+		// Version 2 treated an attention resolution as sufficient to cache an otherwise failed fence.
+		const priorFacts = readCache(settledPath(home, bad));
+		assert.ok(priorFacts);
+		const goodCache = settledPath(home, good);
+		writeCache(goodCache, { ...priorFacts, v: 2, wid: good, done, journal: journalExpectation(gw.journal), sweep: [goodExec] }, journalPath(home, good));
+		assert.equal(readCache(goodCache)?.v, 2);
+		await pump.open();
+		await pump.flush();
+		marks = bw.journal.count();
+		assert.equal(pump.marks.get(bad), marks);
+	} finally {
+		await pump.close();
+		await store.close();
+	}
+	const path = journalPath(home, bad);
+	const corrupted = await readFile(path);
+	corrupted[0] ^= 1; // Change the interior CRC without changing the inode, size or tail fingerprint.
+	await writeFile(path, corrupted);
+
+	const attempts = [];
+	const executor = createExecutor(ledgers, { containment: { async scan() { return new Map(); }, async fence(exec) { attempts.push(exec); } } });
+	engine = new Engine(ledgers, executor, { evaluator: { async start() {}, send() {}, async close() {} } });
+	const recover = executor.recover.bind(executor);
+	let badRecovers = 0;
+	executor.recover = (wid, j, opts) => {
+		if (wid === bad) {
+			badRecovers++;
+			assert.equal(j.loaded, false, "corruption must surface in executor recovery, not earlier in Store or EventPump");
+			assert.equal(engine.events.marks.get(bad), marks, "event pump left the fully watermarked journal lazy");
+		} else if (wid === good) {
+			assert.equal(j.loaded, true, "the obsolete version 2 cache must not keep the failed fence lazy");
+		}
+		return recover(wid, j, opts);
+	};
+	assert.equal((await engine.recover()).workflows, 2);
+	assert.equal(badRecovers, 1, "replacement is recovered only by the quarantine callback");
+	assert.deepEqual(attempts, [badExec, goodExec], "quarantine and healthy recovery must both freshly fence their claims");
+	assert.ok(engine.store.quarantined.has(bad));
+	assert.ok(!engine.store.quarantined.has(good));
+	assert.ok(orch.entries().some((e) => e.type === "release" && e.exec === goodExec));
+	assert.ok(orch.entries().some((e) => e.type === "writer-release" && e.call === badCall));
+	const asides = readdirSync(workflowDir(home, bad)).filter((name) => name.startsWith("journal.jsonl.corrupt-"));
+	assert.equal(asides.length, 1);
+	assert.deepEqual(await readFile(join(workflowDir(home, bad), asides[0])), corrupted);
+});
+
+test("Round 13: sweep indexing ignores malformed attention and continues indexing fence outcomes", async (t) => {
+	await withFenceFixture(t, async ({ call, journal }) => {
+		const { indexSweep } = await importPatched("dist/orchestrator/executor/sweep.js");
+		const exec = `${call}#1.1`;
+		await journal.append("attention", {});
+		await journal.append("fenced", { exec });
+		assert.ok(indexSweep(journal).fenced.has(exec));
 	});
 });
 
