@@ -3101,6 +3101,209 @@ test("Round 13: sweep indexing ignores malformed attention and continues indexin
 	});
 });
 
+for (const outcome of ["success", "timeout"]) {
+	test(`Round 14 P2-1: a rejected fence ${outcome} hook does not skip the next journal`, async (t) => {
+		await withFenceFixture(t, async ({ home, call, journal }) => {
+			const { openJournal } = await importPatched("dist/kernel/journal.js");
+			const { recordFenceFailure, sweepExecutions } = await importPatched("dist/orchestrator/executor/sweep.js");
+			const healthy = await openJournal(join(home, "healthy.jsonl"));
+			try {
+				const badExec = `${call}#1.1`, goodCall = "healthy@1/k@1", goodExec = `${goodCall}#1.1`;
+				await journal.append("quarantine-exec", { call, exec: badExec });
+				await healthy.append("quarantine-exec", { call: goodCall, exec: goodExec });
+				const rejects = [];
+				journal.append = async (type) => {
+					rejects.push(type);
+					throw new Error("fixture: journal rejects fence outcome");
+				};
+				const attempts = [];
+				const containment = {
+					async scan() { return new Map(); },
+					async fence(exec) {
+						attempts.push(exec);
+						if (exec === badExec && outcome === "timeout") throw new Error("Fence timeout: fixture");
+					},
+				};
+				const log = t.mock.method(console, "error", () => {});
+				await sweepExecutions([journal, healthy], containment, {
+					fenced: (j, exec) => j.append("fenced", { exec }),
+					failed: recordFenceFailure,
+				});
+				assert.deepEqual(rejects, [outcome === "timeout" ? "fence-failed" : "fenced"]);
+				assert.deepEqual(attempts, [badExec, goodExec]);
+				assert.equal(healthy.entries().at(-1).type, "fenced");
+				assert.equal(journal.entries().at(-1).type, "quarantine-exec");
+				assert.equal(log.mock.callCount(), 1);
+				assert.ok(log.mock.calls[0].arguments[0].includes(badExec));
+				assert.match(log.mock.calls[0].arguments[0], /fixture: journal rejects fence outcome/);
+			} finally {
+				await healthy.close();
+			}
+		});
+	});
+}
+
+test("Round 14 P2-2: a failed identity append does not prevent fencing or unblock holds", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, orch, journal, create }) => {
+		const exec = `${call}#1.1`;
+		const identity = { pid: 9196, ppid: 1, start: "639000000000000003" };
+		await orch.append("writer-hold", { root: home, call });
+		await orch.append("hold", { pool: "memory", slot: 0, exec });
+		await journal.append("quarantine-exec", { call, exec });
+		const append = journal.append.bind(journal);
+		let allowTrack = false, rejected = 0;
+		journal.append = async (type, fields) => {
+			if (type === "tracked" && !allowTrack) {
+				rejected++;
+				throw new Error("fixture: journal rejects sweep identity");
+			}
+			return append(type, fields);
+		};
+		let beginSweep, retrySweep;
+		const start = new Promise((resolve) => { beginSweep = resolve; });
+		const retry = new Promise((resolve) => { retrySweep = resolve; });
+		let scans = 0, live = true;
+		const attempts = [];
+		const executor = create({
+			async scan(targets) {
+				if (!targets.has(exec)) return new Map();
+				await start;
+				if (++scans === 1) return new Map([[exec, [identity]]]);
+				await retry;
+				return new Map();
+			},
+			async fence(_exec, known) {
+				if (!scans) throw new Error("Fence timeout: hold until the sweep");
+				attempts.push(known);
+				if (known.some((p) => p.pid === identity.pid && p.start === identity.start)) live = false;
+			},
+		});
+		const released = (type) => orch.entries().some((e) => e.type === type && (e.exec === exec || e.call === call));
+		try {
+			await executor.recover(wid, journal, { batch: true });
+			await executor.finishRecovery();
+			beginSweep();
+			await waitUntil(() => scans >= 2, 5000, 15, "the sweep retry after identity persistence fails");
+			assert.equal(rejected, 1);
+			assert.deepEqual(attempts, [[identity]], "the first sweep must fence with the uncommitted identity");
+			assert.equal(live, false);
+			assert.ok(!journal.entries().some((e) => e.type === "tracked" || e.type === "fenced"));
+			assert.equal(released("release"), false, "slot retained despite the successful kill");
+			assert.equal(released("writer-release"), false, "writer retained despite the successful kill");
+			allowTrack = true;
+			retrySweep();
+			await waitUntil(() => released("writer-release"), 5000, 15, "writer release after the identity commits");
+			assert.deepEqual(attempts, [[identity], [identity]], "retry retains the identity even after an empty observation");
+			const tracked = journal.entries().find((e) => e.type === "tracked" && e.exec === exec && e.pid === identity.pid && e.start === identity.start);
+			const fenced = journal.entries().find((e) => e.type === "fenced" && e.exec === exec);
+			assert.ok(tracked && fenced && tracked.seq < fenced.seq, "identity must commit before confirming the fence");
+			assert.equal(released("release"), true);
+		} finally {
+			beginSweep();
+			retrySweep();
+		}
+	});
+});
+
+for (const replay of ["outbox", "revise-intent"]) {
+	test(`Round 14 P2-3: startup quarantines lazy journal corruption in ${replay} replay`, async (t) => {
+		const { openJournal } = await importPatched("dist/kernel/journal.js");
+		const { Outbox } = await importPatched("dist/kernel/mailbox.js");
+		const { EventPump } = await importPatched("dist/events/pump.js");
+		const { Store } = await importPatched("dist/orchestrator/store.js");
+		const { Engine } = await importPatched("dist/orchestrator/engine.js");
+		const { default: createExecutor } = await importPatched("dist/orchestrator/executor/index.js");
+		const { completeCalls, RECOVERY_VERSION } = await importPatched("dist/orchestrator/executor/recovered.js");
+		const { writeSettled } = await importPatched("dist/orchestrator/settled.js");
+		const { callInbox, journalPath, orchLedger, outboxRoot, workflowDir } = await importPatched("dist/paths.js");
+		const home = await mkdtemp(join(tmpdir(), "vertebral-dsa182-lazy-replay-"));
+		const orch = await openJournal(orchLedger(home));
+		const ledgers = { home, config: {}, orch };
+		const bad = "01MA6LAZ000000000000000011", good = "01MA6LAZ000000000000000012";
+		const call = (wid) => `${wid}@1/k@1`;
+		const inbox = (id) => callInbox(home, id.split("@")[0], "k", 1);
+		const pins = { source: "export default () => 1;", args: null, agents: [], inputs: {} };
+		let engine;
+		t.after(async () => {
+			await engine?.close();
+			await orch.close();
+			await rm(home, { recursive: true, force: true });
+		});
+		for (const wid of [bad, good]) {
+			await orch.append("create-intent", { rid: `r-${wid}`, wid, origin: "main:s1", cwd: home, pins });
+		}
+		if (replay === "revise-intent") {
+			await orch.append("revise-intent", { rid: "pending-revise", wid: bad, revision: 2, pins });
+		}
+		const store = new Store(ledgers);
+		const pump = new EventPump({ home, orch, store });
+		let mark;
+		try {
+			await store.recover();
+			for (const wid of [bad, good]) {
+				const wf = store.workflows.get(wid), id = call(wid), exec = `${id}#1.1`;
+				await wf.journal.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t" }, fingerprint: "fixture" });
+				await wf.journal.append("exec", { call: id, exec });
+				await wf.journal.append("fenced", { exec });
+				await wf.journal.append("sealed", { call: id, result: { status: "stopped" } });
+				await wf.journal.append("recovered", { call: id, v: RECOVERY_VERSION });
+				await wf.journal.append("workflow-done", { status: "ok", result: 1 });
+				await wf.journal.append("attention", { item: { id: `finished:${wid}`, rev: 1, kind: "finished", text: "done", wid } });
+				assert.equal(writeSettled(home, wf, (c) => completeCalls(wf.journal, wid).has(c)), true);
+			}
+			await pump.open();
+			await pump.flush();
+			mark = store.workflows.get(bad).journal.count();
+			assert.equal(pump.marks.get(bad), mark);
+		} finally {
+			await pump.close();
+			await store.close();
+		}
+		const sender = await Outbox.open(outboxRoot(home), "orch", inbox);
+		try {
+			// A crash can leave a pending envelope for an already recovered and sealed call.
+			if (replay === "outbox") await sender.send(call(bad), "task", { message: "bad" });
+			await sender.send(call(good), "task", { message: "good" });
+		} finally {
+			await sender.close();
+		}
+		const path = journalPath(home, bad), corrupted = await readFile(path);
+		corrupted[0] ^= 1; // Keep the valid settled-cache identity and event watermark while corrupting an interior frame.
+		await writeFile(path, corrupted);
+
+		const executor = createExecutor(ledgers, { containment: { async scan() { return new Map(); }, async fence() {} } });
+		engine = new Engine(ledgers, executor, { evaluator: { async start() {}, send() {}, async close() {} } });
+		const assertLazy = () => {
+			assert.equal(engine.store.workflows.get(bad).journal.loaded, false, "the corrupt journal must reach the intended site without decoding");
+			assert.equal(engine.events.marks.get(bad), mark);
+		};
+		if (replay === "outbox") {
+			const finish = executor.finishRecovery.bind(executor);
+			executor.finishRecovery = (...args) => { assertLazy(); return finish(...args); };
+		} else {
+			const retire = executor.retire.bind(executor);
+			executor.retire = (revision) => { assert.equal(revision, `${bad}@1`); assertLazy(); return retire(revision); };
+		}
+		assert.equal((await engine.recover()).workflows, 2);
+		assert.deepEqual([...engine.store.quarantined], [bad]);
+		const replacement = engine.store.workflows.get(bad);
+		assert.equal(replacement.revision, replay === "revise-intent" ? 2 : 1);
+		assert.equal(engine.terminal(replacement).quarantined, true);
+		const dir = workflowDir(home, bad);
+		const asides = readdirSync(dir).filter((name) => name.startsWith("journal.jsonl.corrupt-"));
+		assert.equal(asides.length, 1);
+		assert.deepEqual(await readFile(join(dir, asides[0])), corrupted);
+		await engine.close();
+		engine = undefined;
+		const remaining = await Outbox.open(outboxRoot(home), "orch", inbox);
+		try {
+			assert.deepEqual([...remaining.pendingDestinations()], replay === "outbox" ? [call(bad)] : [], "the healthy seal clears its envelope; quarantine cannot infer the corrupt seal");
+		} finally {
+			await remaining.close();
+		}
+	});
+}
+
 test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep/beforeKill shutdown guard", async (t) => {
 	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
 	const { Containment } = await importPatched("dist/platform/containment.js");
