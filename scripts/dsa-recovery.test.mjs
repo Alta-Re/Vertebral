@@ -2113,10 +2113,15 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await ssOrch.close();
 	}
 
-	// Case G5b (P1 regression): older already-fenced execution (#1.1) fails a re-fence during sweep while current
-	// execution (#1.2) succeeds; settlement defers because callFailingFence() still sees #1.1. When #1.1's re-fence
-	// finally succeeds (`wasFenced = true`), swept() must skip only redundant slot release and still retry settlement
-	// so the inactive stopped call seals `stopped` and releases its writer lock.
+	// Case G5b (P0 + P1 + P2 regression):
+	// 1. Scan barriers gate on the target set (`rfOrphan` AND `rfSealExec`) rather than raw scan count so an early
+	//    25 ms timer scan before `#1.2` enters targets cannot catch the wrong sweep, and all barriers release on cleanup.
+	// 2. Sweep #1: older already-fenced `#1.1` fails re-fence while current `#1.2` succeeds; settlement defers.
+	// 3. Sweep #2 (P0): scan sees BOTH `#1.1` and `#1.2` alive. When `#1.1` re-fences first (`wasFenced = true`),
+	//    settlement MUST still defer while `#1.2` is observed live and unfenced (and when `#1.2`'s re-fence fails),
+	//    never releasing the writer lock before `#1.2` is checked and fenced.
+	// 4. Sweep #3: `#1.2` re-fences cleanly (`wasFenced = true`); swept() seals `stopped` and releases the writer lock
+	//    without redundant slot release.
 	{
 		const refenceHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-refence-stop-settle-"));
 		t.after(() => rm(refenceHome, { recursive: true, force: true }));
@@ -2137,22 +2142,39 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		let sealAttempts = 0;
 		let orphanRefenceAttempts = 0;
 		let orphanRefenceFail = true;
+		let sealRefenceFail = true;
 		let allowSweep1;
 		const waitSweep1 = new Promise((r) => { allowSweep1 = r; });
 		let allowSweep2;
 		const waitSweep2 = new Promise((r) => { allowSweep2 = r; });
-		let scanCalls = 0;
+		let allowSweep3;
+		const waitSweep3 = new Promise((r) => { allowSweep3 = r; });
+		let sealRefenceEntered;
+		const sealRefencePaused = new Promise((r) => { sealRefenceEntered = r; });
+		let allowSealRefence;
+		const waitSealRefence = new Promise((r) => { allowSealRefence = r; });
+		let pairedScans = 0;
 		const rfExec = createExecutor(
 			{ home: refenceHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: rfOrch },
 			{
 				containment: {
 					async scan(targets) {
-						scanCalls++;
-						if (scanCalls === 1) await waitSweep1;
-						if (scanCalls >= 2) await waitSweep2;
+						// Gate on the target set containing BOTH #1.1 and #1.2 so an early timer scan never consumes a barrier.
+						if (!targets.has(rfOrphan) || !targets.has(rfSealExec))
+							return new Map();
+						pairedScans++;
+						const scanIndex = pairedScans;
+						if (scanIndex === 1) await waitSweep1;
+						else if (scanIndex === 2) await waitSweep2;
+						else await waitSweep3;
 						const out = new Map();
-						if (targets.has(rfOrphan)) {
+						if (scanIndex === 1) {
 							out.set(rfOrphan, [{ pid: 9011, ppid: 1, start: "639000000000000000" }]);
+						} else if (scanIndex === 2) {
+							out.set(rfOrphan, [{ pid: 9011, ppid: 1, start: "639000000000000000" }]);
+							out.set(rfSealExec, [{ pid: 9012, ppid: 1, start: "639000000000000001" }]);
+						} else {
+							out.set(rfSealExec, [{ pid: 9012, ppid: 1, start: "639000000000000001" }]);
 						}
 						return out;
 					},
@@ -2160,6 +2182,12 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 						if (execId === rfSealExec) {
 							sealAttempts++;
 							if (sealAttempts === 1) throw new Error("Fence timeout: initial #1.2 fence");
+							if (sealAttempts === 2) return;
+							if (sealAttempts === 3) {
+								sealRefenceEntered();
+								await waitSealRefence;
+								if (sealRefenceFail) throw new Error("Fence timeout: live #1.2 re-fence failed");
+							}
 							return;
 						}
 						if (execId === rfOrphan && sealAttempts >= 1) {
@@ -2171,20 +2199,30 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 				sweepMs: 25,
 			},
 		);
-		t.after(() => rfExec.shutdown());
+		t.after(async () => {
+			allowSweep1?.();
+			allowSweep2?.();
+			allowSweep3?.();
+			allowSealRefence?.();
+			await rfExec.shutdown();
+		});
 		await rfExec.recover(rfWid, rfJournal, { batch: true });
 		await rfExec.finishRecovery();
+
+		// Let the 25 ms sweep timer fire at least once before #1.2 exists to confirm target-set gating ignores pre-#1.2 scans.
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(pairedScans, 0, "pre-#1.2 scans must not consume paired-target scan barriers");
 
 		const initialOrphanReleases = rfOrch.entries().filter((e) => e.type === "release" && e.exec === rfOrphan).length;
 		assert.equal(initialOrphanReleases, 1, "initial recovery must release #1.1 slot once");
 		assert.ok(rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfOrphan));
 
-		// Late stop() allocates #1.2 whose first fence fails, scheduling sweep #1.
+		// Late stop() allocates #1.2 whose first fence fails, scheduling paired sweep #1.
 		await rfExec.stop({ wid: rfWid, callId: rfCall });
 		assert.equal(sealAttempts, 1);
 		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false);
 
-		// Sweep #1: older already-fenced #1.1 re-fence fails FIRST, then current #1.2 fence succeeds.
+		// Paired sweep #1: older already-fenced #1.1 re-fence fails FIRST, then current #1.2 fence succeeds.
 		// Settlement MUST defer because callFailingFence() still sees #1.1.
 		allowSweep1();
 		await waitUntil(
@@ -2194,22 +2232,53 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 			15,
 			"sweep #1 to fail #1.1 re-fence and succeed #1.2 fence",
 		);
+		const orphanFailSeq = rfJournal.entries().findLast((e) => e.type === "fence-failed" && e.exec === rfOrphan)?.seq ?? 0;
 		assert.equal(orphanRefenceAttempts, 1);
 		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false, "must defer sealing while older #1.1 re-fence is failing");
 		assert.equal(foldLedger(emptyLedger(), rfOrch.entries()).writers.get(refenceRepo)?.call, rfCall, "writer lock must stay held while older #1.1 re-fence is failing");
 
-		// Sweep #2: older #1.1 re-fence succeeds (`wasFenced = true`); swept() must retry settlement and release writer lock without redundant slot release.
+		// Paired sweep #2 (P0): scan sees BOTH #1.1 and #1.2 alive. #1.1 re-fences cleanly first (`wasFenced = true`),
+		// while #1.2's re-fence pauses before failing. Settlement MUST NOT seal or release the writer lock before #1.2 is fenced!
 		orphanRefenceFail = false;
 		allowSweep2();
+		await sealRefencePaused;
+		assert.ok(
+			rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfOrphan && e.seq > orphanFailSeq),
+			"successful #1.1 re-fence must append a new durable fenced record after fence-failed",
+		);
+		assert.ok(rfJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${rfOrphan}` && e.resolution === "fenced"));
+		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false, "P0: #1.1 re-fence completion must NOT seal call while observed-live #1.2 has not been fenced yet");
+		assert.equal(foldLedger(emptyLedger(), rfOrch.entries()).writers.get(refenceRepo)?.call, rfCall, "P0: writer lock must remain held while observed-live #1.2 has not been fenced yet");
+
+		// Let #1.2's re-fence fail: call must still stay unsealed and writer lock must stay held with durable fence-failed for #1.2.
+		const sealInitialFencedSeq = rfJournal.entries().findLast((e) => e.type === "fenced" && e.exec === rfSealExec)?.seq ?? 0;
+		allowSealRefence();
+		await waitUntil(
+			() => rfJournal.entries().some((e) => e.type === "fence-failed" && e.exec === rfSealExec && e.seq > sealInitialFencedSeq),
+			3000,
+			15,
+			"sweep #2 to record durable fence-failed for #1.2 re-fence",
+		);
+		const sealRefenceFailSeq = rfJournal.entries().findLast((e) => e.type === "fence-failed" && e.exec === rfSealExec)?.seq ?? 0;
+		assert.equal(rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall), false, "must stay unsealed after #1.2 re-fence fails");
+		assert.equal(foldLedger(emptyLedger(), rfOrch.entries()).writers.get(refenceRepo)?.call, rfCall, "writer lock must stay held after #1.2 re-fence fails");
+
+		// Paired sweep #3: #1.2 re-fence succeeds (`wasFenced = true`); swept() must retry settlement and release writer lock without redundant slot release.
+		sealRefenceFail = false;
+		allowSweep3();
 		await waitUntil(
 			() => rfJournal.entries().some((e) => e.type === "sealed" && e.call === rfCall && e.result?.status === "stopped") &&
 				!foldLedger(emptyLedger(), rfOrch.entries()).writers.has(refenceRepo),
 			3000,
 			15,
-			"successful re-fence of older #1.1 (wasFenced=true) to seal stopped and release writer lock",
+			"successful re-fence of #1.2 (wasFenced=true) to seal stopped and release writer lock",
 		);
 		assert.ok(orphanRefenceAttempts >= 2, "sweep #2 must have re-fenced #1.1");
-		assert.ok(rfJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${rfOrphan}` && e.resolution === "fenced"));
+		assert.ok(sealAttempts >= 4, "sweep #3 must have re-fenced #1.2");
+		assert.ok(
+			rfJournal.entries().some((e) => e.type === "fenced" && e.exec === rfSealExec && e.seq > sealRefenceFailSeq),
+			"successful #1.2 re-fence must append a new durable fenced record after its fence-failed",
+		);
 		assert.ok(rfJournal.entries().some((e) => e.type === "attention-resolved" && e.id === `fence:${rfSealExec}` && e.resolution === "fenced"));
 		assert.equal(
 			rfOrch.entries().filter((e) => e.type === "release" && e.exec === rfOrphan).length,
@@ -2332,6 +2401,307 @@ test("BUG-002: orphan-hold reconciliation, upstream quarantine-exec claims (no d
 		await r1Journal2.close();
 		await r2Journal2.close();
 		await rOrch2.close();
+	}
+
+	// Case G7 (P1 regression): restart ending at a `fence-failed` record WITHOUT a written attention item
+	// (simulating a crash between `fence-failed` and the separate `attention` append during a re-fence).
+	// Subcase A: ledger-only orphan `#1.1` previously fenced, then re-fence writes `fence-failed` and dies before attention.
+	// Recovery MUST block on durable `fence-failed` (not trust old `fenced` or absent attention), keep call unsealed and
+	// writer lock held until the sweep retries `#1.1` and commits a newer durable `fenced` record.
+	{
+		const ffHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-restart-fence-failed-no-attn-"));
+		t.after(() => rm(ffHome, { recursive: true, force: true }));
+		const ffRepo = join(ffHome, "repo");
+		await mkdir(ffRepo, { recursive: true });
+		const ffWid = "01MA6FFN000000000000000001";
+		const ffCall = `${ffWid}@1/k@1`;
+		const ffOrphan = `${ffCall}#1.1`;
+		const ffExec2 = `${ffCall}#1.2`;
+
+		const ffOrch1 = await openJournal(orchLedger(ffHome));
+		await ffOrch1.append("created", { rid: "rffn1", wid: ffWid, origin: "main:s1" });
+		await ffOrch1.append("writer-hold", { root: ffRepo, call: ffCall });
+		const ffJournal1 = await openJournal(journalPath(ffHome, ffWid));
+		await ffJournal1.append("wf-created", { rid: "rffn1", origin: "main:s1", cwd: ffRepo, revision: 1 });
+		await ffJournal1.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpffn1" });
+		await ffJournal1.append("fenced", { exec: ffOrphan, orphan: true });
+		await ffJournal1.append("stop-intent", { call: ffCall });
+		await ffJournal1.append("exec", { call: ffCall, exec: ffExec2 });
+		await ffJournal1.append("fenced", { exec: ffExec2 });
+		// Simulate crash right after `fence-failed` commits and BEFORE `attention` is written: journal ends at `fence-failed`.
+		await ffJournal1.append("fence-failed", { exec: ffOrphan, error: "Fence timeout: re-fence crashed before attention" });
+		const failSeq = ffJournal1.entries().at(-1).seq;
+		assert.equal(ffJournal1.entries().at(-1).type, "fence-failed");
+		assert.equal(ffJournal1.entries().some((e) => e.type === "attention" && e.item?.id === `fence:${ffOrphan}`), false);
+		await ffJournal1.close();
+		await ffOrch1.close();
+
+		// Startup #2: fresh journals, ZERO holds, ZERO attention items, old `fenced` exists before `fence-failed`.
+		const ffOrch2 = await openJournal(orchLedger(ffHome));
+		const ffJournal2 = await openJournal(journalPath(ffHome, ffWid));
+		let allowRetry1;
+		const waitRetry1 = new Promise((r) => { allowRetry1 = r; });
+		let allowRetry2;
+		const waitRetry2 = new Promise((r) => { allowRetry2 = r; });
+		let retryScans = 0;
+		let retryAttempts = 0;
+		let retryFail = true;
+		const ffExec = createExecutor(
+			{ home: ffHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: ffOrch2 },
+			{
+				containment: {
+					async scan(targets) {
+						if (!targets.has(ffOrphan)) return new Map();
+						retryScans++;
+						const idx = retryScans;
+						if (idx === 1) await waitRetry1;
+						else await waitRetry2;
+						return new Map([[ffOrphan, [{ pid: 9111, ppid: 1, start: "639000000000000002" }]]]);
+					},
+					async fence(execId) {
+						if (execId === ffOrphan) {
+							retryAttempts++;
+							if (retryFail) throw new Error("Fence timeout: still alive after restart");
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(async () => {
+			allowRetry1?.();
+			allowRetry2?.();
+			await ffExec.shutdown();
+		});
+		await ffExec.recover(ffWid, ffJournal2, { batch: true });
+		await ffExec.finishRecovery();
+
+		// Immediately after recovery (before sweep retries #1.1): must NOT seal or release writer lock!
+		assert.equal(ffJournal2.entries().some((e) => e.type === "sealed" && e.call === ffCall), false, "restart ending at fence-failed without attention must NOT seal stopped");
+		assert.equal(foldLedger(emptyLedger(), ffOrch2.entries()).writers.get(ffRepo)?.call, ffCall, "writer lock must stay held on restart ending at fence-failed without attention");
+		await ffExec.stop({ wid: ffWid, callId: ffCall });
+		assert.equal(ffJournal2.entries().some((e) => e.type === "sealed" && e.call === ffCall), false, "explicit stop() must also respect durable fence-failed without attention");
+		assert.equal(foldLedger(emptyLedger(), ffOrch2.entries()).writers.get(ffRepo)?.call, ffCall);
+
+		// Sweep #1 after restart: retries #1.1 and fails again -> call stays unsealed and writer lock stays held.
+		allowRetry1();
+		await waitUntil(() => retryAttempts >= 1, 3000, 15, "restart sweep #1 to retry failed re-fence");
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(ffJournal2.entries().some((e) => e.type === "sealed" && e.call === ffCall), false);
+		assert.equal(foldLedger(emptyLedger(), ffOrch2.entries()).writers.get(ffRepo)?.call, ffCall);
+
+		// Sweep #2 after restart: #1.1 succeeds -> appends newer durable `fenced` record, seals `stopped`, releases writer lock.
+		retryFail = false;
+		allowRetry2();
+		await waitUntil(
+			() => ffJournal2.entries().some((e) => e.type === "sealed" && e.call === ffCall && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), ffOrch2.entries()).writers.has(ffRepo),
+			3000,
+			15,
+			"successful re-fence after restart to commit newer fenced record, seal stopped, and release writer lock",
+		);
+		assert.ok(
+			ffJournal2.entries().some((e) => e.type === "fenced" && e.exec === ffOrphan && e.seq > failSeq),
+			"must append a newer durable fenced record after fence-failed",
+		);
+		assert.equal(foldLedger(emptyLedger(), ffOrch2.entries()).writers.has(ffRepo), false);
+
+		await ffExec.shutdown();
+		await ffJournal2.close();
+		await ffOrch2.close();
+	}
+
+	// Subcase B (P1 regression): journaled execution `#1.1` previously fenced, then re-fence writes `fence-failed`
+	// and process dies before `attention`. Restart's `recover()` MUST retry `#1.1` (not skip via old `fenced`),
+	// keep unsealed + writer held while failing, and settle once a sweep succeeds and writes a newer `fenced` record.
+	{
+		const ffjHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-restart-journaled-ff-"));
+		t.after(() => rm(ffjHome, { recursive: true, force: true }));
+		const ffjRepo = join(ffjHome, "repo");
+		await mkdir(ffjRepo, { recursive: true });
+		const ffjWid = "01MA6FFJ000000000000000001";
+		const ffjCall = `${ffjWid}@1/k@1`;
+		const ffjExecId = `${ffjCall}#1.1`;
+
+		const ffjOrch1 = await openJournal(orchLedger(ffjHome));
+		await ffjOrch1.append("created", { rid: "rffj1", wid: ffjWid, origin: "main:s1" });
+		await ffjOrch1.append("writer-hold", { root: ffjRepo, call: ffjCall });
+		const ffjJournal1 = await openJournal(journalPath(ffjHome, ffjWid));
+		await ffjJournal1.append("wf-created", { rid: "rffj1", origin: "main:s1", cwd: ffjRepo, revision: 1 });
+		await ffjJournal1.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpffj1" });
+		await ffjJournal1.append("exec", { call: ffjCall, exec: ffjExecId });
+		await ffjJournal1.append("fenced", { exec: ffjExecId });
+		await ffjJournal1.append("stop-intent", { call: ffjCall });
+		await ffjJournal1.append("fence-failed", { exec: ffjExecId, error: "Fence timeout: journaled re-fence crashed before attention" });
+		const ffjFailSeq = ffjJournal1.entries().at(-1).seq;
+		await ffjJournal1.close();
+		await ffjOrch1.close();
+
+		const ffjOrch2 = await openJournal(orchLedger(ffjHome));
+		const ffjJournal2 = await openJournal(journalPath(ffjHome, ffjWid));
+		let ffjFenceAttempts = 0;
+		let ffjFail = true;
+		let allowFfjSweep;
+		const waitFfjSweep = new Promise((r) => { allowFfjSweep = r; });
+		const ffjExec = createExecutor(
+			{ home: ffjHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: ffjOrch2 },
+			{
+				containment: {
+					async scan(targets) {
+						if (!targets.has(ffjExecId)) return new Map();
+						await waitFfjSweep;
+						return new Map([[ffjExecId, [{ pid: 9112, ppid: 1, start: "639000000000000003" }]]]);
+					},
+					async fence(execId) {
+						if (execId === ffjExecId) {
+							ffjFenceAttempts++;
+							if (ffjFail) throw new Error("Fence timeout: journaled exec still stuck");
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(async () => {
+			allowFfjSweep?.();
+			await ffjExec.shutdown();
+		});
+		await ffjExec.recover(ffjWid, ffjJournal2, { batch: true });
+		await ffjExec.finishRecovery();
+
+		assert.equal(ffjFenceAttempts, 1, "recover() must retry journaled exec with unresolved fence-failed instead of trusting old fenced");
+		assert.equal(ffjJournal2.entries().some((e) => e.type === "sealed" && e.call === ffjCall), false);
+		assert.equal(foldLedger(emptyLedger(), ffjOrch2.entries()).writers.get(ffjRepo)?.call, ffjCall);
+
+		ffjFail = false;
+		allowFfjSweep();
+		await waitUntil(
+			() => ffjJournal2.entries().some((e) => e.type === "sealed" && e.call === ffjCall && e.result?.status === "stopped") &&
+				!foldLedger(emptyLedger(), ffjOrch2.entries()).writers.has(ffjRepo),
+			3000,
+			15,
+			"journaled re-fence retry to commit newer fenced record, seal stopped, and release writer lock",
+		);
+		assert.ok(ffjJournal2.entries().some((e) => e.type === "fenced" && e.exec === ffjExecId && e.seq > ffjFailSeq));
+		assert.equal(ffjJournal2.entries().filter((e) => e.type === "exec" && e.call === ffjCall).length, 1, "must seal existing journaled exec without allocating a spare epoch");
+
+		await ffjExec.shutdown();
+		await ffjJournal2.close();
+		await ffjOrch2.close();
+	}
+
+	// Case G8 (P1 regression): restart gap for a JOURNALED execution when an ordinary sweep fences it, releases its
+	// last slot hold, and dies before settlement. On restart there is a matching `exec` + `fenced`, zero remaining holds,
+	// zero unresolved failures, and no live process: recovery MUST rebuild settlement candidates from durable `stop-intent`
+	// for journaled executions as well as ledger-only orphans, seal `stopped`, and release the writer lock.
+	{
+		const jGapHome = await mkdtemp(join(tmpdir(), "vertebral-dsa182-restart-journaled-stop-"));
+		t.after(() => rm(jGapHome, { recursive: true, force: true }));
+		const jGapRepo = join(jGapHome, "repo");
+		await mkdir(jGapRepo, { recursive: true });
+		const jgWid = "01MA6JGP000000000000000001";
+		const jgCall = `${jgWid}@1/k@1`;
+		const jgExecId = `${jgCall}#1.1`;
+
+		const jgOrch1 = await openJournal(orchLedger(jGapHome));
+		await jgOrch1.append("created", { rid: "rjgp1", wid: jgWid, origin: "main:s1" });
+		await jgOrch1.append("hold", { pool: "memory", slot: 0, exec: jgExecId });
+		await jgOrch1.append("writer-hold", { root: jGapRepo, call: jgCall });
+		const jgJournal1 = await openJournal(journalPath(jGapHome, jgWid));
+		await jgJournal1.append("wf-created", { rid: "rjgp1", origin: "main:s1", cwd: jGapRepo, revision: 1 });
+		await jgJournal1.append("call", { pos: 0, key: "k", gen: 1, spec: { agent: "a", task: "t", writer: true }, fingerprint: "fpjgp1" });
+		await jgJournal1.append("exec", { call: jgCall, exec: jgExecId });
+		await jgJournal1.append("stop-intent", { call: jgCall });
+
+		// Startup #1: recover() fails first fence on jgExecId; ordinary sweep fences jgExecId and releases its last slot hold,
+		// then dies right before sealing `stopped`.
+		let jgRecoverFailed = false;
+		let allowJgSweep;
+		const waitJgSweep = new Promise((r) => { allowJgSweep = r; });
+		let sealEntered;
+		const sealPaused = new Promise((r) => { sealEntered = r; });
+		let allowSealCheck;
+		const waitSealCheck = new Promise((r) => { allowSealCheck = r; });
+		const origJgAppend = jgJournal1.append.bind(jgJournal1);
+		jgJournal1.append = async (type, payload) => {
+			if (type === "sealed" && payload?.call === jgCall) {
+				sealEntered();
+				await waitSealCheck;
+				throw Object.assign(new Error("simulated crash before journaled seal"), { name: "ExecutorShutdown" });
+			}
+			return origJgAppend(type, payload);
+		};
+		const jgExec1 = createExecutor(
+			{ home: jGapHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: jgOrch1 },
+			{
+				containment: {
+					async scan(targets) {
+						if (!targets.has(jgExecId)) return new Map();
+						await waitJgSweep;
+						return new Map();
+					},
+					async fence(execId) {
+						if (execId === jgExecId && !jgRecoverFailed) {
+							jgRecoverFailed = true;
+							throw new Error("Fence timeout: initial recovery fence");
+						}
+					},
+				},
+				sweepMs: 25,
+			},
+		);
+		t.after(async () => {
+			allowJgSweep?.();
+			allowSealCheck?.();
+			await jgExec1.shutdown();
+		});
+		await jgExec1.recover(jgWid, jgJournal1, { batch: true });
+		await jgExec1.finishRecovery();
+
+		allowJgSweep();
+		await sealPaused;
+		// Shut down Startup #1 right after the ordinary sweep fenced jgExecId and released its last hold, before sealing.
+		const jgShut1 = jgExec1.shutdown();
+		allowSealCheck();
+		await jgShut1;
+		await jgJournal1.close();
+		await jgOrch1.close();
+
+		// Startup #2: fresh journals from disk -> journaled `exec` + `fenced` (no `orphan: true`), ZERO holds, ZERO unresolved failures,
+		// ZERO live processes, unsealed call, writer lock still held.
+		const jgOrch2 = await openJournal(orchLedger(jGapHome));
+		const jgJournal2 = await openJournal(journalPath(jGapHome, jgWid));
+		assert.ok(jgJournal2.entries().some((e) => e.type === "exec" && e.exec === jgExecId));
+		assert.ok(jgJournal2.entries().some((e) => e.type === "fenced" && e.exec === jgExecId && !e.orphan));
+		assert.equal(holdings(foldLedger(emptyLedger(), jgOrch2.entries())).filter((h) => h.exec === jgExecId).length, 0, "zero holds remain at startup #2");
+		assert.equal(jgJournal2.entries().some((e) => e.type === "sealed" && e.call === jgCall), false, "call is unsealed at startup #2");
+		assert.equal(foldLedger(emptyLedger(), jgOrch2.entries()).writers.get(jGapRepo)?.call, jgCall, "writer lock is still held at startup #2");
+
+		const jgExec2 = createExecutor(
+			{ home: jGapHome, config: { providers: { codex: { slots: 2 } }, writerLock: "queue" }, orch: jgOrch2 },
+			{
+				containment: {
+					async scan() { return new Map(); },
+					async fence() {},
+				},
+				sweepMs: 60_000,
+			},
+		);
+		t.after(() => jgExec2.shutdown());
+		await jgExec2.recover(jgWid, jgJournal2, { batch: true });
+		await jgExec2.finishRecovery();
+
+		assert.equal(
+			jgJournal2.entries().find((e) => e.type === "sealed" && e.call === jgCall)?.result?.status,
+			"stopped",
+			"startup #2 must rebuild settlement candidates from durable stop-intent for journaled executions and seal stopped",
+		);
+		assert.equal(jgJournal2.entries().filter((e) => e.type === "exec" && e.call === jgCall).length, 1, "must seal existing journaled exec #1.1 without allocating a spare epoch");
+		assert.equal(foldLedger(emptyLedger(), jgOrch2.entries()).writers.has(jGapRepo), false, "startup #2 must release writer lock after sealing stopped");
+
+		await jgExec2.shutdown();
+		await jgJournal2.close();
+		await jgOrch2.close();
 	}
 
 	await wfJournal.close();

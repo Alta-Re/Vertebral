@@ -1,8 +1,8 @@
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index a591305..6817c1f 100644
+index a591305..1cec9f3 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
-@@ -337,17 +337,211 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -337,17 +337,227 @@ export default function createExecutor(ledgers, options = {}) {
      let queue = Promise.resolve(), closed = false, shuttingDown;
      let suspending;
      let sweeping;
@@ -11,12 +11,13 @@ index a591305..6817c1f 100644
      const failing = new Set();
 +    // Orphaned holds (with or without an open workflow journal) whose fence failed and must be retried independently.
 +    const orphanFailing = new Map();
++    const execCallOf = (exec) => callOf(exec.startsWith("command:") ? exec.slice(8) : exec);
 +    const callFailingFence = (callId) => {
 +        for (const id of failing)
-+            if (callOf(id) === callId)
++            if (!id.startsWith("gate:") && execCallOf(id) === callId)
 +                return id;
 +        for (const id of orphanFailing.keys())
-+            if (callOf(id) === callId)
++            if (!id.startsWith("gate:") && execCallOf(id) === callId)
 +                return id;
 +        return undefined;
 +    };
@@ -59,35 +60,50 @@ index a591305..6817c1f 100644
      /** The sweep state of settled journals not decoded (recover with `settled`). */
      const seeds = new WeakMap();
 +    const settlingStopped = new Map();
-+    /** Whether `call` has an unresolved durable `fence:<exec>` attention item (e.g. a re-fence failure surviving restart). */
-+    function hasOpenFenceAttention(entries, call) {
-+        const resolved = new Set(entries.filter(e => e.type === JT.attentionResolved).map(e => `${e.id}\n${e.rev}`));
-+        for (const e of entries) {
-+            if (!isEntry(e, JT.attention) || typeof e.item?.id !== "string" || !e.item.id.startsWith("fence:"))
-+                continue;
-+            if (resolved.has(`${e.item.id}\n${e.item.rev}`))
-+                continue;
-+            const id = e.item.id.slice(6);
-+            if (id.startsWith("gate:"))
-+                continue;
-+            const execCall = callOf(id.startsWith("command:") ? id.slice(8) : id);
-+            if (execCall === call)
++    /** Whether `exec` has a durable `fence-failed` record not superseded by a later durable `fenced` (or `gate`) record. */
++    function hasUnresolvedFenceFailure(entries, exec) {
++        for (let i = entries.length - 1; i >= 0; i--) {
++            const e = entries[i];
++            if (e.type === JT.fenced && e.exec === exec)
++                return false;
++            if (e.type === "gate" && e.id === exec)
++                return false;
++            if (e.type === "fence-failed" && e.exec === exec)
 +                return true;
 +        }
 +        return false;
 +    }
-+    /** Whether `call` still has an outstanding ledger-only/non-current hold, unfenced non-current/quarantined execution, or open fence attention. */
++    /** Whether `call` has any execution with an unresolved durable `fence-failed` (no later durable `fenced` record). */
++    function hasUnresolvedCallFenceFailure(entries, call) {
++        const resolved = new Set();
++        for (let i = entries.length - 1; i >= 0; i--) {
++            const e = entries[i];
++            if (typeof e.exec !== "string")
++                continue;
++            const id = e.exec;
++            if (id.startsWith("gate:"))
++                continue;
++            if (e.type === JT.fenced) {
++                resolved.add(id);
++                continue;
++            }
++            if (e.type === "fence-failed" && !resolved.has(id) && execCallOf(id) === call)
++                return true;
++        }
++        return false;
++    }
++    /** Whether `call` still has an outstanding ledger-only/non-current hold, unfenced non-current/quarantined execution, or unresolved durable fence failure. */
 +    function hasUnsettledExecForCall(journal, call) {
 +        const cur = current(journal, call);
 +        for (const h of holdings()) {
 +            const exec = String(h.exec);
-+            if (callOf(exec) !== call)
++            if (exec.startsWith("gate:") || execCallOf(exec) !== call)
 +                continue;
 +            if (!has(journal, JT.exec, exec) || exec !== cur)
 +                return true;
 +        }
 +        const entries = journal.entries();
-+        if (hasOpenFenceAttention(entries, call))
++        if (hasUnresolvedCallFenceFailure(entries, call))
 +            return true;
 +        const fenced = new Set(entries.filter(e => e.type === JT.fenced).map(e => String(e.exec)));
 +        for (const e of entries) {
@@ -117,7 +133,7 @@ index a591305..6817c1f 100644
 +                !sealed(journal, call) && !retiredCall(journal, call) && entriesFor(journal, call).some(e => e.type === "stop-intent")) {
 +                if (entriesFor(journal, call).some(e => e.type === COMMAND_INTENT)) {
 +                    const intent = entriesFor(journal, call).findLast(e => e.type === COMMAND_INTENT), id = String(intent.id);
-+                    if (!has(journal, JT.fenced, id))
++                    if (!has(journal, JT.fenced, id) || hasUnresolvedFenceFailure(journal.entries(), id))
 +                        await endCommand(id, commandKnown(entriesFor(journal, call).findLast(e => e.type === COMMAND_STARTED && e.id === id)));
 +                    const { wid, key, gen } = address(call);
 +                    await sealCommand(journal, { wid, key, gen, callId: call, spec: {} }, id, { status: "stopped" }, join(callDir(home, wid, key, gen), commandDirName(Number(intent.n)))).catch(error => { if (error?.name !== "ExecutorShutdown")
@@ -132,7 +148,7 @@ index a591305..6817c1f 100644
 +                        const existing = current(journal, call);
 +                        if (existing)
 +                            return existing;
-+                        const hasFencedOrphan = journal.entries().some(e => e.type === JT.fenced && typeof e.exec === "string" && callOf(e.exec) === call);
++                        const hasFencedOrphan = journal.entries().some(e => e.type === JT.fenced && typeof e.exec === "string" && !e.exec.startsWith("gate:") && execCallOf(e.exec) === call);
 +                        if (!hasFencedOrphan)
 +                            return undefined;
 +                        const next = `${call}#1.${nextExecEpoch(journal, call)}`;
@@ -179,8 +195,8 @@ index a591305..6817c1f 100644
 +                        await serial(async () => {
 +                            if (j.closed)
 +                                return;
-+                            if (!has(j, JT.fenced, exec))
-+                                await j.append(JT.fenced, { exec, orphan: true });
++                            if (!has(j, JT.fenced, exec) || hasUnresolvedFenceFailure(j.entries(), exec))
++                                await j.append(JT.fenced, has(j, JT.exec, exec) ? { exec } : { exec, orphan: true });
 +                            await resolveFenceAttention(j, exec);
 +                        });
 +                    }
@@ -214,7 +230,7 @@ index a591305..6817c1f 100644
      };
      const sweepTimer = setInterval(sweep, options.sweepMs ?? 30000);
      sweepTimer.unref();
-@@ -356,7 +550,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -356,7 +566,7 @@ export default function createExecutor(ledgers, options = {}) {
      // per fence failure that did not come from a sweep, so a probe that keeps failing is retried at the interval, as before.
      let sweepSoon;
      const sweepNow = () => {
@@ -223,7 +239,7 @@ index a591305..6817c1f 100644
              return;
          sweepSoon = setTimeout(() => { sweepSoon = undefined; if (!closed)
              sweep(); }, 0);
-@@ -390,6 +584,153 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -390,6 +600,151 @@ export default function createExecutor(ledgers, options = {}) {
              await orch.append("release", { pool: h.pool, slot: h.slot, exec }); });
          wake();
      }
@@ -271,7 +287,7 @@ index a591305..6817c1f 100644
 +        const heldExecs = [...new Set(holdings().map(e => String(e.exec)))];
 +        const settleCandidates = new Map();
 +        for (const exec of heldExecs) {
-+            const call = callOf(exec);
++            const call = execCallOf(exec);
 +            const wid = callWid(call);
 +            if (!wid || (onlyWid !== undefined && wid !== onlyWid))
 +                continue;
@@ -280,7 +296,7 @@ index a591305..6817c1f 100644
 +            if (!isPruned && !journal)
 +                continue;
 +            if (journal && journal.loaded !== false && has(journal, "quarantine-exec", exec)) {
-+                if (has(journal, JT.fenced, exec)) {
++                if (has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec)) {
 +                    await release(exec);
 +                    await releaseQuarantinedWriter(journal, call);
 +                }
@@ -291,11 +307,11 @@ index a591305..6817c1f 100644
 +                if (journal.loaded === false)
 +                    orphan = true;
 +                else
-+                    orphan = !has(journal, JT.exec, exec) || has(journal, JT.fenced, exec) || Boolean(sealed(journal, call));
++                    orphan = !has(journal, JT.exec, exec) || (has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec)) || Boolean(sealed(journal, call));
 +            }
 +            if (!orphan)
 +                continue;
-+            if (journal && journal.loaded !== false && has(journal, JT.fenced, exec)) {
++            if (journal && journal.loaded !== false && has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec)) {
 +                await release(exec);
 +                if (!journal.closed && !active.has(call))
 +                    settleCandidates.set(call, journal);
@@ -327,8 +343,8 @@ index a591305..6817c1f 100644
 +                    await serial(async () => {
 +                        if (openJournal.closed)
 +                            return;
-+                        if (!has(openJournal, JT.fenced, exec))
-+                            await openJournal.append(JT.fenced, { exec, orphan: true });
++                        if (!has(openJournal, JT.fenced, exec) || hasUnresolvedFenceFailure(openJournal.entries(), exec))
++                            await openJournal.append(JT.fenced, has(openJournal, JT.exec, exec) ? { exec } : { exec, orphan: true });
 +                        await resolveFenceAttention(openJournal, exec);
 +                    });
 +                }
@@ -341,32 +357,30 @@ index a591305..6817c1f 100644
 +        }
 +        if (closed)
 +            return;
-+        // Rebuild settlement candidates from durable `stop-intent` and orphan `fenced` records on recovered open journals
-+        // even when no holds remain (e.g. crash after releasing a call's last orphan slot before draining `settleCandidates`).
++        // Rebuild settlement candidates from durable `stop-intent` (for both journaled executions and ledger-only orphans)
++        // and from sealed/retired calls still holding a writer lock on recovered open journals, even when no holds remain.
 +        const targetJournals = onlyWid !== undefined
 +            ? (journals.has(onlyWid) ? [[onlyWid, journals.get(onlyWid)]] : [])
 +            : [...journals.entries()];
++        const writerCalls = new Set([...folded().writers.values()].map(w => String(w.call)));
 +        for (const [wid, journal] of targetJournals) {
 +            if (!journal || journal.closed || journal.loaded === false)
 +                continue;
 +            const entries = journal.entries();
-+            const orphanFencedCalls = new Set();
++            const candidateCalls = new Set();
 +            for (const e of entries) {
-+                if (e.type !== JT.fenced || typeof e.exec !== "string")
-+                    continue;
-+                if (!e.orphan && (has(journal, JT.exec, e.exec) || has(journal, "quarantine-exec", e.exec) || e.exec.startsWith("command:")))
-+                    continue;
-+                const call = callOf(e.exec.startsWith("command:") ? e.exec.slice(8) : e.exec);
-+                if (callWid(call) === wid)
-+                    orphanFencedCalls.add(call);
++                if (e.type === "stop-intent" && typeof e.call === "string" && callWid(e.call) === wid)
++                    candidateCalls.add(e.call);
++                else if ((e.type === JT.sealed || e.type === "retired") && typeof e.call === "string" && callWid(e.call) === wid && writerCalls.has(e.call))
++                    candidateCalls.add(e.call);
 +            }
-+            if (!orphanFencedCalls.size)
-+                continue;
-+            for (const call of orphanFencedCalls) {
++            for (const call of candidateCalls) {
 +                if (active.has(call))
 +                    continue;
-+                if (entriesFor(journal, call).some(e => e.type === "stop-intent") || sealed(journal, call) || retiredCall(journal, call))
-+                    settleCandidates.set(call, journal);
++                const cmdIntent = entriesFor(journal, call).findLast(e => e.type === COMMAND_INTENT);
++                if (cmdIntent && !sealed(journal, call) && !retiredCall(journal, call) && !has(journal, JT.fenced, String(cmdIntent.id)))
++                    continue;
++                settleCandidates.set(call, journal);
 +            }
 +        }
 +        for (const [call, journal] of settleCandidates) {
@@ -377,7 +391,52 @@ index a591305..6817c1f 100644
      function commandAttemptKnown(exec) {
          const match = /^command:(.+)#(\d+)$/.exec(exec);
          if (!match)
-@@ -508,20 +849,19 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -419,7 +774,7 @@ export default function createExecutor(ledgers, options = {}) {
+      *  unsealed and without a new execution, until a sweep proves retirement (suspend/shutdown still interrupt it). */
+     async function fence(journal, exec, opts = {}) {
+         opts.child?.stdin.end();
+-        if (has(journal, JT.fenced, exec))
++        if (has(journal, JT.fenced, exec) && !hasUnresolvedFenceFailure(journal.entries(), exec))
+             return true;
+         if (!failing.has(exec)) {
+             let retired = false;
+@@ -431,7 +786,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 retired = true;
+             }
+             catch (error) {
+-                await fenceFailed(journal, exec, opts.call ?? callOf(exec), error);
++                await fenceFailed(journal, exec, opts.call ?? execCallOf(exec), error);
+             }
+             if (retired) {
+                 await fenceSucceeded(journal, exec);
+@@ -446,7 +801,7 @@ export default function createExecutor(ledgers, options = {}) {
+     async function fenceSucceeded(journal, exec) {
+         failing.delete(exec);
+         await serial(async () => {
+-            if (!has(journal, JT.fenced, exec))
++            if (!has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec))
+                 await journal.append(JT.fenced, { exec });
+             await resolveFenceAttention(journal, exec);
+         });
+@@ -467,7 +822,7 @@ export default function createExecutor(ledgers, options = {}) {
+         for (const fn of a.onPark)
+             fn();
+         try {
+-            while (!has(journal, JT.fenced, exec)) {
++            while (!has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec)) {
+                 if (closed || a.suspended)
+                     throw shutdownError();
+                 await new Promise(resolve => { const timer = setTimeout(resolve, config.k?.trackerMs ?? 1000); a.wake = () => { clearTimeout(timer); resolve(); }; });
+@@ -490,7 +845,7 @@ export default function createExecutor(ledgers, options = {}) {
+     /** P23, F1: A sweep proved an exec retired: commit the fence, free its slots and resume or settle its call. */
+     async function releaseQuarantinedWriter(journal, call) {
+         const own = entriesOf(journal, "quarantine-exec").filter(e => String(e.call) === call);
+-        if (!own.length || !own.every(e => has(journal, JT.fenced, String(e.exec))))
++        if (!own.length || !own.every(e => has(journal, JT.fenced, String(e.exec)) && !hasUnresolvedFenceFailure(journal.entries(), String(e.exec))))
+             return;
+         const writers = [...folded().writers.entries()].filter(([, owner]) => owner.call === call);
+         if (!writers.length)
+@@ -508,20 +863,19 @@ export default function createExecutor(ledgers, options = {}) {
              return;
          }
          await fenceSucceeded(journal, exec);
@@ -405,19 +464,37 @@ index a591305..6817c1f 100644
      }
      // E4: a malformed native session line is skipped exactly like pi does, and recorded once per line.
      const corruptions = new Set();
-@@ -848,7 +1188,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -601,7 +955,7 @@ export default function createExecutor(ledgers, options = {}) {
+     async function finishCalls(journal, calls) {
+         for (const call of calls) {
+             // F1: an execution whose fence failed is fenced again by every start (and the sweep) until it is: no receipt yet.
+-            let clean = entriesFor(journal, call).every(e => e.type !== JT.exec || has(journal, JT.fenced, String(e.exec)));
++            let clean = entriesFor(journal, call).every(e => e.type !== JT.exec || (has(journal, JT.fenced, String(e.exec)) && !hasUnresolvedFenceFailure(journal.entries(), String(e.exec))));
+             if (clean && sealed(journal, call))
+                 await collectSealed(call).catch(error => { clean = false; console.error(`durable-subagents: inbox cleanup of ${call} failed: ${String(error)}`); });
+             if (clean)
+@@ -776,7 +1130,7 @@ export default function createExecutor(ledgers, options = {}) {
+                 return old;
+             if (!seal({ sealed: false, exec: current(journal, call) ?? "" }, { exec }))
+                 throw new Error(`Stale seal: ${exec}`);
+-            if (!has(journal, JT.fenced, exec))
++            if (!has(journal, JT.fenced, exec) || hasUnresolvedFenceFailure(journal.entries(), exec))
+                 throw new Error(`Unfenced seal: ${exec}`);
+             if (closed || active.get(call)?.suspended || journal.entries().some(e => e.type === "retired" && e.call === call))
+                 throw shutdownError();
+@@ -848,7 +1202,11 @@ export default function createExecutor(ledgers, options = {}) {
      }
      /** Whether every execution of `call` was fenced: until then its processes may still write. */
      function writerFenced(entries, call) {
-+        if (callFailingFence(call) || hasOpenFenceAttention(entries, call))
++        if (callFailingFence(call) || hasUnresolvedCallFenceFailure(entries, call))
 +            return false;
          const fenced = new Set(entries.filter(e => e.type === JT.fenced).map(e => String(e.exec)));
-+        if (holdings().some(h => callOf(String(h.exec)) === call && !fenced.has(String(h.exec))))
++        if (holdings().some(h => !String(h.exec).startsWith("gate:") && execCallOf(String(h.exec)) === call && !fenced.has(String(h.exec))))
 +            return false;
          return entries.every(e => (e.type !== JT.exec || callOf(String(e.exec)) !== call || fenced.has(String(e.exec))) &&
              (e.type !== "quarantine-exec" || String(e.call) !== call || fenced.has(String(e.exec))));
      }
-@@ -857,6 +1201,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -857,6 +1215,8 @@ export default function createExecutor(ledgers, options = {}) {
      function writerEnded(call) {
          if (active.has(call))
              return false;
@@ -426,16 +503,16 @@ index a591305..6817c1f 100644
          const { wid } = address(call), rev = Number(/^.*@(\d+)\//.exec(call)?.[1]);
          const journal = journals.get(wid);
          let entries;
-@@ -869,7 +1215,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -869,7 +1229,7 @@ export default function createExecutor(ledgers, options = {}) {
              throw error;
          }
          if (!entries.length)
 -            return true;
-+            return !holdings().some(h => callOf(String(h.exec)) === call);
++            return !holdings().some(h => !String(h.exec).startsWith("gate:") && execCallOf(String(h.exec)) === call);
          if (!writerFenced(entries, call))
              return false;
          const revised = entries.findLastIndex(e => e.type === "revised");
-@@ -945,13 +1291,13 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -945,13 +1305,13 @@ export default function createExecutor(ledgers, options = {}) {
      }
      const widOf = (exec) => exec.slice(0, exec.indexOf("@"));
      /** Whether `origin` has reached `maxWipPerOrigin` concurrently running (memory-holding) agent executions. */
@@ -451,7 +528,7 @@ index a591305..6817c1f 100644
                  held++;
          return held >= limit;
      }
-@@ -1026,10 +1372,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1026,10 +1386,12 @@ export default function createExecutor(ledgers, options = {}) {
          const t = a.ticket;
          /** Local pool/slot admission (byte-for-byte identical to 1.7.0 when router, maxRunning & maxWipPerOrigin are absent). Called serially. */
          const admitLocal = async (blocked, tried) => {
@@ -466,7 +543,7 @@ index a591305..6817c1f 100644
                  return;
              const decision = await decide(), pool = decision.pool;
              let models = decision.candidates;
-@@ -1068,8 +1416,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1068,8 +1430,10 @@ export default function createExecutor(ledgers, options = {}) {
                  // The model's own slots on its provider (when `providers.<p>.models[id]` exists) must have room too.
                  const mpool = provider !== undefined ? modelPool(provider, model.id) : "", mlimit = modelLimit(settings().providers, provider, model.id);
                  const mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -479,7 +556,7 @@ index a591305..6817c1f 100644
                  if (providerFull || modelFull) {
                      if (provider) {
                          if (providerFull)
-@@ -1095,22 +1445,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1095,22 +1459,11 @@ export default function createExecutor(ledgers, options = {}) {
                  }
                  if (!admitted)
                      return;
@@ -506,7 +583,7 @@ index a591305..6817c1f 100644
                      // After its next try, the first call admitted to a used-up provider is its probe: its first request
                      // either goes through (the provider is available again) or is refused, which uses no quota.
                      if (probe)
-@@ -1192,6 +1531,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1192,6 +1545,8 @@ export default function createExecutor(ledgers, options = {}) {
              const phase1 = await serial(async () => {
                  if (interrupted(a) || await workflowReached(t))
                      return { kind: "stop" };
@@ -515,7 +592,7 @@ index a591305..6817c1f 100644
                  if (writer && !await writerAdmit(a, writer))
                      return { kind: "wait" };
                  const routerCfg = settings().router;
-@@ -1221,7 +1562,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1221,7 +1576,7 @@ export default function createExecutor(ledgers, options = {}) {
                      routerRetry = undefined;
                  }
                  const maxRunning = settings().maxRunning;
@@ -524,7 +601,7 @@ index a591305..6817c1f 100644
                      mine.blockedOn = new Set();
                      mine.tried = new Map();
                      mine.at = Date.now();
-@@ -1302,12 +1643,14 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1302,12 +1657,14 @@ export default function createExecutor(ledgers, options = {}) {
                      }
                      // route.action === "proceed"
                      try {
@@ -541,7 +618,7 @@ index a591305..6817c1f 100644
                              return { kind: "wait" };
                          const model = route.model, provider = model.provider;
                          const holdSlots = liveRouterCfg.holdProviderSlots === true;
-@@ -1334,8 +1677,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1334,8 +1691,10 @@ export default function createExecutor(ledgers, options = {}) {
                              mpool = modelPool(provider, model.id);
                              mlimit = modelLimit(settings().providers, provider, model.id);
                              mholders = mlimit === undefined ? [] : holdings().filter(e => e.pool === mpool);
@@ -554,7 +631,7 @@ index a591305..6817c1f 100644
                              if (providerFull || modelFull) {
                                  if (providerFull)
                                      blocked.add(provider);
-@@ -1358,22 +1703,11 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -1358,22 +1717,11 @@ export default function createExecutor(ledgers, options = {}) {
                          }
                          if (!admitted)
                              return { kind: "wait" };
@@ -581,7 +658,7 @@ index a591305..6817c1f 100644
                              if (probe)
                                  await orch.append("provider-probe", { provider, exec });
                          }
-@@ -2061,6 +2395,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2061,6 +2409,7 @@ export default function createExecutor(ledgers, options = {}) {
       *  attempt of a `rerun: true` call starts once more, only after a scan found none of its processes. A start (the
       *  first attempt or the rerun) waits while the workflow is held: the run ends and the engine runs it after resume. */
      async function executeCommand(a) {
@@ -589,7 +666,7 @@ index a591305..6817c1f 100644
          const t = a.ticket, journal = t.journal, call = t.callId;
          const own = () => entriesFor(journal, call);
          const dirOf = (n) => join(callDir(home, t.wid, t.key, t.gen), commandDirName(n));
-@@ -2336,10 +2671,21 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2336,10 +2685,21 @@ export default function createExecutor(ledgers, options = {}) {
              await effects.afterSeal(t, result);
              return result;
          }
@@ -612,7 +689,7 @@ index a591305..6817c1f 100644
              if (!current(journal, t.callId))
                  await serial(() => journal.append(JT.exec, { call: t.callId, exec }));
              await fence(journal, exec, { park: a });
-@@ -2408,11 +2754,12 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2408,11 +2768,12 @@ export default function createExecutor(ledgers, options = {}) {
                  unprepared = String(error);
              }
          if (unprepared !== undefined) {
@@ -627,7 +704,7 @@ index a591305..6817c1f 100644
          }
          for (;;) {
              const old = sealed(journal, t.callId);
-@@ -2598,8 +2945,10 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -2598,8 +2959,10 @@ export default function createExecutor(ledgers, options = {}) {
                      await release(exec);
                  }
              }
@@ -639,7 +716,7 @@ index a591305..6817c1f 100644
              exec = `${t.callId}#1.${epoch}`;
              await serial(() => journal.append(JT.exec, { exec, call: t.callId }));
              if (interrupted(a)) {
-@@ -3162,6 +3511,20 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3162,6 +3525,23 @@ export default function createExecutor(ledgers, options = {}) {
              for (const a of active.values())
                  if (a.ticket.wid === target.wid && (!target.callId || a.ticket.callId === target.callId))
                      calls.add(a.ticket.callId);
@@ -647,20 +724,23 @@ index a591305..6817c1f 100644
 +                if (info?.call && callWid(info.call) === target.wid && (!target.callId || info.call === target.callId))
 +                    calls.add(info.call);
 +            for (const h of holdings()) {
-+                const call = callOf(String(h.exec));
++                const exec = String(h.exec);
++                if (exec.startsWith("gate:"))
++                    continue;
++                const call = execCallOf(exec);
 +                if (callWid(call) === target.wid && (!target.callId || call === target.callId))
 +                    calls.add(call);
 +            }
 +            for (const e of journal.entries())
-+                if (e.type === JT.fenced && e.orphan && typeof e.exec === "string") {
-+                    const call = callOf(e.exec);
++                if (e.type === JT.fenced && e.orphan && typeof e.exec === "string" && !e.exec.startsWith("gate:")) {
++                    const call = execCallOf(e.exec);
 +                    if (callWid(call) === target.wid && (!target.callId || call === target.callId))
 +                        calls.add(call);
 +                }
              for (const call of calls) {
                  const a = active.get(call);
                  if (a) {
-@@ -3181,26 +3544,8 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3181,26 +3561,8 @@ export default function createExecutor(ledgers, options = {}) {
                  const a = active.get(call);
                  if (a)
                      await settledOrParked(a);
@@ -689,7 +769,7 @@ index a591305..6817c1f 100644
              }
          },
          async recover(wid, journal, options = {}) {
-@@ -3290,6 +3635,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3290,6 +3652,7 @@ export default function createExecutor(ledgers, options = {}) {
              if (options.batch)
                  unfinished.push({ journal, calls: ended });
              else {
@@ -697,7 +777,7 @@ index a591305..6817c1f 100644
                  await (await outbox).republishPending();
                  await finishCalls(journal, ended);
              }
-@@ -3298,6 +3644,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3298,6 +3661,7 @@ export default function createExecutor(ledgers, options = {}) {
          async finishRecovery() {
              const batch = unfinished.splice(0);
              await serial(() => resolveWorktrees());
@@ -705,7 +785,7 @@ index a591305..6817c1f 100644
              const sender = await outbox;
              await sender.republishPending();
              // E2: republication may restore envelopes of sealed calls, also of calls skipped as complete; the seal resolves them.
-@@ -3448,7 +3795,7 @@ export default function createExecutor(ledgers, options = {}) {
+@@ -3448,7 +3812,7 @@ export default function createExecutor(ledgers, options = {}) {
                      for (const a of commands)
                          a.wake();
                      await Promise.allSettled(commands.map(a => a.promise));
