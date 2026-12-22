@@ -312,6 +312,16 @@ describe("shouldCompact", () => {
 		},
 	);
 
+	it("does not trigger early even when reserveTokens is large", () => {
+		const settings = { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 150_000 };
+		expect(shouldCompact(99_999, 200_000, settings)).toBe(false);
+		expect(shouldCompact(100_000, 200_000, settings)).toBe(true);
+	});
+
+	it.each([0, -1])("does not trigger with a non-positive context window (%i)", (contextWindow) => {
+		expect(shouldCompact(1, contextWindow, { ...DEFAULT_COMPACTION_SETTINGS, triggerPercent: 0 })).toBe(false);
+	});
+
 	it("does not trigger when disabled even with a 0% threshold", () => {
 		expect(
 			shouldCompact(200_000, 200_000, { ...DEFAULT_COMPACTION_SETTINGS, enabled: false, triggerPercent: 0 }),

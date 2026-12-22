@@ -37,12 +37,30 @@ test("Settings sets and removes top-level settings, keeps the others, and refuse
 
 	// The server merges into the file as it is now, not into the page's copy.
 	writeFileSync(file, JSON.stringify({ ...read(), codemode: false }));
-	await ref.update({ set: { cacheWarming: "off" }, unset: ["stream"] }, BACKGROUND_CONTEXT);
-	assert.deepEqual(read(), { detail: 4, thinkingLevel: "low", codemode: false, cacheWarming: "off" });
+	await ref.update(
+		{ set: { cacheWarming: "off", compaction: { triggerPercent: 25.5 } }, unset: ["stream"] },
+		BACKGROUND_CONTEXT,
+	);
+	const saved = {
+		detail: 4,
+		thinkingLevel: "low",
+		codemode: false,
+		cacheWarming: "off",
+		compaction: { triggerPercent: 25.5 },
+	};
+	assert.deepEqual(read(), saved);
+	assert.deepEqual(ref.settings.value, saved);
 
-	for (const set of [{ detail: 9 }, { unknownSetting: true }, { ownerName: "<script>" }, "detail"])
+	for (const set of [
+		{ detail: 9 },
+		{ unknownSetting: true },
+		{ ownerName: "<script>" },
+		{ compaction: { triggerPercent: -0.1 } },
+		{ compaction: { triggerPercent: 100.1 } },
+		"detail",
+	])
 		await assert.rejects(ref.update({ set, unset: [] }, BACKGROUND_CONTEXT), `refuses ${JSON.stringify(set)}`);
-	assert.deepEqual(read(), { detail: 4, thinkingLevel: "low", codemode: false, cacheWarming: "off" });
+	assert.deepEqual(read(), saved);
 
 	const guest = fixture.as({
 		kind: "guest",

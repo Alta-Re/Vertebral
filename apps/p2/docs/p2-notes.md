@@ -1789,9 +1789,10 @@ call, hold, method, relay and activation; nothing is measured or walked for it. 
   the next turn rewrites the cache at full price anyway, so it compacts first. Cold: the last answer's time plus the
   model's cache lifetime (`getPromptCacheTtlMs`, `cacheRetention`) plus the 30 minutes the cache warmer refreshes while
   idle (`cacheWarming: "idle"`, the default); at once for a model without a prompt cache. It compacts when the last
-  answer after the context's head reported at least 150k tokens, or the regular cutoff (window − `reserveTokens`) when
-  lower, compaction is enabled, and the conversation is idle: from a timer set after each answer (only while the
-  worker runs; an idle worker stops after 5 minutes without viewers or warming) and at each start, else in an
+  answer after the context's head reported at least 150k tokens, or the regular cutoff (`contextWindow * triggerPercent / 100`,
+  default 50% of the model window) when lower, compaction is enabled, and the conversation is idle: from a timer set
+  after each answer (only while the worker runs; an idle worker stops after 5 minutes without viewers or warming)
+  and at each start, else in an
   `InputGate` before the next input is admitted, which waits for the summary. Web: home (the `home` slot: `/` replaces
   itself with its session, made on first use; while the owner has it archived, with the new-session screen) and the
   `sidebar-start:familiar` slot, the "Ask Pi" row above the owner's "New session" (the Pi logo as its icon, framed

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type AuthOperationOptions, StringEnum } from "@vertebral/pi-ai";
-import { arr, bool, compile, int, obj, opt, type Static, str } from "@vertebral/pi-schema";
+import { arr, bool, compile, int, num, obj, opt, type Static, str } from "@vertebral/pi-schema";
 import { stripBom, stripJsonComments } from "./config-json.ts";
 import { LockedFile } from "./locked-file.ts";
 
@@ -35,6 +35,7 @@ const schema = obj({
 	compaction: opt(
 		obj({
 			enabled: opt(bool()),
+			triggerPercent: opt(num({ minimum: 0, maximum: 100 })),
 			reserveTokens: opt(integer(1)),
 			keepRecentTokens: opt(integer(1)),
 			backgroundTokens: opt(integer(0)),

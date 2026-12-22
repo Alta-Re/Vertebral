@@ -107,8 +107,9 @@ describe("the Familiar session", () => {
 
 describe("cold compaction", () => {
 	it("compacts from 150k, or the regular cutoff when lower, once the cache and its warming are over", () => {
-		assert.equal(coldThreshold(1_000_000, 16_384), 150_000);
-		assert.equal(coldThreshold(128_000, 16_384), 111_616);
+		assert.equal(coldThreshold(1_000_000, 50), 150_000);
+		assert.equal(coldThreshold(128_000, 50), 64_000);
+		assert.equal(coldThreshold(128_000, 1.5625), 2_000);
 		assert.equal(coldAt(1_000, 300_000, 1_800_000), 2_101_000);
 	});
 
@@ -147,7 +148,7 @@ describe("the Familiar once cold", () => {
 		// here) is the Familiar's threshold; keeping 1 token leaves something to compact.
 		writeFileSync(
 			join(fixture.dataDir, "settings.json"),
-			JSON.stringify({ compaction: { reserveTokens: 126_000, keepRecentTokens: 1, backgroundTokens: 0 } }),
+			JSON.stringify({ compaction: { triggerPercent: 1.5625, keepRecentTokens: 1, backgroundTokens: 0 } }),
 		);
 		const owner = fixture.browser();
 		const sessions = await holdWith(owner, Sessions, {}, ...SESSIONS_OWNER);

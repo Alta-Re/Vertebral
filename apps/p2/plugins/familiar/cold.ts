@@ -9,8 +9,8 @@ import type { ContextView } from "@vertebral/pi-durable";
 export const COLD_COMPACT_TOKENS = 150_000;
 
 /** The context size from which a cold Familiar compacts: 150k, or the regular compaction cutoff when that is lower. */
-export function coldThreshold(contextWindow: number, reserveTokens: number): number {
-	return Math.min(COLD_COMPACT_TOKENS, contextWindow - reserveTokens);
+export function coldThreshold(contextWindow: number, triggerPercent: number): number {
+	return Math.min(COLD_COMPACT_TOKENS, (contextWindow * triggerPercent) / 100);
 }
 
 /**

@@ -102,8 +102,15 @@ export default defineFacet((host) => {
 			const { modelOverrides, ...general } = harnessSettings.compaction ?? {};
 			const override = modelOverrides?.[`${ref.provider}/${ref.modelId}`];
 			const enabled = override?.enabled ?? general.enabled ?? DEFAULT_COMPACTION_POLICY.enabled;
-			const reserve = override?.reserveTokens ?? general.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens;
-			if (!enabled || answer.tokens < coldThreshold(model.contextWindow, reserve)) return { kind: "none" };
+			const triggerPercent =
+				override?.triggerPercent ?? general.triggerPercent ?? DEFAULT_COMPACTION_POLICY.triggerPercent;
+			if (
+				!enabled ||
+				model.contextWindow <= 0 ||
+				answer.tokens < coldThreshold(model.contextWindow, triggerPercent)
+			) {
+				return { kind: "none" };
+			}
 			// A run or a compaction under way: its own answer looks again.
 			const live = await durable.snapshot(LiveDoc, conversation.id, context);
 			if (live?.run !== undefined || live?.compactions !== undefined) return { kind: "none" };

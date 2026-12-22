@@ -593,7 +593,10 @@ type AgentChange = {
   readonly cwd?: string | null;
   /** `configure()` throws a `RangeError` unless it is an integer `1` or more, or `null`. */
   readonly maxTurns?: number | null;
-  /** Replaces the stored settings as a whole; `configure()` throws a `RangeError` unless every token count is an integer `0` or more. */
+  /**
+   * Replaces the stored settings as a whole. `configure()` throws a `RangeError` if `triggerPercent` is not
+   * a finite number in `0..100` or a token count is not a non-negative safe integer, including model overrides.
+   */
   readonly compaction?: CompactionSettings | null;
 };
 
@@ -5938,7 +5941,7 @@ ways to start one; the task is the same, only ownership and placement differ:
 |---|---|---|---|---|
 | `Conversation.compact()` | conversation | no | no | write submission |
 | generation above the background threshold | conversation | yes | no | write submission |
-| generation above the blocking threshold, or on overflow | the generation | no | yes | direct append |
+| generation at or above the blocking threshold, or on overflow | the generation | no | yes | direct append |
 
 Only a blocking compaction runs while the conversation's run waits for it. The
 others never take run control: the conversation keeps working while they

@@ -516,7 +516,7 @@ const harness = await Harness.open(storage, {
 		extensions: [CodingTools, Coding], // default selection; absent: every installed extension
 		stream: { timeoutMs: 120_000 },
 		retry: { maxRetries: 3 },
-		compaction: { reserveTokens: 16384 },
+		compaction: { triggerPercent: 50, reserveTokens: 16384 },
 		progress: { partialIntervalMs: 100, outputIntervalMs: 100, persistWithinMs: 1_000 },
 		toolExecution: "parallel",
 		contextRetentionMs: 600_000, // inactive conversations (idle, or all live work parked) keep their context in memory this long (checked lazily where background timers are declined, as in Workers)
@@ -731,26 +731,32 @@ settings: {
 		backgroundTokens: 32768, // this far below that, a compaction starts in the background; 0 disables it
 		modelOverrides: {
 			// exact "provider/modelId"; each field set here replaces the one above for that model
-			"local/small-32k": { reserveTokens: 4096, keepRecentTokens: 8000, backgroundTokens: 4096 },
+			"local/small-32k": { triggerPercent: 75, reserveTokens: 4096, keepRecentTokens: 8000, backgroundTokens: 4096 },
 		},
 	},
 }
 ```
 
-`triggerPercent` accepts numbers from 0 to 100 inclusive. `modelOverrides` lets a harness tune the percentage or other compaction settings for each model. The conversation's current model picks the entry, at the threshold check, after a context overflow, and when a compaction selects what to summarize.
+`triggerPercent` accepts finite numbers from 0 to 100 inclusive. `modelOverrides` lets a harness tune the percentage or other compaction settings for each model. The conversation's current model picks the entry, at the threshold check, after a context overflow, and when a compaction selects what to summarize.
 
 One conversation can have its own compaction settings, of the same shape, stored in its agent like `maxTurns`:
 
 ```typescript
 await root.configure({ compaction: { enabled: false } }, context); // no automatic compaction here, on any model
 await research.configure(
-	{ compaction: { keepRecentTokens: 60000, modelOverrides: { "local/small-32k": { keepRecentTokens: 12000 } } } },
+	{
+		compaction: {
+			triggerPercent: 60,
+			keepRecentTokens: 60000,
+			modelOverrides: { "local/small-32k": { keepRecentTokens: 12000 } },
+		},
+	},
 	context,
 );
 await root.configure({ compaction: null }, context); // back to the settings
 ```
 
-Each field comes from the first layer that sets it: the conversation's `modelOverrides` entry, the settings' `modelOverrides` entry, the conversation's own fields, then the settings. So a model-specific value beats a general one, and the conversation beats the harness at the same level: above, `research` keeps 60000 tokens on a model without an override anywhere and 12000 on `local/small-32k`; without its own entry it would get the settings' 8000 there. The exception is `enabled: false` on the conversation, which also beats the settings' model overrides. A change replaces the stored settings as a whole; `configure()` throws a `RangeError` for a token count that is not an integer 0 or more. Children and forks inherit it like the rest of the agent.
+Each field comes from the first layer that sets it: the conversation's `modelOverrides` entry, the settings' `modelOverrides` entry, the conversation's own fields, then the settings. So a model-specific value beats a general one, and the conversation beats the harness at the same level. For `research`, a model with no override compacts at 60% and keeps 60000 tokens. On `local/small-32k`, it compacts at the harness override of 75% and keeps 12000 tokens from its own override. The exception is `enabled: false` on the conversation, which also beats the settings' model overrides. A change replaces the stored settings as a whole; `configure()` throws a `RangeError` if `triggerPercent` is not a finite number in 0–100, or a token count is not a non-negative safe integer, including model overrides. Children and forks inherit it like the rest of the agent.
 
 When a provider rejects a request because the context is too long, generation compacts and retries once. A summary that would cut before the start of the current context settles as `stale` when it is placed, so when several are in flight, the furthest cut stays in effect. Summarization spend counts in `pi.usage`. A `beforeCompact` hook on `CompactionTask` can decline or supply its own summary.
 

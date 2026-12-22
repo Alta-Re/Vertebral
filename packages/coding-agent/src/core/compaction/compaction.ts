@@ -263,7 +263,7 @@ export function estimateProjectedContextTokens(
  * Check if compaction should trigger based on context usage.
  */
 export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {
-	return settings.enabled && contextTokens >= (contextWindow * settings.triggerPercent) / 100;
+	return settings.enabled && contextWindow > 0 && contextTokens >= (contextWindow * settings.triggerPercent) / 100;
 }
 
 // ============================================================================

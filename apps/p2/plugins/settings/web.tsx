@@ -401,7 +401,15 @@ function SettingsSection({ id }: { id: OwnSection }) {
 					onChange={(checked) => compaction({ enabled: checked ? undefined : false })}
 				/>
 				<NumberSetting
-					label="Tokens kept free for the answer"
+					label="Compact at this percentage of the context window"
+					value={settings.compaction?.triggerPercent}
+					placeholder="50"
+					max={100}
+					inputMode="decimal"
+					onSave={(triggerPercent) => compaction({ triggerPercent })}
+				/>
+				<NumberSetting
+					label="Token budget for the compaction summary"
 					value={settings.compaction?.reserveTokens}
 					placeholder="16384"
 					min={1}
@@ -521,7 +529,7 @@ function TextSetting({
 	maxLength,
 	rows,
 	mono = false,
-	numeric = false,
+	inputMode,
 	onSave,
 }: {
 	label: string;
@@ -530,7 +538,7 @@ function TextSetting({
 	maxLength?: number;
 	rows?: number;
 	mono?: boolean;
-	numeric?: boolean;
+	inputMode?: "numeric" | "decimal";
 	onSave: (text: string) => void;
 }) {
 	// undefined: not being edited, the field shows the setting.
@@ -564,8 +572,10 @@ function TextSetting({
 					value={text ?? value}
 					placeholder={placeholder}
 					maxLength={maxLength}
-					inputMode={numeric ? "numeric" : undefined}
-					onChange={(event) => setText(numeric ? event.target.value.replace(/\D/g, "") : event.target.value)}
+					inputMode={inputMode}
+					onChange={(event) =>
+						setText(inputMode === "numeric" ? event.target.value.replace(/\D/g, "") : event.target.value)
+					}
 					onBlur={commit}
 					onKeyDown={(event) => {
 						if (event.key === "Enter") event.currentTarget.blur();
@@ -577,18 +587,22 @@ function TextSetting({
 	);
 }
 
-/** A whole-number setting; an empty field is the default, a number below `min` is not saved. */
+/** A number setting; an empty field restores the default, and values outside the allowed range are not saved. */
 function NumberSetting({
 	label,
 	value,
 	placeholder,
 	min = 0,
+	max = Number.POSITIVE_INFINITY,
+	inputMode = "numeric",
 	onSave,
 }: {
 	label: string;
 	value: number | undefined;
 	placeholder: string;
 	min?: number;
+	max?: number;
+	inputMode?: "numeric" | "decimal";
 	onSave: (value: number | undefined) => void;
 }) {
 	return (
@@ -597,10 +611,10 @@ function NumberSetting({
 			value={numberText(value)}
 			placeholder={placeholder}
 			maxLength={12}
-			numeric
+			inputMode={inputMode}
 			onSave={(text) => {
 				const number = textNumber(text);
-				if (number === undefined || number >= min) onSave(number);
+				if (number === undefined || (number >= min && number <= max)) onSave(number);
 			}}
 		/>
 	);

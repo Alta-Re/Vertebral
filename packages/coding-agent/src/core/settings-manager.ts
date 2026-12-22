@@ -66,6 +66,26 @@ function validateCompactionSetting(field: keyof CompactionModelOverride, value: 
 	throw new Error(`Invalid ${path} setting: ${String(value)}. Expected a non-negative safe integer.`);
 }
 
+const COMPACTION_FIELDS = ["triggerPercent", "reserveTokens", "keepRecentTokens"] as const;
+
+/** Validate the ordinary settings and every model override before handing raw pi settings to Durable. */
+export function validateCompactionSettings(compaction: Settings["compaction"]): void {
+	if (compaction == null) return;
+	for (const field of COMPACTION_FIELDS) validateCompactionSetting(field, compaction[field], `compaction.${field}`);
+	for (const [key, override] of Object.entries(compaction.modelOverrides ?? {})) {
+		if (override === undefined) continue;
+		const path = `compaction.modelOverrides["${key}"]`;
+		validateCompactionOverride(override, path);
+		for (const field of COMPACTION_FIELDS) validateCompactionSetting(field, override[field], `${path}.${field}`);
+	}
+}
+
+function validateCompactionOverride(override: unknown, path: string): void {
+	if (!isMergeableObject(override)) {
+		throw new Error(`Invalid ${path} setting: ${String(override)}. Expected an object.`);
+	}
+}
+
 function isMergeableObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -875,11 +895,7 @@ export class SettingsManager {
 
 		const modelKey = model ? `${model.provider}/${model.id}` : undefined;
 		const entry = modelKey !== undefined ? compaction?.modelOverrides?.[modelKey] : undefined;
-		if (entry !== undefined && !isMergeableObject(entry)) {
-			throw new Error(
-				`Invalid compaction.modelOverrides["${modelKey}"] setting: ${String(entry)}. Expected an object.`,
-			);
-		}
+		if (entry !== undefined) validateCompactionOverride(entry, `compaction.modelOverrides["${modelKey}"]`);
 		const override = entry?.[field];
 		if (override !== undefined)
 			validateCompactionSetting(field, override, `compaction.modelOverrides["${modelKey}"].${field}`);

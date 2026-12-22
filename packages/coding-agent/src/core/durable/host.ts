@@ -73,7 +73,7 @@ import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts"
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { convertToLlm } from "../messages.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
-import type { Settings, SettingsManager } from "../settings-manager.ts";
+import { type Settings, type SettingsManager, validateCompactionSettings } from "../settings-manager.ts";
 import { isVirtualModel, type ModelRoute } from "../virtual-models.ts";
 import { CUSTOM_ENTRY_KIND } from "./events.ts";
 import { ConversationMirror } from "./mirror.ts";
@@ -700,7 +700,8 @@ function planSectionPatches(
 	return Object.keys(patch).length === 0 ? [] : [patch];
 }
 
-function willTriggerBlockingCompaction(
+/** Whether the pending model context would cause a blocking compaction before generation. */
+export function willTriggerBlockingCompaction(
 	view: ContextView,
 	planned: readonly TypedEntryDraft<never>[],
 	agent: Agent,
@@ -719,7 +720,8 @@ function willTriggerBlockingCompaction(
 	return estimatePendingContext(view, extra) >= threshold && hasCompactableHistory(view, policy.keepRecentTokens);
 }
 
-function resolvePendingCompactionPolicy(
+/** Resolve the effective policy for the pending generation model. */
+export function resolvePendingCompactionPolicy(
 	harnessCompaction: CompactionSettings | undefined,
 	model: ModelRef,
 	conversation: CompactionSettings | undefined,
@@ -875,6 +877,7 @@ async function openRoot(harness: HarnessType, options: DurableHostOptions): Prom
 /** Map only settings shared by pi and durable; absent values retain durable's defaults. */
 export function toHarnessSettings(settings: Settings): HarnessSettings {
 	const { steeringMode, followUpMode, retry, compaction } = settings;
+	validateCompactionSettings(compaction);
 	// Durable merges policy fields over its defaults, so omit undefined fields rather than overwriting defaults.
 	return {
 		...(steeringMode === undefined ? {} : { steeringMode }),
