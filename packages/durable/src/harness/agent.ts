@@ -29,6 +29,7 @@ export const DEFAULT_RETRY_POLICY: ConversationRetryPolicy = {
 
 export const DEFAULT_COMPACTION_POLICY: CompactionPolicy = {
 	enabled: true,
+	triggerPercent: 50,
 	reserveTokens: 16384,
 	keepRecentTokens: 20000,
 	backgroundTokens: 32768,
@@ -180,9 +181,16 @@ function compactionSettings(settings: CompactionSettings): CompactionSettings {
 
 const TOKEN_FIELDS = ["reserveTokens", "keepRecentTokens", "backgroundTokens"] as const;
 
-/** The set fields of `policy`; throws a `RangeError` for a token count that is not an integer `0` or more. */
+/** The set fields of `policy`, validating numeric ranges before persisting them. */
 function compactionFields(policy: Partial<CompactionPolicy>): Partial<CompactionPolicy> {
 	const fields: Partial<CompactionPolicy> = policy.enabled === undefined ? {} : { enabled: policy.enabled };
+	const triggerPercent = policy.triggerPercent;
+	if (triggerPercent !== undefined) {
+		if (!Number.isFinite(triggerPercent) || triggerPercent < 0 || triggerPercent > 100) {
+			throw new RangeError(`compaction.triggerPercent must be a number between 0 and 100, got ${triggerPercent}`);
+		}
+		fields.triggerPercent = triggerPercent;
+	}
 	for (const key of TOKEN_FIELDS) {
 		const value = policy[key];
 		if (value === undefined) continue;

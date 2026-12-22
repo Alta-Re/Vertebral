@@ -78,7 +78,7 @@ describe("issue #5217 compaction reason on extension events", () => {
 		const recorded: RecordedCompactionEvent[] = [];
 		const harness = await createCompactionHarness(recorded);
 		harnesses.push(harness);
-		harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1, reserveTokens: 100_000 } });
+		harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1, triggerPercent: 0 } });
 		harness.setResponses([
 			(context) => {
 				expect(context.messages.map(getMessageText).join("\n")).toContain("summary from extension");

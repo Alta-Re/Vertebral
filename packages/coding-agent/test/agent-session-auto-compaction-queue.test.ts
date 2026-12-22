@@ -250,10 +250,10 @@ describe("AgentSession auto-compaction queue resume", () => {
 	it("should trigger threshold compaction for error messages using last successful usage", async () => {
 		const model = session.model!;
 
-		// A successful assistant message with token usage just over the compaction threshold.
+		// A successful assistant message with token usage at the compaction threshold.
 		// Compute this from the selected model so generated catalog context-window changes do not break the test.
 		const compactionSettings = settingsManager.getCompactionSettings();
-		const thresholdTokens = (model.contextWindow ?? 200_000) - compactionSettings.reserveTokens + 1;
+		const thresholdTokens = Math.ceil((model.contextWindow * compactionSettings.triggerPercent) / 100);
 		const successfulAssistant: AssistantMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "large successful response" }],

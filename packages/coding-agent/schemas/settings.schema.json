@@ -113,6 +113,13 @@
           "type": "boolean",
           "default": true
         },
+        "triggerPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Context window usage percentage at or above which automatic compaction starts.",
+          "default": 50
+        },
         "reserveTokens": {
           "type": "integer",
           "minimum": 0,
@@ -131,6 +138,12 @@
             "^.*$": {
               "type": "object",
               "properties": {
+                "triggerPercent": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100,
+                  "description": "Context window usage percentage at or above which automatic compaction starts."
+                },
                 "reserveTokens": {
                   "type": "integer",
                   "minimum": 0,

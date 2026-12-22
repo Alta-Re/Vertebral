@@ -725,7 +725,8 @@ Generation also compacts on its own, controlled by the [settings](#settings):
 settings: {
 	compaction: {
 		enabled: true, // automatic compaction; manual compact() always works
-		reserveTokens: 16384, // above contextWindow - reserveTokens, the next request waits for a compaction
+		triggerPercent: 50, // at or above half of the model context window, the next request waits for compaction
+		reserveTokens: 16384, // low-level token budget used to cap summary output
 		keepRecentTokens: 20000, // roughly how much recent context stays verbatim
 		backgroundTokens: 32768, // this far below that, a compaction starts in the background; 0 disables it
 		modelOverrides: {
@@ -736,7 +737,7 @@ settings: {
 }
 ```
 
-The fixed token counts rarely suit a 32k and a 1M context window alike; `modelOverrides` lets one harness serve both. The conversation's current model picks the entry, at the threshold check, after a context overflow, and when a compaction selects what to summarize.
+`triggerPercent` accepts numbers from 0 to 100 inclusive. `modelOverrides` lets a harness tune the percentage or other compaction settings for each model. The conversation's current model picks the entry, at the threshold check, after a context overflow, and when a compaction selects what to summarize.
 
 One conversation can have its own compaction settings, of the same shape, stored in its agent like `maxTurns`:
 

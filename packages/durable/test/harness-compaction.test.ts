@@ -11,6 +11,7 @@ import {
 	type TranscriptContext,
 	type UserMessage,
 } from "@vertebral/pi-ai";
+import { estimateMessageTokens } from "@vertebral/pi-ai/utils/estimate";
 import {
 	AgentDoc,
 	type CompactionPolicy,
@@ -126,7 +127,13 @@ const failure = (errorMessage: string) => fauxAssistantMessage("", { stopReason:
 const OVERFLOW = "prompt is too long: 250000 tokens > 200000 maximum";
 
 /** Small thresholds: no automatic compaction unless a test enables it. */
-const MANUAL: CompactionPolicy = { enabled: false, reserveTokens: 1000, keepRecentTokens: 150, backgroundTokens: 0 };
+const MANUAL: CompactionPolicy = {
+	enabled: false,
+	triggerPercent: 100,
+	reserveTokens: 1000,
+	keepRecentTokens: 150,
+	backgroundTokens: 0,
+};
 
 type Chat = {
 	readonly harness: Harness;
@@ -942,12 +949,19 @@ describe("compaction outcomes", () => {
 /** Background threshold at 500 and blocking threshold at 1500 tokens of a 2000-token window. */
 const BACKGROUND: CompactionPolicy = {
 	enabled: true,
+	triggerPercent: 75,
 	reserveTokens: 500,
 	keepRecentTokens: 150,
 	backgroundTokens: 1000,
 };
 /** Blocking threshold at 700 tokens of a 1000-token window, no background compaction. */
-const BLOCKING: CompactionPolicy = { enabled: true, reserveTokens: 300, keepRecentTokens: 150, backgroundTokens: 0 };
+const BLOCKING: CompactionPolicy = {
+	enabled: true,
+	triggerPercent: 70,
+	reserveTokens: 300,
+	keepRecentTokens: 150,
+	backgroundTokens: 0,
+};
 
 async function compactionTasks(chat: Chat) {
 	const inspection = await chat.harness.inspect(context);
@@ -1066,6 +1080,31 @@ describe("background threshold compaction", () => {
 });
 
 describe("blocking threshold compaction", () => {
+	it.each([
+		[99_999, 0],
+		[100_000, 1],
+	])("checks the default threshold on a 200k window at %i tokens", async (tokens, summaries) => {
+		const chat = await open({ contextWindow: 200_000 });
+		try {
+			await history(chat);
+			const next = "u4";
+			const measured = answer("measured");
+			const totalTokens = tokens - estimateMessageTokens(user(next));
+			await chat.root.commit(async (tx) => {
+				await tx.appendEntry(chat.root.id, {
+					kind: "pi.assistant",
+					model: [{ ...measured, usage: { ...measured.usage, totalTokens } }],
+				});
+			}, context);
+			chat.setup.settings.compaction = { backgroundTokens: 0, keepRecentTokens: 150 };
+			chat.faux.summaries.push(summary());
+			await turn(chat, next, "a4");
+			expect(chat.faux.summaryRequests).toHaveLength(summaries);
+		} finally {
+			await chat.harness.close(context);
+		}
+	});
+
 	it("waits for its compaction, which appends the summary before the request", async () => {
 		const chat = await open({ contextWindow: 1000 });
 		await history(chat);
@@ -1770,8 +1809,8 @@ describe("compaction recovery", () => {
 		const setup = chat.setup;
 		const reached = deferred();
 		chat.faux.summaries.push(gated(deferred(), summary(), reached));
-		// The faux model window is 128k; this blocking threshold needs a small context window.
-		chat.setup.settings.compaction = { ...BLOCKING, reserveTokens: 128_000 - 700 };
+		// Set a 700-token threshold on the faux model’s 128k context window.
+		chat.setup.settings.compaction = { ...BLOCKING, triggerPercent: (700 / 128_000) * 100 };
 		const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
 		await reached.promise;
 		await chat.harness.close(context);
@@ -2097,7 +2136,7 @@ describe("compaction edge cases", () => {
 			context,
 		))!;
 		expect((await submission.status(context)).status).toBe("queued");
-		chat.setup.settings.compaction = { ...BACKGROUND, reserveTokens: 1500, keepRecentTokens: 50 };
+		chat.setup.settings.compaction = { ...BACKGROUND, triggerPercent: 25, keepRecentTokens: 50 };
 		expect((await input.wait(context)).status).toBe("done");
 		expect(firstUserText(chat.faux.agentRequests.at(-1)!.messages)).toContain("BLOCKING");
 		expect(await submission.wait(context)).toMatchObject({ status: "unanswered", reason: "stale" });
@@ -2302,13 +2341,11 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 		it(`treats silent overflow as an ordinary answer: ${name}`, async () => {
 			const chat = await open({ contextWindow: 300 });
 			await history(chat);
-			// Thresholds out of reach, so only overflow classification could compact.
-			chat.setup.settings.compaction = {
-				enabled: true,
-				reserveTokens: -100_000,
-				keepRecentTokens: 150,
-				backgroundTokens: 0,
-			};
+			// Allow the oversized request by declining threshold compaction, but not overflow recovery.
+			chat.setup.settings.compaction = { ...MANUAL, enabled: true };
+			addHooks(chat.setup.registry, CompactionTask, {
+				beforeCompact: ({ reason }) => (reason === "threshold" ? { kind: "decline" } : undefined),
+			});
 			chat.faux.agent.push(response);
 			const input = await chat.root.submit({ type: "input", content: "go" }, context);
 			expect((await input.wait(context)).status).toBe("done");
@@ -2409,22 +2446,35 @@ describe("context contributions", () => {
 
 // #10942: per-model compaction settings.
 describe("per-model compaction overrides", () => {
-	it("applies the current model's override to the blocking threshold", async () => {
-		for (const key of ["faux/faux-1", "faux/other"]) {
+	it.each([
+		{ key: "faux/faux-1", conversation: { triggerPercent: 100 }, summaries: 1 },
+		{ key: "faux/other", conversation: { triggerPercent: 100 }, summaries: 0 },
+		{
+			key: "faux/faux-1",
+			conversation: { modelOverrides: { "faux/faux-1": { triggerPercent: 100 } } },
+			summaries: 0,
+		},
+	])(
+		"resolves the blocking threshold for $key with conversation policy $conversation",
+		async ({ key, conversation, summaries }) => {
 			const chat = await open({ contextWindow: 1000 });
-			await history(chat);
-			// Harness-wide: blocking only above the full window; the override for faux-1 blocks above 700.
-			chat.setup.settings.compaction = {
-				...BLOCKING,
-				reserveTokens: 0,
-				modelOverrides: { [key]: { reserveTokens: 300 } },
-			};
-			chat.faux.summaries.push(summary());
-			await turn(chat, text("u4", 200), "a4");
-			expect(chat.faux.summaryRequests).toHaveLength(key === "faux/faux-1" ? 1 : 0);
-			await chat.harness.close(context);
-		}
-	});
+			try {
+				await history(chat);
+				// Harness-wide: block at the full window; the matching model override blocks at 700.
+				chat.setup.settings.compaction = {
+					...BLOCKING,
+					triggerPercent: 100,
+					modelOverrides: { [key]: { triggerPercent: 70 } },
+				};
+				await chat.root.configure({ compaction: conversation }, context);
+				chat.faux.summaries.push(summary());
+				await turn(chat, text("u4", 200), "a4");
+				expect(chat.faux.summaryRequests).toHaveLength(summaries);
+			} finally {
+				await chat.harness.close(context);
+			}
+		},
+	);
 
 	it("applies the request model's override on a context overflow", async () => {
 		const chat = await open();
@@ -2497,8 +2547,8 @@ describe("per-conversation compaction settings", () => {
 	it("lets the conversation's enabled: false beat the harness's model override, and its own model override beat that", async () => {
 		const harness: CompactionSettings = {
 			...BLOCKING,
-			reserveTokens: 0,
-			modelOverrides: { "faux/faux-1": { enabled: true, reserveTokens: 300 } },
+			triggerPercent: 100,
+			modelOverrides: { "faux/faux-1": { enabled: true, triggerPercent: 70 } },
 		};
 		const cases: { readonly conversation: CompactionSettings | null; readonly summaries: number }[] = [
 			{ conversation: null, summaries: 1 },
@@ -2529,18 +2579,29 @@ describe("per-conversation compaction settings", () => {
 		await chat.harness.close(context);
 	});
 
-	it("drops undefined fields, rejects token counts that are not integers 0 or more, and clears on null", async () => {
+	it("drops undefined fields, rejects invalid token counts or percentages, and clears on null", async () => {
 		const chat = await open();
 		const settings: CompactionSettings = {
 			keepRecentTokens: 0,
 			enabled: undefined,
-			modelOverrides: { "faux/faux-1": { reserveTokens: 10 } },
+			triggerPercent: 0,
+			modelOverrides: { "faux/faux-1": { triggerPercent: 25.5, reserveTokens: 10 } },
 		};
 		await chat.root.configure({ compaction: settings }, context);
 		const stored = async () => (await chat.harness.snapshot(AgentDoc, chat.root.id, context))?.compaction;
-		const expected = { keepRecentTokens: 0, modelOverrides: { "faux/faux-1": { reserveTokens: 10 } } };
+		const expected = {
+			keepRecentTokens: 0,
+			triggerPercent: 0,
+			modelOverrides: { "faux/faux-1": { triggerPercent: 25.5, reserveTokens: 10 } },
+		};
 		expect(await stored()).toStrictEqual(expected);
-		for (const bad of [{ reserveTokens: -1 }, { modelOverrides: { "faux/faux-1": { backgroundTokens: 1.5 } } }]) {
+		for (const bad of [
+			{ reserveTokens: -1 },
+			{ triggerPercent: -1 },
+			{ triggerPercent: NaN },
+			{ modelOverrides: { "faux/faux-1": { triggerPercent: 101 } } },
+			{ modelOverrides: { "faux/faux-1": { backgroundTokens: 1.5 } } },
+		]) {
 			await expect(chat.root.configure({ compaction: bad }, context)).rejects.toThrow(RangeError);
 		}
 		// A rejected change leaves the stored settings as they were.

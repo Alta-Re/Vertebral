@@ -549,11 +549,14 @@ describe("AgentSession compaction characterization", () => {
 					compaction: modelOverride
 						? {
 								enabled: true,
+								triggerPercent: 100,
 								reserveTokens: 0,
 								keepRecentTokens: 20000,
-								modelOverrides: { "faux/faux-1": { reserveTokens: 400, keepRecentTokens: 1750 } },
+								modelOverrides: {
+									"faux/faux-1": { triggerPercent: 85, reserveTokens: 400, keepRecentTokens: 1750 },
+								},
 							}
-						: { enabled: true, reserveTokens: 400, keepRecentTokens: 1750 },
+						: { enabled: true, triggerPercent: 85, reserveTokens: 400, keepRecentTokens: 1750 },
 				},
 				tools: [largeTool],
 				extensionFactories: [
@@ -595,7 +598,12 @@ describe("AgentSession compaction characterization", () => {
 			await harness.session.waitForIdle();
 
 			expect(order.slice(0, 2)).toEqual(["compaction", "provider"]);
-			expect(observedSettings[0]).toEqual({ enabled: true, reserveTokens: 400, keepRecentTokens: 1750 });
+			expect(observedSettings[0]).toEqual({
+				enabled: true,
+				triggerPercent: 85,
+				reserveTokens: 400,
+				keepRecentTokens: 1750,
+			});
 			expect(harness.eventsOfType("agent_start")).toHaveLength(agentStartsBefore + 1);
 			expect(harness.eventsOfType("compaction_start").at(-1)).toEqual({
 				type: "compaction_start",
@@ -628,7 +636,7 @@ describe("AgentSession compaction characterization", () => {
 		});
 		const harness = await createHarness({
 			models: [{ id: "faux-1", contextWindow: 2600, maxTokens: 100 }],
-			settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 1750 } },
+			settings: { compaction: { enabled: true, triggerPercent: 85, reserveTokens: 400, keepRecentTokens: 1750 } },
 			tools: [largeTool],
 			extensionFactories: [
 				(pi) => {
@@ -688,7 +696,7 @@ describe("AgentSession compaction characterization", () => {
 		};
 		const harness = await createHarness({
 			models: [{ id: "faux-1", contextWindow: 2600, maxTokens: 100 }],
-			settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 1750 } },
+			settings: { compaction: { enabled: true, triggerPercent: 85, reserveTokens: 400, keepRecentTokens: 1750 } },
 			tools: [terminatingTool],
 			extensionFactories: [
 				(pi) => {
@@ -837,9 +845,9 @@ describe("AgentSession compaction characterization", () => {
 		vi.useFakeTimers();
 		const harness = await createHarness({
 			// The default system prompt carries seven tool definitions (~2.3k estimated tokens).
-			// Keep the window just above the first turn so only the queued follow-up crosses it.
+			// Set the threshold just above the first turn so only the queued follow-up crosses it.
 			models: [{ id: "faux-1", contextWindow: 2400, maxTokens: 100 }],
-			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
+			settings: { compaction: { triggerPercent: 100, keepRecentTokens: 1 } },
 			extensionFactories: [
 				(pi) => {
 					pi.on("session_before_compact", async (event) => ({

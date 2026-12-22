@@ -10,13 +10,24 @@ function timeoutSetting(options?: TSchemaOptions) {
 	return Type.Union([Type.Number({ minimum: 0 }), Type.Literal("disabled")], options);
 }
 
+function compactionTriggerPercent(options?: TSchemaOptions) {
+	return Type.Number({
+		minimum: 0,
+		maximum: 100,
+		description: "Context window usage percentage at or above which automatic compaction starts.",
+		...options,
+	});
+}
+
 const CompactionModelOverrideSchema = Type.Object({
+	triggerPercent: Type.Optional(compactionTriggerPercent()),
 	reserveTokens: Type.Optional(nonNegativeSafeInteger()),
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger()),
 });
 
 const CompactionSettingsSchema = Type.Object({
 	enabled: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.compaction.enabled })),
+	triggerPercent: Type.Optional(compactionTriggerPercent({ default: SETTINGS_DEFAULTS.compaction.triggerPercent })),
 	reserveTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.reserveTokens })),
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.keepRecentTokens })),
 	modelOverrides: Type.Optional(

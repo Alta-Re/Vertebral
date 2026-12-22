@@ -8,6 +8,7 @@ export const SETTINGS_DEFAULTS = {
 	followUpMode: "one-at-a-time",
 	compaction: {
 		enabled: true,
+		triggerPercent: 50,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
 	},

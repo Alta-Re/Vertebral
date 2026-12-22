@@ -17,7 +17,7 @@ Vertebral has two summarization mechanisms:
 
 | Mechanism | Trigger | Purpose |
 |-----------|---------|---------|
-| Compaction | Context exceeds threshold, or `/compact` | Summarize old messages to free up context |
+| Compaction | Context reaches the threshold, or `/compact` | Summarize old messages to free up context |
 | Branch summarization | `/tree` navigation | Preserve context when switching branches |
 
 Both use closely related structured formats and track file operations cumulatively. Summarization requests disable prompt-cache writes because these one-off prompts are unlikely to be reused.
@@ -29,10 +29,10 @@ Both use closely related structured formats and track file operations cumulative
 Auto-compaction triggers when:
 
 ```
-contextTokens > contextWindow - reserveTokens
+contextTokens >= contextWindow * triggerPercent / 100
 ```
 
-By default, `reserveTokens` is 16384 tokens (configurable in `~/.pi/agent/settings.json` or `<project-dir>/.pi/settings.json`). It only decides when compaction starts. Summary requests use the model's output limit, reduced when needed so input and output fit the context window.
+`triggerPercent` defaults to `50`, so a model with a 200,000-token context window reaches the threshold at 100,000 tokens. `reserveTokens` is a separate low-level token budget, not part of this threshold.
 
 During a multi-turn agent run, Vertebral checks the canonical projected context after tools finish and their results are appended, before starting the next assistant response. If the threshold is crossed, Vertebral compacts during `prepareNextTurn`, then performs the existing catch-up steering poll before `turn_start`. It skips this between-turn check when the completed tool batch terminates the run and no queued message requires another response. Vertebral also checks before a new user prompt and performs final-attempt overflow recovery after the low-level run ends.
 
@@ -422,6 +422,7 @@ Configure compaction in `~/.pi/agent/settings.json` or `<project-dir>/.pi/settin
 {
   "compaction": {
     "enabled": true,
+    "triggerPercent": 50,
     "reserveTokens": 16384,
     "keepRecentTokens": 20000
   }
@@ -431,32 +432,33 @@ Configure compaction in `~/.pi/agent/settings.json` or `<project-dir>/.pi/settin
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `enabled` | `true` | Enable auto-compaction |
-| `reserveTokens` | `16384` | Free context tokens below which auto-compaction starts |
+| `triggerPercent` | `50` | Start auto-compaction at or above this percentage of the context window (0–100 inclusive) |
+| `reserveTokens` | `16384` | Low-level summary token budget used by the durable harness; does not change the trigger |
 | `keepRecentTokens` | `20000` | Recent tokens to keep (not summarized) |
 
 Disable auto-compaction with `"enabled": false`. You can still compact manually with `/compact`.
 
 ### Per-model overrides
 
-Use `compaction.modelOverrides` to tune token budgets for different models:
+Use `compaction.modelOverrides` to tune the threshold and token budgets for different models:
 
 ```json
 {
   "compaction": {
-    "reserveTokens": 16384,
+    "triggerPercent": 50,
     "keepRecentTokens": 20000,
     "modelOverrides": {
       "some-provider/big-model": {
-        "reserveTokens": 400000
+        "triggerPercent": 60
       }
     }
   }
 }
 ```
 
-For a model with a 1M context window, this override triggers compaction above 600K tokens and keeps the ordinary 20000 recent tokens. Other models retain the ordinary 16384-token reserve.
+For a model with a 1M context window, this override triggers compaction at 600K tokens and retains the ordinary 20,000 recent tokens. Other models still use the 50% threshold.
 
-Keys are exact, case-sensitive `provider/modelId` values, including any slashes within the model ID. Each `reserveTokens` and `keepRecentTokens` value falls back independently from the model override to the ordinary setting to the built-in default. Values must be non-negative safe integers. Invalid values in the matching model override produce an error when read; only omitted fields fall back to the ordinary setting. Model override entries must be objects. Invalid ordinary token settings produce an error when read, even if the active model has a valid override. Only omitted ordinary values use built-in defaults. `enabled` remains global, not model-specific.
+Keys are exact, case-sensitive `provider/modelId` values, including any slashes within the model ID. Each `triggerPercent`, `reserveTokens`, and `keepRecentTokens` value falls back independently from the model override to the ordinary setting to the built-in default. `triggerPercent` accepts fractional values between 0 and 100 inclusive. `reserveTokens` and `keepRecentTokens` must be non-negative safe integers. Invalid ordinary values or matching model overrides produce an error when read; only omitted fields fall back. Model override entries must be objects. `enabled` remains global, not model-specific.
 
 These resolved values are used for manual compaction, all automatic threshold checks, overflow recovery, and extension-visible `preparation.settings`. Model switches affect subsequent checks and compactions without changing ordinary settings. Compaction already in progress uses the model and settings captured for that operation. Branch summarization settings are unaffected.
 

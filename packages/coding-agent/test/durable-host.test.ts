@@ -82,13 +82,13 @@ describe("durable host (P1)", () => {
 	});
 
 	it("maps only shared settings, pins background compaction off, and leaves absent fields to durable defaults", () => {
-		const modelOverrides = { "faux/faux-1": { keepRecentTokens: 1000 } };
+		const modelOverrides = { "faux/faux-1": { triggerPercent: 25.5, keepRecentTokens: 1000 } };
 		expect(
 			toHarnessSettings({
 				steeringMode: "all",
 				followUpMode: "one-at-a-time",
 				retry: { enabled: false, maxRetries: 0, baseDelayMs: 500, provider: { maxRetries: 2 } },
-				compaction: { enabled: true, reserveTokens: 2048, modelOverrides },
+				compaction: { enabled: false, triggerPercent: 0, reserveTokens: 2048, modelOverrides },
 				codemode: { mode: "only" },
 			}),
 		).toStrictEqual({
@@ -97,8 +97,9 @@ describe("durable host (P1)", () => {
 			retry: { enabled: false, maxRetries: 0, baseDelayMs: 500 },
 			// Deliberate override, not a durable default: Pi checks the blocking threshold, so durable's earlier
 			// speculative compaction is switched off rather than inherited.
-			compaction: { backgroundTokens: 0, enabled: true, reserveTokens: 2048, modelOverrides },
+			compaction: { backgroundTokens: 0, enabled: false, triggerPercent: 0, reserveTokens: 2048, modelOverrides },
 		});
+		expect(toHarnessSettings({}).compaction).toStrictEqual({ backgroundTokens: 0 });
 	});
 
 	it("closes the harness when the session is disposed", async () => {

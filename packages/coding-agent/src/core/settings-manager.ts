@@ -55,10 +55,16 @@ export type {
 /** Cache-warming profile. "idle" also warms between agent runs. */
 export const CACHE_WARMING_MODES = ["off", "streaming", "idle"] as const satisfies readonly CacheWarmingMode[];
 
-const DEFAULT_COMPACTION_TOKEN_SETTINGS: Required<CompactionModelOverride> = {
-	reserveTokens: SETTINGS_DEFAULTS.compaction.reserveTokens,
-	keepRecentTokens: SETTINGS_DEFAULTS.compaction.keepRecentTokens,
-};
+/** Validate numeric compaction settings loaded from unchecked settings files or settings overrides. */
+function validateCompactionSetting(field: keyof CompactionModelOverride, value: unknown, path: string): void {
+	if (value === undefined) return;
+	if (field === "triggerPercent") {
+		if (typeof value === "number" && value >= 0 && value <= 100) return;
+		throw new Error(`Invalid ${path} setting: ${String(value)}. Expected a number between 0 and 100.`);
+	}
+	if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return;
+	throw new Error(`Invalid ${path} setting: ${String(value)}. Expected a non-negative safe integer.`);
+}
 
 function isMergeableObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -859,17 +865,13 @@ export class SettingsManager {
 		this.save();
 	}
 
-	private getCompactionTokenSetting(
+	private getCompactionSetting(
 		field: keyof CompactionModelOverride,
 		model?: Pick<Model<string>, "provider" | "id">,
 	): number {
 		const compaction = this.settings.compaction;
 		const ordinary = compaction?.[field];
-		if (ordinary !== undefined && (typeof ordinary !== "number" || !Number.isSafeInteger(ordinary) || ordinary < 0)) {
-			throw new Error(
-				`Invalid compaction.${field} setting: ${String(ordinary)}. Expected a non-negative safe integer.`,
-			);
-		}
+		if (ordinary !== undefined) validateCompactionSetting(field, ordinary, `compaction.${field}`);
 
 		const modelKey = model ? `${model.provider}/${model.id}` : undefined;
 		const entry = modelKey !== undefined ? compaction?.modelOverrides?.[modelKey] : undefined;
@@ -879,30 +881,26 @@ export class SettingsManager {
 			);
 		}
 		const override = entry?.[field];
-		if (override !== undefined && (typeof override !== "number" || !Number.isSafeInteger(override) || override < 0)) {
-			throw new Error(
-				`Invalid compaction.modelOverrides["${modelKey}"].${field} setting: ${String(override)}. Expected a non-negative safe integer.`,
-			);
-		}
-		return override ?? ordinary ?? DEFAULT_COMPACTION_TOKEN_SETTINGS[field];
+		if (override !== undefined)
+			validateCompactionSetting(field, override, `compaction.modelOverrides["${modelKey}"].${field}`);
+		return override ?? ordinary ?? SETTINGS_DEFAULTS.compaction[field];
 	}
 
 	getCompactionReserveTokens(model?: Pick<Model<string>, "provider" | "id">): number {
-		return this.getCompactionTokenSetting("reserveTokens", model);
+		return this.getCompactionSetting("reserveTokens", model);
 	}
 
 	getCompactionKeepRecentTokens(model?: Pick<Model<string>, "provider" | "id">): number {
-		return this.getCompactionTokenSetting("keepRecentTokens", model);
+		return this.getCompactionSetting("keepRecentTokens", model);
 	}
 
-	/** Resolve each token setting through model override, ordinary setting, then built-in default. */
-	getCompactionSettings(model?: Pick<Model<string>, "provider" | "id">): {
-		enabled: boolean;
-		reserveTokens: number;
-		keepRecentTokens: number;
-	} {
+	/** Resolve each numeric setting through model override, ordinary setting, then built-in default. */
+	getCompactionSettings(
+		model?: Pick<Model<string>, "provider" | "id">,
+	): Required<CompactionModelOverride> & { enabled: boolean } {
 		return {
 			enabled: this.getCompactionEnabled(),
+			triggerPercent: this.getCompactionSetting("triggerPercent", model),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
 		};

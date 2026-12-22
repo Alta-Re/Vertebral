@@ -67,7 +67,8 @@ describe("AgentSession abort intent", () => {
 			],
 		});
 		harnesses.push(harness);
-		harness.setResponses([fauxAssistantMessage("z".repeat(152_000))]);
+		// The answer crosses the 50% threshold but fits in the window with the system prompt.
+		harness.setResponses([fauxAssistantMessage("z".repeat(100_000))]);
 
 		const prompt = harness.session.prompt("start");
 		await compactionStarted.promise;

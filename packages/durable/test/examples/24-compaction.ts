@@ -44,12 +44,12 @@ faux.setResponses(Array.from({ length: 100 }, () => respond));
 const models = createModels();
 models.setProvider(faux.provider);
 
-// Generation blocks to compact above 3000 - 1000 = 2000 tokens and starts a background compaction above 2000 - 800.
+// At 65% of 3000 tokens (1950), generation blocks for compaction. Background compaction starts 800 tokens earlier.
 // Settings are read at every use, so the getter makes `backgroundTokens` live.
 let backgroundTokens = 800;
 const settings = {
 	get compaction() {
-		return { reserveTokens: 1000, keepRecentTokens: 400, backgroundTokens };
+		return { triggerPercent: 65, reserveTokens: 1000, keepRecentTokens: 400, backgroundTokens };
 	},
 };
 const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry(), settings }, context);

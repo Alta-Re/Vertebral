@@ -102,6 +102,8 @@ The npm package installs two command names that invoke the same CLI: `vert` and 
 
 See [packages/coding-agent/docs/usage.md](../packages/coding-agent/docs/usage.md) for the full interactive usage guide.
 
+In current builds, `compaction.triggerPercent` defaults to `50`: a model with a 200,000-token context window reaches the auto-compaction threshold at 100,000 tokens. Set `compaction.enabled` to `false` in `settings.json` to turn off auto-compaction; `/compact` remains available. See [compaction settings](../packages/coding-agent/docs/settings.md#compaction) for per-model overrides.
+
 ## 3. Known limitations (alpha)
 
 - **Windows is the supported platform:** macOS and Linux builds are published from CI runners but are not tested or supported as product claims, and no signed/notarized macOS desktop app is distributed. See [docs/DISTRIBUTION_OWNERSHIP.md](DISTRIBUTION_OWNERSHIP.md).

@@ -3,7 +3,7 @@ import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-m
 
 const model = { provider: "provider", id: "family/model" };
 const modelKey = "provider/family/model";
-const defaults = { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 };
+const defaults = { enabled: true, triggerPercent: 50, reserveTokens: 16384, keepRecentTokens: 20000 };
 
 // Regression coverage for #8133.
 describe("compaction model overrides", () => {
@@ -23,12 +23,13 @@ describe("compaction model overrides", () => {
 		});
 		expect(manager.getCompactionSettings(model)).toEqual({
 			enabled: true,
+			triggerPercent: 50,
 			reserveTokens: 400000,
 			keepRecentTokens: 10000,
 		});
 		expect(manager.getCompactionReserveTokens(model)).toBe(400000);
 		expect(manager.getCompactionKeepRecentTokens(model)).toBe(10000);
-		expect(manager.getCompactionSettings()).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 10000 });
+		expect(manager.getCompactionSettings()).toEqual({ ...defaults, reserveTokens: 8192, keepRecentTokens: 10000 });
 
 		manager.applyOverrides({ compaction: { modelOverrides: { [modelKey]: { keepRecentTokens: 30000 } } } });
 		expect(manager.getCompactionKeepRecentTokens(model)).toBe(30000);
@@ -67,9 +68,10 @@ describe("compaction model overrides", () => {
 		storage.withLock("global", () =>
 			JSON.stringify({
 				compaction: {
+					triggerPercent: 60,
 					reserveTokens: 8192,
 					modelOverrides: {
-						[modelKey]: { reserveTokens: 400000, keepRecentTokens: 30000 },
+						[modelKey]: { triggerPercent: 35.5, reserveTokens: 400000, keepRecentTokens: 30000 },
 						"provider/other": { keepRecentTokens: 4096 },
 					},
 				},
@@ -77,17 +79,23 @@ describe("compaction model overrides", () => {
 		);
 		storage.withLock("project", () =>
 			JSON.stringify({
-				compaction: { reserveTokens: 1024, modelOverrides: { [modelKey]: { keepRecentTokens: 2000 } } },
+				compaction: {
+					triggerPercent: 75,
+					reserveTokens: 1024,
+					modelOverrides: { [modelKey]: { keepRecentTokens: 2000 } },
+				},
 			}),
 		);
 		const manager = SettingsManager.fromStorage(storage);
 		expect(manager.getCompactionSettings(model)).toEqual({
 			enabled: true,
+			triggerPercent: 35.5,
 			reserveTokens: 400000,
 			keepRecentTokens: 2000,
 		});
 		expect(manager.getCompactionSettings({ provider: "provider", id: "other" })).toEqual({
 			enabled: true,
+			triggerPercent: 75,
 			reserveTokens: 1024,
 			keepRecentTokens: 4096,
 		});
@@ -167,6 +175,20 @@ describe("compaction model overrides", () => {
 		});
 	});
 
+	it.each([null, "50", -1, 100.1, NaN, Infinity])("rejects triggerPercent %s at either layer", (value) => {
+		// The file and runtime overrides are unchecked when read by SettingsManager.
+		const triggerPercent = value as number;
+		const ordinary = SettingsManager.inMemory({
+			compaction: { triggerPercent, modelOverrides: { [modelKey]: { triggerPercent: 25 } } },
+		});
+		expect(() => ordinary.getCompactionSettings(model)).toThrow("Invalid compaction.triggerPercent setting");
+		const override = SettingsManager.inMemory({ compaction: { modelOverrides: { [modelKey]: { triggerPercent } } } });
+		expect(() => override.getCompactionSettings(model)).toThrow(
+			`Invalid compaction.modelOverrides["${modelKey}"].triggerPercent setting`,
+		);
+		expect(override.getCompactionSettings()).toEqual(defaults);
+	});
+
 	it.each([null, false, 42, "invalid", []])("reports malformed model entries: %j", (entry) => {
 		const storage = new InMemorySettingsStorage();
 		storage.withLock("global", () => JSON.stringify({ compaction: { modelOverrides: { [modelKey]: entry } } }));
@@ -177,16 +199,19 @@ describe("compaction model overrides", () => {
 
 	it("accepts zero in ordinary settings and model overrides", () => {
 		const manager = SettingsManager.inMemory({
-			compaction: { reserveTokens: 0, keepRecentTokens: 0 },
+			compaction: { triggerPercent: 0, reserveTokens: 0, keepRecentTokens: 0 },
 		});
-		expect(manager.getCompactionSettings(model)).toEqual({ enabled: true, reserveTokens: 0, keepRecentTokens: 0 });
+		const zero = { enabled: true, triggerPercent: 0, reserveTokens: 0, keepRecentTokens: 0 };
+		expect(manager.getCompactionSettings(model)).toEqual(zero);
 		manager.applyOverrides({
 			compaction: {
+				triggerPercent: 100,
 				reserveTokens: 1000,
 				keepRecentTokens: 1000,
-				modelOverrides: { [modelKey]: { reserveTokens: 0, keepRecentTokens: 0 } },
+				modelOverrides: { [modelKey]: { triggerPercent: 0, reserveTokens: 0, keepRecentTokens: 0 } },
 			},
 		});
-		expect(manager.getCompactionSettings(model)).toEqual({ enabled: true, reserveTokens: 0, keepRecentTokens: 0 });
+		expect(manager.getCompactionSettings(model)).toEqual(zero);
+		expect(manager.getCompactionSettings().triggerPercent).toBe(100);
 	});
 });

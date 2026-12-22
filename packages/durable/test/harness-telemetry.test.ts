@@ -447,7 +447,13 @@ describe("Durable telemetry", () => {
 
 	it("parents background compaction to the prepare phase that creates it", async () => {
 		const setup = chatSetup({ models: [{ id: "faux-1", contextWindow: 1000, maxTokens: 100 }] });
-		setup.settings.compaction = { enabled: true, reserveTokens: 300, keepRecentTokens: 150, backgroundTokens: 1000 };
+		setup.settings.compaction = {
+			enabled: true,
+			triggerPercent: 70,
+			reserveTokens: 300,
+			keepRecentTokens: 150,
+			backgroundTokens: 1000,
+		};
 		const telemetry = new InMemoryTelemetryContext();
 		addHooks(setup.registry, CompactionTask, { beforeCompact: () => ({ kind: "decline" }) });
 		setup.faux.setResponses([fauxAssistantMessage("done")]);

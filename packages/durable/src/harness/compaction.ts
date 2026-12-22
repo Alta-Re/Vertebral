@@ -312,6 +312,7 @@ export function compactionPolicy(
 		layers.find((layer) => layer?.[name] !== undefined)?.[name] ?? harness[name];
 	return {
 		enabled: conversationModel?.enabled ?? (conversation?.enabled === false ? false : field("enabled")),
+		triggerPercent: field("triggerPercent"),
 		reserveTokens: field("reserveTokens"),
 		keepRecentTokens: field("keepRecentTokens"),
 		backgroundTokens: field("backgroundTokens"),

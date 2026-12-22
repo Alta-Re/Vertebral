@@ -715,8 +715,8 @@ function willTriggerBlockingCompaction(
 	);
 	if (!policy.enabled) return false;
 	const extra = planned.flatMap((entry) => entry.model ?? []);
-	if (estimatePendingContext(view, extra) <= model.contextWindow - policy.reserveTokens) return false;
-	return hasCompactableHistory(view, policy.keepRecentTokens);
+	const threshold = (model.contextWindow * policy.triggerPercent) / 100;
+	return estimatePendingContext(view, extra) >= threshold && hasCompactableHistory(view, policy.keepRecentTokens);
 }
 
 function resolvePendingCompactionPolicy(
@@ -736,6 +736,7 @@ function resolvePendingCompactionPolicy(
 		layers.find((layer) => layer?.[name] !== undefined)?.[name] ?? harness[name];
 	return {
 		enabled: conversationModel?.enabled ?? (conversation?.enabled === false ? false : field("enabled")),
+		triggerPercent: field("triggerPercent"),
 		reserveTokens: field("reserveTokens"),
 		keepRecentTokens: field("keepRecentTokens"),
 		backgroundTokens: field("backgroundTokens"),
@@ -892,6 +893,7 @@ export function toHarnessSettings(settings: Settings): HarnessSettings {
 			// Pi checks the blocking threshold; durable's earlier speculative compaction was never part of Pi's policy.
 			backgroundTokens: 0,
 			...(compaction?.enabled === undefined ? {} : { enabled: compaction.enabled }),
+			...(compaction?.triggerPercent === undefined ? {} : { triggerPercent: compaction.triggerPercent }),
 			...(compaction?.reserveTokens === undefined ? {} : { reserveTokens: compaction.reserveTokens }),
 			...(compaction?.keepRecentTokens === undefined ? {} : { keepRecentTokens: compaction.keepRecentTokens }),
 			...(compaction?.modelOverrides === undefined ? {} : { modelOverrides: compaction.modelOverrides }),

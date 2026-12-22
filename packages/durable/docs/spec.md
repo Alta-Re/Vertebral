@@ -486,7 +486,9 @@ type ConversationRetryPolicy = {
 type CompactionPolicy = {
   /** Threshold and overflow compaction. */
   enabled: boolean;
-  /** Room kept free for the answer: generation blocks to compact above `contextWindow - reserveTokens`. */
+  /** Percentage of the context window at or above which generation blocks to compact (0–100 inclusive). */
+  triggerPercent: number;
+  /** Token budget used to cap summary output. */
   reserveTokens: number;
   /** Approximate size of the recent context a summary keeps verbatim. */
   keepRecentTokens: number;
@@ -537,7 +539,7 @@ type Settings = {
   readonly extensions?: readonly Extension[]; // default: every installed extension, in install order
   readonly stream: ConversationStreamOptions; // default {}
   readonly retry: ConversationRetryPolicy; // { enabled: true, maxRetries: 3, baseDelayMs: 2000, maxAgentDelayMs: 60000 }
-  readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">; // { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 32768 }
+  readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">; // { enabled: true, triggerPercent: 50, reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 32768 }
   readonly toolExecution: ToolExecutionMode; // "parallel"
   readonly steeringMode: QueueMode; // "one-at-a-time"
   readonly followUpMode: QueueMode; // "one-at-a-time"
@@ -5474,7 +5476,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   system messages. Its request included the marker, because a head is placed
   only while no request is in flight. Without such a message, every message is
   estimated. Both thresholds apply only when range selection finds a cut.
-  - Above `contextWindow - reserveTokens`, the blocking threshold: instead of
+  - At or above `contextWindow * triggerPercent / 100`, the blocking threshold: instead of
     appending, one commit creates a compaction owned by the generation with reason
     `threshold`, adds its status, and commits `waiting` on it with `allSettled`
     and checkpoint `{ phase: "prepare", attempt, compacted, threshold: true }`.
@@ -5484,9 +5486,9 @@ The run's inputs live in `pi.live.run`, not in the task input.
     faulted, was orphaned, or was aborted directly, the generation fails with
     `model_error` without a request, and its inputs settle `unanswered` with
     detail `Compaction failed: <error>` (`Compaction was aborted` for an
-    abort). A failed compaction leaves a context above the blocking threshold,
-    where a request would at best leave no room for the answer.
-  - Above `contextWindow - reserveTokens - backgroundTokens` with
+    abort). A failed compaction leaves context at or above the configured
+    blocking threshold.
+  - Above `contextWindow * triggerPercent / 100 - backgroundTokens` with
     `backgroundTokens > 0` and no compaction status in `pi.live`: the commit that
     moves to `request` also creates a background compaction, owned by the
     conversation, with reason `threshold`, and adds its status. The generation
@@ -5984,8 +5986,8 @@ The summarized entries are the head marker, if any, followed by the non-marker
 entries before the cut. Their messages are their contributions, ordered as in
 section 2.1, rules 7 and 8, so an earlier summary is summarized again together
 with the history after it. Nothing is compacted while the context is smaller
-than `keepRecentTokens`, so with a window where `contextWindow - reserveTokens`
-is below it, overflow may come before any threshold compaction.
+than `keepRecentTokens`. If the window is too small to retain those tokens and
+still have a cut, overflow may come before any threshold compaction.
 
 ```text
 1 user   2 assistant (read)   3 tool result, 30k tokens   4 assistant   5 user   6 assistant

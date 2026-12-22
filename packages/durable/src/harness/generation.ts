@@ -583,8 +583,8 @@ function createToolTask(
 }
 
 /**
- * Which threshold compaction preparation starts before its request (spec §8.3): `blocking` above
- * `contextWindow - reserveTokens`, `background` above the background threshold, and only when range selection finds a
+ * Which threshold compaction preparation starts before its request (spec §8.3): `blocking` at or above
+ * `triggerPercent` of the context window, `background` above the background threshold, and only when range selection finds a
  * cut. The caller starts a background one only while no compaction is listed.
  */
 function thresholdCompaction(
@@ -598,10 +598,10 @@ function thresholdCompaction(
 		view,
 		planned.flatMap((entry) => entry.model ?? []),
 	);
-	const blocking = contextWindow - policy.reserveTokens;
+	const blocking = (contextWindow * policy.triggerPercent) / 100;
 	const background = blocking - policy.backgroundTokens;
 	const over =
-		tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
+		tokens >= blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
 	if (over === undefined || selectCut(view, policy.keepRecentTokens) === undefined) return undefined;
 	return over;
 }

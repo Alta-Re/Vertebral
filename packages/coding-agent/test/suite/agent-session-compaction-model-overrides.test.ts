@@ -34,7 +34,7 @@ describe("AgentSession compaction model overrides", () => {
 	});
 
 	it.each(["manual", "pre-prompt", "post-run", "overflow"] as const)(
-		"uses model token settings for %s compaction and extension preparation",
+		"uses model compaction settings for %s compaction and extension preparation",
 		async (path) => {
 			const preparations: SessionBeforeCompactEvent[] = [];
 			const harness = await createHarness({
@@ -43,9 +43,10 @@ describe("AgentSession compaction model overrides", () => {
 				settings: {
 					compaction: {
 						enabled: path !== "manual",
+						triggerPercent: 99,
 						reserveTokens: 10,
 						keepRecentTokens: 20000,
-						modelOverrides: { "faux/faux-1": { reserveTokens: 2000, keepRecentTokens: 150 } },
+						modelOverrides: { "faux/faux-1": { triggerPercent: 95, reserveTokens: 2000, keepRecentTokens: 150 } },
 					},
 				},
 				extensionFactories: [
@@ -84,6 +85,7 @@ describe("AgentSession compaction model overrides", () => {
 			expect(preparations).toHaveLength(1);
 			expect(preparations[0]?.preparation.settings).toEqual({
 				enabled: path !== "manual",
+				triggerPercent: 95,
 				reserveTokens: 2000,
 				keepRecentTokens: 150,
 			});
@@ -112,8 +114,9 @@ describe("AgentSession compaction model overrides", () => {
 			tools: [],
 			settings: {
 				compaction: {
+					triggerPercent: 95,
 					reserveTokens: 10,
-					modelOverrides: { "faux/big": { reserveTokens: 80_000, keepRecentTokens: 150 } },
+					modelOverrides: { "faux/big": { triggerPercent: 20, reserveTokens: 80_000, keepRecentTokens: 150 } },
 				},
 			},
 			extensionFactories: [

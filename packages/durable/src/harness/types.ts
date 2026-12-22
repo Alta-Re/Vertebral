@@ -696,7 +696,9 @@ export type ConversationRetryPolicy = {
 export type CompactionPolicy = {
 	/** Threshold and overflow compaction. */
 	enabled: boolean;
-	/** Room kept free for the answer: generation blocks to compact above `contextWindow - reserveTokens`. */
+	/** Percentage of the context window at or above which generation blocks to compact. */
+	triggerPercent: number;
+	/** Token budget used to cap summary output, not to trigger compaction. */
 	reserveTokens: number;
 	/** Approximate size of the recent context a summary keeps verbatim. */
 	keepRecentTokens: number;

@@ -189,6 +189,9 @@ describe("generated configuration schemas", () => {
 		for (const invalid of [
 			{ compaction: { reserveTokens: -1 } },
 			{ compaction: { keepRecentTokens: 1.5 } },
+			{ compaction: { triggerPercent: -0.1 } },
+			{ compaction: { triggerPercent: "50" } },
+			{ compaction: { modelOverrides: { "provider/model": { triggerPercent: 101 } } } },
 			{
 				compaction: {
 					modelOverrides: { "provider/model": { reserveTokens: Number.MAX_SAFE_INTEGER + 1 } },
@@ -205,9 +208,10 @@ describe("generated configuration schemas", () => {
 		expect(
 			validator.Check({
 				compaction: {
+					triggerPercent: 100,
 					reserveTokens: 0,
 					keepRecentTokens: Number.MAX_SAFE_INTEGER,
-					modelOverrides: { "provider/model": { reserveTokens: 0 } },
+					modelOverrides: { "provider/model": { triggerPercent: 12.5, reserveTokens: 0 } },
 				},
 				httpIdleTimeoutMs: 0,
 				websocketConnectTimeoutMs: "disabled",

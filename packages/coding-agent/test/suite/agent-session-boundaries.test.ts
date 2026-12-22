@@ -131,10 +131,12 @@ describe("AgentSession actionable boundaries", () => {
 	it("keeps a boundary replacement verbatim through threshold compaction", async () => {
 		let handled = false;
 		const requests: string[] = [];
-		const instruction = "EXACT-REPLACEMENT-INSTRUCTION ".repeat(100);
+		const instruction = "EXACT-REPLACEMENT-INSTRUCTION ".repeat(250);
 		const harness = await createHarness({
-			models: [{ id: "faux-1", contextWindow: 2_000, maxTokens: 100 }],
-			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
+			models: [{ id: "faux-1", contextWindow: 5_000, maxTokens: 100 }],
+			// Keep the initial prompt below 1500 tokens; the replacement alone crosses it.
+			tools: [],
+			settings: { compaction: { triggerPercent: 30, keepRecentTokens: 1 } },
 			extensionFactories: [
 				(pi) => {
 					pi.on("turn_end", (event, ctx) => {
@@ -180,7 +182,7 @@ describe("AgentSession actionable boundaries", () => {
 
 		expect(harness.eventsOfType("compaction_start").length).toBeGreaterThan(0);
 		expect(requests).toHaveLength(1);
-		expect(requests[0]).toContain("EXACT-REPLACEMENT-INSTRUCTION");
+		expect(requests[0]).toContain(instruction);
 	});
 
 	it("keeps boundary input verbatim through threshold compaction when metadata follows it", async () => {

@@ -33,6 +33,7 @@ import {
 	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
+import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
 import { combineUsage } from "../usage-totals.ts";
 import {
 	computeFileLists,
@@ -119,15 +120,12 @@ export interface CompactionResult<T = unknown> {
 
 export interface CompactionSettings {
 	enabled: boolean;
+	triggerPercent: number;
 	reserveTokens: number;
 	keepRecentTokens: number;
 }
 
-export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
-	enabled: true,
-	reserveTokens: 16384,
-	keepRecentTokens: 20000,
-};
+export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = { ...SETTINGS_DEFAULTS.compaction };
 
 // ============================================================================
 // Token calculation
@@ -265,8 +263,7 @@ export function estimateProjectedContextTokens(
  * Check if compaction should trigger based on context usage.
  */
 export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {
-	if (!settings.enabled) return false;
-	return contextTokens > contextWindow - settings.reserveTokens;
+	return settings.enabled && contextTokens >= (contextWindow * settings.triggerPercent) / 100;
 }
 
 // ============================================================================

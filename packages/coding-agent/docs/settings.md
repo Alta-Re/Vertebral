@@ -73,14 +73,15 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `compaction.enabled` | boolean | `true` | Enable automatic compaction. |
-| `compaction.reserveTokens` | number | `16384` | Free context tokens below which automatic compaction starts. |
+| `compaction.enabled` | boolean | `true` | Set to `false` to disable automatic compaction. Manual `/compact` still works. |
+| `compaction.triggerPercent` | number | `50` | Start automatic compaction at or above this percentage of the model's context window, from 0 to 100 inclusive. |
+| `compaction.reserveTokens` | number | `16384` | Low-level summary token budget used by the durable harness; does not change the trigger. |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens retained without summarization. |
-| `compaction.modelOverrides` | object | None | Per-model token settings keyed by exact `provider/modelId`. |
+| `compaction.modelOverrides` | object | None | Per-model numeric settings keyed by exact `provider/modelId`. |
 
 <a id="per-model-compaction-overrides"></a>
 
-Compaction token values must be non-negative safe integers. Each value resolves independently from the matching model override, then the ordinary compaction setting, then the built-in default. Project and user objects merge before model lookup.
+`triggerPercent` accepts fractional percentages. Token counts must be non-negative safe integers. Each numeric value resolves independently from the matching model override, then the ordinary compaction setting, then the built-in default. Project and user objects merge before model lookup.
 
 See [Compaction Reference](compaction.md) for trigger, summarization, and validation behavior.
 
