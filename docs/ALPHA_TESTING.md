@@ -8,7 +8,7 @@ Choose either a standalone release archive (no Node.js required) or the npm pack
 
 ### Option A: Standalone binary from GitHub Releases
 
-Download an archive from the [`v0.1.3` GitHub Release](https://github.com/mikelpixel7/Vertebral/releases/tag/v0.1.3):
+Download an archive from the [`v0.1.3` GitHub Release](https://github.com/Alta-Re/Vertebral/releases/tag/v0.1.3):
 
 | Platform | Archive | Status |
 |---|---|---|
@@ -117,7 +117,7 @@ In current builds, `compaction.triggerPercent` defaults to `50`: a model with a 
 
 File bugs and feedback at:
 
-https://github.com/mikelpixel7/Vertebral/issues
+https://github.com/Alta-Re/Vertebral/issues
 
 Please include:
 

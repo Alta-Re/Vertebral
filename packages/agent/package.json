@@ -40,7 +40,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/mikelpixel7/Vertebral.git",
+		"url": "git+https://github.com/Alta-Re/Vertebral.git",
 		"directory": "packages/agent"
 	},
 	"engines": {

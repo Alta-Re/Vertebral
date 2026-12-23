@@ -58,7 +58,7 @@ function placeholderManifest(name) {
 		version: PLACEHOLDER_VERSION,
 		description: `Placeholder that reserves the @vertebral/${name} name. The real release is published from GitHub Actions with a signed provenance statement.`,
 		license: "MIT",
-		repository: { type: "git", url: "git+https://github.com/mikelpixel7/Vertebral.git" },
+		repository: { type: "git", url: "git+https://github.com/Alta-Re/Vertebral.git" },
 		publishConfig: { access: "public" },
 	};
 }

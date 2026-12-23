@@ -42,7 +42,7 @@ Then, on npmjs.com, for **each of the eleven packages** — package → Settings
 
 | Field                  | Value            |
 | ---------------------- | ---------------- |
-| Organization or user   | `mikelpixel7`    |
+| Organization or user   | `Alta-Re`    |
 | Repository             | `Vertebral`      |
 | Workflow filename      | `publish-npm.yml`|
 | Environment            | `npm-publish`    |

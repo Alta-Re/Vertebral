@@ -9,7 +9,7 @@ name: publish npm
 # Auth: npm Trusted Publishing (OIDC). No NPM_TOKEN secret is used or needed; npm verifies
 # this repository + workflow filename directly. One-time owner setup on npmjs.com:
 #   package settings -> Trusted Publisher -> GitHub Actions ->
-#   org/user "mikelpixel7", repo "Vertebral", workflow "publish-npm.yml", environment "npm-publish"
+#   org/user "Alta-Re", repo "Vertebral", workflow "publish-npm.yml", environment "npm-publish"
 
 on:
   workflow_dispatch:

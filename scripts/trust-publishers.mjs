@@ -17,7 +17,7 @@
  *   --file <workflow>        Workflow filename to register (repeatable or comma-separated;
  *                            default: build-binaries.yml,publish-npm.yml)
  *   --repo <owner/repo>      Override GitHub repository (default: resolved from each package's
- *                            package.json repository.url, fallback mikelpixel7/Vertebral)
+ *                            package.json repository.url, fallback Alta-Re/Vertebral)
  *   --env <name>             GitHub Actions environment name (default: npm-publish)
  *   --help                   Show this help text
  */
@@ -28,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_FILES = ["build-binaries.yml", "publish-npm.yml"];
-const DEFAULT_REPO = "mikelpixel7/Vertebral";
+const DEFAULT_REPO = "Alta-Re/Vertebral";
 const DEFAULT_ENV = "npm-publish";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");

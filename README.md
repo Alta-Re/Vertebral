@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/mikelpixel7/Vertebral">
+  <a href="https://github.com/Alta-Re/Vertebral">
     <img alt="Vertebral logo (upstream pi)" src="https://pi.dev/logo-auto.svg" width="128">
   </a>
 </p>
@@ -28,7 +28,7 @@ Install Vertebral using either a standalone release archive or npm:
 
 ### Option 1: Standalone binaries (GitHub Releases)
 
-Download an archive from [Vertebral Releases (`v0.1.3`)](https://github.com/mikelpixel7/Vertebral/releases/tag/v0.1.3) (`pi-windows-x64.zip`, `pi-windows-arm64.zip`, `pi-darwin-arm64.tar.gz`, `pi-darwin-x64.tar.gz`, `pi-linux-x64.tar.gz`, `pi-linux-arm64.tar.gz`, with `SHA256SUMS`), unpack it, and run `pi.exe` (Windows) or `./pi/pi` (macOS/Linux). Windows is currently the supported platform; see [docs/DISTRIBUTION_OWNERSHIP.md](docs/DISTRIBUTION_OWNERSHIP.md).
+Download an archive from [Vertebral Releases (`v0.1.3`)](https://github.com/Alta-Re/Vertebral/releases/tag/v0.1.3) (`pi-windows-x64.zip`, `pi-windows-arm64.zip`, `pi-darwin-arm64.tar.gz`, `pi-darwin-x64.tar.gz`, `pi-linux-x64.tar.gz`, `pi-linux-arm64.tar.gz`, with `SHA256SUMS`), unpack it, and run `pi.exe` (Windows) or `./pi/pi` (macOS/Linux). Windows is currently the supported platform; see [docs/DISTRIBUTION_OWNERSHIP.md](docs/DISTRIBUTION_OWNERSHIP.md).
 
 ### Option 2: npm
 
@@ -54,10 +54,10 @@ See [docs/ALPHA_TESTING.md](docs/ALPHA_TESTING.md) for alpha setup, [packages/co
 ## Run with Nix
 
 ```bash
-nix run github:mikelpixel7/Vertebral/stable
+nix run github:Alta-Re/Vertebral/stable
 ```
 
-`stable` points at the latest Vertebral release. Install it with `nix profile add github:mikelpixel7/Vertebral/stable` and update with `nix profile upgrade pi`. Use a release tag such as `github:mikelpixel7/Vertebral/v0.1.3` to pin a version, or `github:mikelpixel7/Vertebral` for unreleased changes on `main`. Nix builds Vertebral from source.
+`stable` points at the latest Vertebral release. Install it with `nix profile add github:Alta-Re/Vertebral/stable` and update with `nix profile upgrade pi`. Use a release tag such as `github:Alta-Re/Vertebral/v0.1.3` to pin a version, or `github:Alta-Re/Vertebral` for unreleased changes on `main`. Nix builds Vertebral from source.
 
 Supports ARM64 and x86-64 on Linux and macOS (best-effort; Windows is the supported product platform). Use `nix build .` or `nix run .` to build or run your checkout.
 

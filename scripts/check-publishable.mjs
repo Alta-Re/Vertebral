@@ -126,7 +126,7 @@ if (internalDeps.length > 0) {
 // 3. Provenance and repository links resolve from this field. It shipped wrong in 1.8.0
 //    (pointed at the upstream project) and was corrected in 1.8.2; guard the regression.
 const repositoryUrl = pkg.repository?.url ?? pkg.repository ?? "";
-if (!String(repositoryUrl).includes("mikelpixel7/Vertebral")) {
+if (!String(repositoryUrl).includes("Alta-Re/Vertebral")) {
 	blocked.push(`repository does not point at this repo (got ${JSON.stringify(repositoryUrl)})`);
 }
 

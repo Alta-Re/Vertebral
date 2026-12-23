@@ -58,7 +58,7 @@ packages/ai/test/baseten-models.test.ts(18,30): error TS2345: Argument of type '
 
 ## Release status
 
-- **Released to GitHub, not published to npm, not yet accepted.** Tags `v1.8.1` (commit `6775a8544`), `v1.8.2` (`c7466da64`) and `v1.8.3` are pushed to `github.com/mikelpixel7/Vertebral` with `main` tracking the newest. No workflow performs an `npm publish`, and no npm credentials exist on the build machine, so the npm registry still serves the previous version until the owner publishes deliberately.
+- **Released to GitHub, not published to npm, not yet accepted.** Tags `v1.8.1` (commit `6775a8544`), `v1.8.2` (`c7466da64`) and `v1.8.3` are pushed to `github.com/Alta-Re/Vertebral` with `main` tracking the newest. No workflow performs an `npm publish`, and no npm credentials exist on the build machine, so the npm registry still serves the previous version until the owner publishes deliberately.
 - `v1.8.1` shipped with a red `npm run check`: pre-existing, unrelated to the 13 fix items. `v1.8.2` repaired both causes (41 fixture `TS2345` errors and the stale `coding-agent/install-lock`) and its gate is green (`npm run check` exit 0, 0 `tsc` errors).
 - **Acceptance is still outstanding and remains the owner's call** against the chosen release tree (Gate A / Gate B). Nothing in this file asserts acceptance.
 - P10 package-level bin/config rebranding (`packages/coding-agent/package.json` `bin.vertebral` + `piConfig` + `install-lock` regeneration + `U7-FLIP` / `U7-P10` tests) is tracked outside these docs and must land with its paired test and lockfile updates.
