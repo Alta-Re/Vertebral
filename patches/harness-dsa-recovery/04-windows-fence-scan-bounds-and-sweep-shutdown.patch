@@ -117,7 +117,7 @@ index c405462..6e7bb83 100644
      for (const wake of parked.get(id) ?? [])
          wake();
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index 1cec9f3..79c88c9 100644
+index 31ce846..f629c2e 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
 @@ -61,7 +61,7 @@ import { RECOVERED, RECOVERY_VERSION, completeCalls } from "./recovered.js";
@@ -468,10 +468,10 @@ index 1cec9f3..79c88c9 100644
              for (const { journal, calls } of batch)
                  await finishCalls(journal, calls);
 diff --git a/dist/orchestrator/executor/sweep.js b/dist/orchestrator/executor/sweep.js
-index 2f682fe..470352b 100644
+index 2f682fe..91558d9 100644
 --- a/dist/orchestrator/executor/sweep.js
 +++ b/dist/orchestrator/executor/sweep.js
-@@ -69,20 +69,36 @@ export function recordOnce(journal, operation) {
+@@ -69,20 +69,37 @@ export function recordOnce(journal, operation) {
          sections.delete(journal); });
      return result;
  }
@@ -492,7 +492,8 @@ index 2f682fe..470352b 100644
  }
  async function fenceFailure(journal, id, call, error) {
 -    if (!journal.entries().some(e => e.type === "fence-failed" && e.exec === id))
-+    if (journal.closed)
++    // A gate with an outcome is no longer a fence target or repairable: a late timeout must not reopen its failure or alert.
++    if (journal.closed || journal.entries().some(e => e.type === "gate" && e.id === id))
 +        return;
 +    if (!hasUnresolvedFenceFailure(journal.entries(), id))
          await journal.append("fence-failed", { exec: id, error: String(error) });
@@ -511,7 +512,7 @@ index 2f682fe..470352b 100644
  }
  /** F1: Resolve the fence attention item of an identity that a later fence proved retired. */
  export function resolveFenceAttention(journal, id) {
-@@ -90,7 +106,9 @@ export function resolveFenceAttention(journal, id) {
+@@ -90,7 +107,9 @@ export function resolveFenceAttention(journal, id) {
  }
  /** The same, inside a `recordOnce` section. */
  export async function fenceAttentionResolved(journal, id) {
@@ -522,7 +523,7 @@ index 2f682fe..470352b 100644
      if (item && !journal.entries().some(e => e.type === JT.attentionResolved && e.id === `fence:${id}` && e.rev === item.rev))
          await journal.append(JT.attentionResolved, { id: `fence:${id}`, rev: item.rev, resolution: "fenced" });
  }
-@@ -105,12 +123,18 @@ export function seededSweep(seed) { return seed; }
+@@ -105,12 +124,18 @@ export function seededSweep(seed) { return seed; }
  export function indexSweep(journal) {
      let state = sweeps.get(journal);
      if (!state) {
@@ -544,7 +545,7 @@ index 2f682fe..470352b 100644
          if (e.type === JT.exec || e.type === "quarantine-exec")
              execs.push(e);
          else if (e.type === "gate-intent")
-@@ -121,16 +145,18 @@ export function indexSweep(journal) {
+@@ -121,16 +146,18 @@ export function indexSweep(journal) {
                  fenced.set(e.exec, execs.find(exec => exec.exec === e.exec)?.seq ?? e.seq);
              tracked.delete(String(e.exec));
          }
@@ -568,7 +569,7 @@ index 2f682fe..470352b 100644
          }
          else if (e.type === "tracked" || e.type === "gate-tracked") {
              const id = String(e.type === "tracked" ? e.exec : e.id);
-@@ -148,11 +174,19 @@ export function indexSweep(journal) {
+@@ -148,11 +175,19 @@ export function indexSweep(journal) {
          retired.clear();
      return state;
  }
@@ -589,7 +590,7 @@ index 2f682fe..470352b 100644
          const seed = journal.loaded === false ? hooks.seeded?.(journal) : undefined;
          const callOfExec = (exec) => { const s = exec.startsWith("command:") ? exec.slice(8) : exec; const cut = s.lastIndexOf("#"); return cut > 0 ? s.slice(0, cut) : s; };
          if (seed) {
-@@ -160,7 +194,10 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+@@ -160,7 +195,10 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
                  targets.push({ journal, exec, call: callOfExec(exec), fenced: true, failed: !!hooks.failing?.(exec), tracked: [] });
              continue;
          }
@@ -601,7 +602,7 @@ index 2f682fe..470352b 100644
          // A gate whose recovery fence failed has no outcome yet; it is retried here until its processes are gone.
          for (const e of gates) {
              const id = String(e.id);
-@@ -172,30 +209,96 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
+@@ -172,30 +210,96 @@ export async function sweepExecutions(journals, containment, hooks = {}) {
              ...[...fenced].map(([id, order]) => { const exec = String(id); return { exec, call: callOfExec(exec), order, fenced: true, quarantined: false }; }),
          ].sort((a, b) => a.order - b.order);
          for (const e of ordered) {

@@ -1,5 +1,5 @@
 diff --git a/dist/orchestrator/executor/index.js b/dist/orchestrator/executor/index.js
-index a591305..1cec9f3 100644
+index a591305..31ce846 100644
 --- a/dist/orchestrator/executor/index.js
 +++ b/dist/orchestrator/executor/index.js
 @@ -337,17 +337,227 @@ export default function createExecutor(ledgers, options = {}) {
@@ -197,7 +197,7 @@ index a591305..1cec9f3 100644
 +                                return;
 +                            if (!has(j, JT.fenced, exec) || hasUnresolvedFenceFailure(j.entries(), exec))
 +                                await j.append(JT.fenced, has(j, JT.exec, exec) ? { exec } : { exec, orphan: true });
-+                            await resolveFenceAttention(j, exec);
++                            await resolveFenceAttention(j, exec).catch(error => console.error(`durable-subagents: resolving fence attention of ${exec} failed: ${String(error)}`));
 +                        });
 +                    }
 +                    await release(exec);
@@ -345,7 +345,7 @@ index a591305..1cec9f3 100644
 +                            return;
 +                        if (!has(openJournal, JT.fenced, exec) || hasUnresolvedFenceFailure(openJournal.entries(), exec))
 +                            await openJournal.append(JT.fenced, has(openJournal, JT.exec, exec) ? { exec } : { exec, orphan: true });
-+                        await resolveFenceAttention(openJournal, exec);
++                        await resolveFenceAttention(openJournal, exec).catch(error => console.error(`durable-subagents: resolving fence attention of ${exec} failed: ${String(error)}`));
 +                    });
 +                }
 +                await release(exec);
