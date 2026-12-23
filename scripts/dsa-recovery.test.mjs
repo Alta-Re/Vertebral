@@ -3304,6 +3304,128 @@ for (const replay of ["outbox", "revise-intent"]) {
 	});
 }
 
+test("Round 15: a committed gate outcome repairs rejected attention without another fence", async (t) => {
+	await withFenceFixture(t, async ({ wid, call, journal, create }) => {
+		const { recordFenceFailure } = await importPatched("dist/orchestrator/executor/sweep.js");
+		const id = `gate:${call}#1`, alert = `fence:${id}`;
+		await journal.append("gate-intent", { id, call, exec: `${call}#1.1` });
+		await recordFenceFailure(journal, id, call, new Error("Fence timeout: prior gate attempt"));
+		const append = journal.append.bind(journal);
+		let resolutionAttempts = 0, outcomeAtRejection;
+		journal.append = async (type, fields) => {
+			if (type === "attention-resolved" && fields.id === alert && ++resolutionAttempts === 1) {
+				outcomeAtRejection = journal.entries().find((e) => e.type === "gate" && e.id === id);
+				throw new Error("fixture: reject gate attention resolution once");
+			}
+			return append(type, fields);
+		};
+		const fences = [];
+		const executor = create({
+			async scan() { return new Map(); },
+			async fence(exec) {
+				fences.push(exec);
+				// The first sweep failure sets the in-memory blocker as well as the seeded durable failure.
+				if (fences.length === 1) throw new Error("Fence timeout: gate still alive");
+			},
+		});
+		await executor.recoverQuarantined(wid, journal);
+		await waitUntil(() => resolutionAttempts > 0, 5000, 15, "first gate attention resolution attempt");
+		assert.equal(outcomeAtRejection?.unknown, true, "gate outcome must already be durable at rejection");
+		const resolutions = () => journal.entries().filter((e) => e.type === "attention-resolved" && e.id === alert);
+		await waitUntil(() => resolutions().length, 5000, 15, "gate attention repair after the rejected append");
+		assert.deepEqual(fences, [id, id], "repair must not re-fence a committed gate");
+		assert.equal(resolutionAttempts, 2);
+		assert.deepEqual(resolutions().map(({ rev, resolution }) => ({ rev, resolution })), [{ rev: 1, resolution: "fenced" }]);
+	});
+});
+
+test("Round 15: a swept execution releases holds and repairs rejected attention without another fence", async (t) => {
+	await withFenceFixture(t, async ({ home, wid, call, orch, journal, create }) => {
+		const exec = `${call}#1.1`, alert = `fence:${exec}`;
+		const identity = { pid: 9197, ppid: 1, start: "639000000000000004" };
+		await orch.append("hold", { pool: "memory", slot: 0, exec });
+		await orch.append("writer-hold", { root: home, call });
+		await journal.append("quarantine-exec", { call, exec });
+		const released = (type) => orch.entries().some((e) => e.type === type && (e.exec === exec || e.call === call));
+		const append = journal.append.bind(journal);
+		let resolutionAttempts = 0, fenceAtRejection, holdsReleasedAtRepair;
+		journal.append = async (type, fields) => {
+			if (type === "attention-resolved" && fields.id === alert) {
+				if (++resolutionAttempts === 1) {
+					fenceAtRejection = journal.entries().find((e) => e.type === "fenced" && e.exec === exec);
+					throw new Error("fixture: reject execution attention resolution once");
+				}
+				holdsReleasedAtRepair = released("release") && released("writer-release");
+			}
+			return append(type, fields);
+		};
+		let beginSweep;
+		const start = new Promise((resolve) => { beginSweep = resolve; });
+		let scans = 0;
+		const fences = [];
+		const executor = create({
+			async scan() {
+				await start;
+				return ++scans === 1 ? new Map([[exec, [identity]]]) : new Map();
+			},
+			async fence(id, known) {
+				fences.push({ id, known: [...known] });
+				if (!scans) throw new Error("Fence timeout: execution still alive");
+			},
+		});
+		try {
+			await executor.recover(wid, journal, { batch: true });
+			await executor.finishRecovery();
+			beginSweep();
+			const resolution = () => journal.entries().find((e) => e.type === "attention-resolved" && e.id === alert);
+			await waitUntil(() => resolution() && released("writer-release"), 5000, 15, "execution attention repair and writer release");
+			assert.ok(fenceAtRejection, "fence must already be durable at rejection");
+			assert.deepEqual(fences, [{ id: exec, known: [] }, { id: exec, known: [identity] }], "repair must not re-fence a committed execution");
+			assert.equal(holdsReleasedAtRepair, true, "slot and writer release must not wait for attention repair");
+			assert.equal(resolutionAttempts, 2);
+			assert.equal(resolution().rev, 1);
+			assert.equal(resolution().resolution, "fenced");
+		} finally {
+			beginSweep();
+		}
+	});
+});
+
+test("Round 15: a direct execution fence releases its slot despite rejected attention resolution", async (t) => {
+	await withFenceFixture(t, async ({ wid, call, orch, journal, create }) => {
+		const exec = `${call}#1.1`, alert = `fence:${exec}`;
+		await orch.append("hold", { pool: "memory", slot: 0, exec });
+		await journal.append("quarantine-exec", { call, exec });
+		await journal.append("fence-failed", { exec, error: "Fence timeout: prior attempt" });
+		await journal.append("attention", { item: { id: alert, rev: 1, kind: "unknown", text: "fixture", wid, call } });
+		const append = journal.append.bind(journal);
+		let rejected = false;
+		journal.append = async (type, fields) => {
+			if (type === "attention-resolved" && fields.id === alert && !rejected) {
+				rejected = true;
+				throw new Error("fixture: reject direct fence attention resolution once");
+			}
+			return append(type, fields);
+		};
+		let observerAvailable = false;
+		const fences = [];
+		const executor = create({
+			async scan() {
+				if (!observerAvailable) throw new Error("fixture: no observer scan during direct recovery");
+				return new Map();
+			},
+			async fence(id) { fences.push(id); },
+		});
+		await executor.recoverQuarantined(wid, journal);
+		assert.equal(rejected, true);
+		assert.ok(journal.entries().some((e) => e.type === "fenced" && e.exec === exec));
+		assert.ok(orch.entries().some((e) => e.type === "release" && e.exec === exec));
+		observerAvailable = true;
+		await waitUntil(() => journal.entries().some((e) => e.type === "attention-resolved" && e.id === alert), 5000, 15, "direct execution attention repair");
+		assert.deepEqual(fences, [exec]);
+	});
+});
+
 test("BUG-005: stalled observer scan bypassed by fresh fence scan, 0-scan fail-closed retry, PID reuse safety, and sweep/beforeKill shutdown guard", async (t) => {
 	const { ProcessTable } = await importPatched("dist/platform/proctable.js");
 	const { Containment } = await importPatched("dist/platform/containment.js");
